@@ -68,6 +68,8 @@ namespace lsdtt
 
 struct lsdtt_hillslope_newton_options;
 struct lsdtt_hillslope_newton_result;
+struct lsdtt_hillslope_newton_transient_options;
+struct lsdtt_hillslope_newton_transient_result;
 
 // -----------------------------------------------------------------------------
 // lsdtt_hillslope_newton_workspace
@@ -133,6 +135,10 @@ private:
     friend lsdtt_hillslope_newton_result compute_hillslope_newton(
         const lsdtt_raster_cpu&, const std::vector<std::uint8_t>&,
         const lsdtt_hillslope_newton_options&, const std::vector<float>&,
+        lsdtt_hillslope_newton_workspace*);
+    friend lsdtt_hillslope_newton_transient_result compute_hillslope_newton_transient(
+        const lsdtt_raster_cpu&, const std::vector<std::uint8_t>&, float,
+        const lsdtt_hillslope_newton_transient_options&,
         lsdtt_hillslope_newton_workspace*);
 };
 
@@ -218,9 +224,11 @@ struct lsdtt_hillslope_newton_transient_options
 
     int   max_rejects = 40;     // total rejected sub-steps before giving up
 
-    // Optional accuracy gate: reject a step whose max|dz| exceeds this. Zero
-    // disables it. Backward Euler will happily take a stable but inaccurate step,
-    // so this is the only thing tying sub-step size to trajectory fidelity.
+    // Optional accuracy gate: reject a sub-step whose max|z^{n+1} - z^n| over the
+    // valid cells exceeds this (m), and grow only after a sub-step that moved the
+    // field by at most half of it. Zero disables it. Backward Euler will happily
+    // take a stable but inaccurate step, so this is the only thing tying sub-step
+    // size to trajectory fidelity.
     float dz_target = 0.0f;
 };
 
@@ -233,8 +241,12 @@ struct lsdtt_hillslope_newton_transient_result
 
     int    n_substeps          = 0;
     int    n_rejected_substeps = 0;
+    int    n_rejected_dz       = 0;       // of those, rejected by the dz_target gate
     int    total_newton_iters  = 0;
     double final_dt            = 0.0;
+    double min_dt              = 0.0;     // smallest accepted sub-step, yr
+    double max_dt              = 0.0;     // largest accepted sub-step, yr
+    double max_step_dz         = 0.0;     // largest accepted max|z^{n+1} - z^n|, m
     double max_slope_ratio     = 0.0;
     bool   limiter_active      = false;
     bool   converged           = false;   // every accepted step converged
@@ -252,7 +264,8 @@ struct lsdtt_hillslope_newton_result
 
     int    n_iterations   = 0;    // Newton outer iterations
     double final_residual = 0.0;  // ||F||_inf, m/yr
-    double final_max_dz   = 0.0;  // max|dz| on the last step, m (secondary)
+    double final_max_dz   = 0.0;  // max|dz| of the last NEWTON CORRECTION, m
+                                  // (secondary; not the change over a time step)
     bool   converged      = false;
 
     int    n_line_search_steps = 0;   // total backtracks over the whole solve
