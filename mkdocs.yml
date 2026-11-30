@@ -205,6 +205,7 @@ nav:
       - Python bindings architecture: developer_notes/python_bindings_architecture.md
     - Testing:
       - Testing and benchmarking: developer_notes/testing_and_benchmarking.md
+      - Benchmarking the LEM algorithms: developer_notes/benchmarking_lem_algorithms.md
       - Test inventory: developer_notes/test_inventory.md
     - Packaging and release:
       - Making release packages: developer_notes/making_release_packages.md

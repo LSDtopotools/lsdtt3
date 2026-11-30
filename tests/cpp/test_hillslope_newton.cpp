@@ -32,6 +32,11 @@
 //   W6  PERIODIC INVARIANCE: solve(roll(z)) == roll(solve(z)).
 //   W7  The transient form (inv_dt > 0) relaxes to the steady solution as
 //       dt -> infinity, and one huge backward-Euler step lands on it.
+//   W12 dz_target GATES THE CHANGE OVER A SUB-STEP, max|z^{n+1} - z^n|, not the
+//       last Newton correction (which it compared before, so it never bound).
+//   W13 NO FLOAT STAGNATION. The transient carries z^n in double between
+//       sub-steps; with per-step changes below half a float ULP of the elevation
+//       a float carry rounds every update away and the field does not move.
 //
 // Usage: lsdtt-test-hillslope-newton
 // -----------------------------------------------------------------------------
@@ -606,6 +611,92 @@ int main()
               "the post-invalidation answer matches a fresh uncached solve");
         check(linf(r1.elevation, r2.elevation) > 1e-6,
               "and the two dt values genuinely give different fields");
+    }
+
+    // -----------------------------------------------------------------------
+    // W12: dz_target bounds the change over each accepted sub-step.
+    //
+    // A sub-critical start (amp 20 m: max slope ~0.56 < Sc). From a super-
+    // critical field Newton's first iterate is a restoration jump whose size does
+    // not shrink with dt, so no dz_target can be met there.
+    // -----------------------------------------------------------------------
+    std::cout << "\n-- W12: dz_target gates max|z^{n+1} - z^n| per sub-step --\n";
+    {
+        const lsdtt_raster_cpu dem = make_dem(NR, NC, 20.0);
+        auto o = newton_opts();
+        o.nonlinear = true;
+        const double L   = 0.5 * (NR - 1) * H;
+        const double tau = L * L / static_cast<double>(o.D);
+        const float  T   = static_cast<float>(0.2 * tau);
+
+        lsdtt_hillslope_newton_transient_options t;
+        t.newton = o; t.dt_init = static_cast<float>(tau / 50.0); t.max_rejects = 1000;
+        const auto free_run = compute_hillslope_newton_transient(dem, ch, T, t);
+        check(free_run.converged, "ungated run converged: " + free_run.message);
+        std::cout << "     ungated: substeps=" << free_run.n_substeps
+                  << "  max step dz=" << free_run.max_step_dz << " m\n";
+
+        int prev_substeps = free_run.n_substeps;
+        for (float target : {0.5f, 0.05f})
+        {
+            t.dz_target = target;
+            const auto r = compute_hillslope_newton_transient(dem, ch, T, t);
+            std::cout << "     dz_target=" << target << ": substeps=" << r.n_substeps
+                      << "  rejected by gate=" << r.n_rejected_dz
+                      << "  max step dz=" << r.max_step_dz << " m\n";
+            check(r.converged, "gated run converged (dz_target " + std::to_string(target) + "): " + r.message);
+            check(r.max_step_dz <= static_cast<double>(target),
+                  "every accepted sub-step moved the field by at most dz_target ("
+                  + std::to_string(r.max_step_dz) + " <= " + std::to_string(target) + ")");
+            check(r.n_substeps > prev_substeps,
+                  "a tighter dz_target takes more sub-steps ("
+                  + std::to_string(prev_substeps) + " -> " + std::to_string(r.n_substeps) + ")");
+            prev_substeps = r.n_substeps;
+        }
+        check(free_run.max_step_dz > 0.5, "the ungated run exceeds the loosest target, so the gate was exercised");
+    }
+
+    // -----------------------------------------------------------------------
+    // W13: per-step changes below half a float ULP still accumulate.
+    // -----------------------------------------------------------------------
+    std::cout << "\n-- W13: tiny sub-steps do not stagnate in float --\n";
+    {
+        auto o = newton_opts();                       // linear: a cached factorisation
+        // The residual includes (z - z^n)/dt; at z ~ 1000 m and dt = 0.01 yr its
+        // rounding floor is ~eps*z/dt ~ 2e-11 m/yr, above the default 1e-12.
+        o.residual_tol = 1e-8;
+        const auto steady = compute_hillslope_newton(dem, ch, o);
+        check(steady.converged, "the steady reference converged");
+
+        // Shift the steady field to ~1000 m (a constant shift is still steady in
+        // the linear problem), where half a float ULP is ~3e-5 m, then double U.
+        std::vector<float> zh = steady.elevation.get_data();
+        for (float& v : zh) v += 1000.0f;
+        const lsdtt_raster_cpu start(std::vector<float>(zh),
+                                     std::vector<uint8_t>(zh.size(), 1), make_meta(NR, NC));
+        o.U *= 2.0f;
+
+        // 100 yr in 0.01 yr steps: the extra uplift per step is 4e-6 m, well
+        // below the float resolution of the field.
+        const float T = 100.0f;
+        lsdtt_hillslope_newton_transient_options t;
+        t.newton = o; t.dt_init = t.dt_min = t.dt_max = 0.01f; t.iters_hi = 1000000;
+        lsdtt_hillslope_newton_workspace ws;
+        const auto fine = compute_hillslope_newton_transient(start, ch, T, t, &ws);
+        check(fine.converged, "the 10^4-step run converged: " + fine.message);
+
+        t.dt_init = t.dt_min = t.dt_max = T;
+        const auto one = compute_hillslope_newton_transient(start, ch, T, t);
+        check(one.converged, "the single-step run converged");
+
+        const double moved = linf(one.elevation, start);
+        const double gap   = linf(fine.elevation, one.elevation);
+        std::cout << "     substeps=" << fine.n_substeps << "  Linf(one step - start)=" << moved
+                  << " m  Linf(fine - one step)=" << gap << " m\n";
+        check(moved > 0.02, "the response over 100 yr is resolvable in float (" + std::to_string(moved) + " m)");
+        check(gap < 0.1 * moved,
+              "10^4 tiny sub-steps reach the same field as one step (gap "
+              + std::to_string(gap) + " m vs response " + std::to_string(moved) + " m)");
     }
 
     std::cout << "\n=====================================================\n"

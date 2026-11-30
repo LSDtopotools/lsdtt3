@@ -8583,6 +8583,12 @@ target_link_libraries(lsdtt-perron-ren-p5 PRIVATE lsdtt3_cpu)
 add_executable(lsdtt-perron-ren-p6 cpp/perron_ren_p6_driver.cpp)
 target_link_libraries(lsdtt-perron-ren-p6 PRIVATE lsdtt3_cpu)
 
+# P7 matched-accuracy efficiency and step limits (Newton vs cellular). Laptop
+# profile (default on WSL) enforces a 20-minute budget and thermal safeguards;
+# run explicitly with an output directory, never from CTest.
+add_executable(lsdtt-perron-p7 cpp/perron_p7_driver.cpp)
+target_link_libraries(lsdtt-perron-p7 PRIVATE lsdtt3_cpu)
+
 # Small Newton-only references for the cellular hillslope investigation. The
 # normal suite uses narrow strips and a 32x32 OCN; larger OCN/scaling cases are
 # performance fixtures and deliberately do not run here.
