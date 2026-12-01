@@ -4,90 +4,73 @@ This page explains how to benchmark the process solvers used by the landscape
 evolution model on your own machine. It covers the **hillslope** solvers. A
 **fluvial** suite may be added [later](#fluvial-algorithms).
 
-These benchmarks compare lsdtt3's own solvers with each other. To compare flow
-routing and surface metrics with RichDEM, TopoToolbox and Whitebox, see
+To compare flow routing and surface metrics with RichDEM, TopoToolbox and Whitebox, see
 [Running benchmarks on your own system](../what_is_lsdtt3/running_benchmarks.md).
-The two suites are independent: this one is C++ only, downloads nothing, and
-needs neither pixi nor Python (except for the optional [plots](#6-plot-the-results)). CTest does not run it.
-
-!!! note "Results from builds up to v0.11.1"
-    The explicit finite-volume scheme used to be called `cellular`, and reference names and the
-    `*_c99_cfl0.9_time_s` column in the CSVs carry the old name. The arm names (`C99`, `C85`) have not
-    changed. Keep those results in their own directory: do not continue or add to them with a newer build.
+The two suites are independent: this one is C++ only, downloads nothing, and needs neither
+pixi nor Python (except for the optional [plots](#6-plot-the-results)). CTest does not run it.
 
 ## What is measured
 
-`lsdtt-perron-p7` measures how long each solver of the Roering nonlinear
-hillslope law takes to reach a given **timestepping error**. Comparing times at
-equal timestep would be meaningless, because the solvers choose steps for
-different reasons.
+`lsdtt-hillslope-benchmark` measures **compute time against error** for two ways of solving the
+Roering nonlinear hillslope law:
 
-| arm | solver | setting swept |
+| arm | method | setting swept |
 |---|---|---|
-| `N_fixed` | Newton, backward Euler, fixed step | step, 31.25 yr to the whole interval |
-| `N_adapt` | Newton, backward Euler, adaptive | `dz_target`, 0.01–1 m |
-| `C99` | explicit finite-volume, Roering flux to 0.99 of S_c | CFL factor, 0.1–0.9 |
-| `C85` | explicit finite-volume, production flux (soft above 0.85 of S_c) | CFL factor, 0.1–0.9 |
-| `I_trbdf2` | Picard, TR-BDF2, error controlled | `error_tol`, 1e-4–1e-2 m (grids up to 100²) |
+| `rkl2` | explicit finite volumes, RKL2 integrator (adaptive, error controlled) | error tolerance, 1 to 1e-5 m |
+| `ftcs` | the same, forward Euler (grids up to 150) | CFL factor |
+| `qimp_jacobi` | Q-imp ([Perron, 2011](#references)), BiCGSTAB with a Jacobi preconditioner | number of steps, 1 to 4096 (1024 above grid 150) |
+| `qimp_ilut` | Q-imp, BiCGSTAB with an incomplete-LU preconditioner | the same |
+| `qimp_direct` | Q-imp, sparse direct solver (grids up to 150) | the same |
 
-The **problems** use the analytical solutions in Appendix B of
-[Perron (2011)](#references): `P1`, a strip five
-rows wide (effectively 1-D), and `P2`, a 2-D disc. The **cases** are:
+Q-imp is written for speed (`tests/cpp/perron_qimp_fast.hpp`): evolving cells only, sparsity pattern kept between
+steps, rows computed inline. The benchmark checks that one step agrees with the library's Q-imp. Which of its three linear solvers is
+fastest depends on the step, so compare RKL2 with the best of them.
+
+The **problems** are those of Appendix B of Perron (2011): a `strip` five rows wide (effectively 1-D) and
+a `disc`. The **cases** are:
 
 | case | start | forcing | interval |
 |---|---|---|---|
 | `T` | flat | uplift U | 250 kyr |
-| `E` | steady state at U | uplift U | 250 kyr |
-| `S` | steady state at U | uplift 2U | 25 kyr |
+| `S` | steady at U | uplift 2U | 25 kyr |
+| `R` | steady at U plus 0.1 m of noise | uplift 2U | 25 kyr |
+| `N95` | steady at 0.4 U' | uplift U', whose steady state reaches 0.95 S_c at the edge | 10 kyr |
+| `N97` | the same, for 0.97 S_c | | 5 kyr |
 
-The reference for T and S is a Richardson extrapolation of two fine-step
-explicit finite-volume runs. Case E is scored against the Newton steady state.
+**How error is measured.** The two methods discretise space differently, so they converge to different
+answers. Each is scored on its *time* error, against its own converged answer. How far each one's steady state is from
+the analytical one is reported separately, in the references table.
 
-Every arm is single-threaded. [Thread scaling](#thread-scaling) is a separate
-program.
+**Checks made by every job.** The RKL2 answer that errors are measured from must agree with a tighter one, with forward Euler
+extrapolated to zero step (grids up to 100) and with fully implicit Newton extrapolated to zero step (grids up to 50).
+A failed check makes the job exit with an error.
+
+**What limits the run time.** No timed run is longer than `--cap` (60 s), and an arm stops once a run takes
+30 times as long as RKL2's most accurate one. An error that an arm had not reached by then is
+`not_reached`: RKL2 is at least about 15 to 30 times faster there.
 
 ### What it does not cover
 
-- **Slopes close to S_c.** The steepest slope is about 0.77 S_c in case T and 0.89 S_c in case S.
-- **Rivers.** The hillslopes run alone, with fixed edges. `hillslope_coupling_scheme`, and the choice of
-  step that a coupled model would impose, are not tested.
-- **Other solvers.** The Q-imp and modular implicit solvers are run only by the
-  [related drivers](#related-verification-drivers).
-- **Newton's tolerance.** Every Newton run is solved to 1e-11 m/yr. A looser tolerance takes fewer
-  iterations, so Newton's times are upper bounds where that accuracy is not needed.
-- **Newton's iterative linear solver.** It takes over above 40,000 unknowns (nonlinear transient
-  steps). The largest problem here, P2 at 150², has 17,420, so every Newton run uses the direct solver.
-
-## Laptop or server
-
-| | `laptop` | `server` |
-|---|---|---|
-| grids | 25², 50² | 25², 50², 100², 150² |
-| repeats | 3 | 5 |
-| time budget | 20 min per invocation | none |
-| thermal safeguards | on | off (the canary is still recorded) |
-| reference CFL | 0.025 | 0.0125 |
-
-(`P1` grids are 5 rows by *n* columns.) The default is `laptop` under WSL and
-`server` elsewhere, so **pass `--profile` explicitly**. Laptop timings are
-subject to thermal throttling and should not be quoted.
+- **Rivers.** The hillslopes run alone. A coupled model adds an error of its own, set by its timestep.
+- **Newton's speed.** Newton is run only as a check. Q-imp is one Newton iteration per step.
+- **Error on grids above 300**, and threads: the [scaling run](#thread-and-grid-scaling) times single steps and measures no error.
 
 ## Running on a server
 
 ### 1. Build
 
 You need a C++17 compiler, the usual [build dependencies](building_from_source.md)
-and **Eigen 3**. Without Eigen the Newton arms cannot run.
+and **Eigen 3**; without Eigen the benchmark is not built.
 
 ```sh
 cd /path/to/lsdtt3
 git status --short           # (before building) should be empty: results are labelled by commit
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLSDTT_EIGEN=ON -DBUILD_TESTING=ON \
     > /tmp/lsdtt3_configure.log || tail /tmp/lsdtt3_configure.log
-grep "Eigen3 *:" /tmp/lsdtt3_configure.log              # must say ON
+grep "Eigen3 *:" /tmp/lsdtt3_configure.log        # must say ON
 grep CMAKE_BUILD_TYPE build/CMakeCache.txt        # must be Release
-cmake --build build -j 8 --target lsdtt-perron-p7 lsdtt-test-hillslope-newton \
-    lsdtt-test-explicit-fv-hillslope-solver
+cmake --build build -j 8 --target lsdtt-hillslope-benchmark \
+    lsdtt-test-explicit-fv-rkl2 lsdtt-test-explicit-fv-hillslope-solver
 ```
 
 Rebuild after every `git pull`; the benchmark cannot tell that a binary is stale.
@@ -95,80 +78,46 @@ Rebuild after every `git pull`; the benchmark cannot tell that a binary is stale
 ### 2. Check
 
 ```sh
+export LSDTT3=$PWD
 export RESULTS=/path/to/results/$(date +%Y%m%d)_$(git rev-parse --short HEAD)
 mkdir -p "$RESULTS"
-for t in hillslope-newton explicit-fv-hillslope-solver; do      # both must say exit 0
+for t in explicit-fv-rkl2 explicit-fv-hillslope-solver; do      # both must say exit 0
     ./build/tests/lsdtt-test-$t > "$RESULTS/test_$t.log"; echo "$t exit $?"
 done
-./build/tests/lsdtt-perron-p7 "$RESULTS/smoke" --profile server --smoke   # seconds
-./build/tests/lsdtt-perron-p7 "$RESULTS/dry" --profile server --dry-run \
-    | tee "$RESULTS/dry_run.log" | grep -E "^===|--- case|case total|predicted total"
+for p in strip disc; do                                         # under a minute each
+    ./build/tests/lsdtt-hillslope-benchmark "$RESULTS/quick_$p" --problem $p --grid 25 --quick | tail -1
+done
 ```
 
-The smoke run must end with `P7 driver finished`. The dry run times a few steps
-on each grid, takes a few minutes, and predicts the cost of every case **on this
-machine**. Use its figures, not the table
-below, to set job limits.
+Both quick runs must end with `hillslope benchmark finished`.
 
-### 3. Split the work into jobs
+### 3. The jobs
 
-There are 8 jobs, one per problem and grid. Each runs cases E, T and S in turn
-in one directory, so that they share the reference runs. These are measured times,
-one core of an AMD EPYC 9654P, the default five repeats, one job at a time:
-
-| job | problem, grid | measured |
-|---|---|---|
-| 0 | P1, 25² | 0.5 min |
-| 1 | P2, 25² | 3 min |
-| 2 | P1, 50² | 1.6 min |
-| 3 | P2, 50² | 21 min |
-| 4 | P1, 100² | 8 min |
-| 5 | P2, 100² | 2 h 40 min |
-| 6 | P1, 150² | 23 min |
-| 7 | P2, 150² | **8 h 45 min** |
-| | all, one after another | **12 h 25 min** |
-
-The dry run on the same machine predicted 18 h in total. P2 at 150² scales steeply
-(the explicit arms and references as about n⁴), so do not extrapolate the table to larger grids.
-
-To shorten it, add `--repeats 3` (it does not shorten
-the references). Or run jobs 0–5 only (up to 100²), about 3¼ h:
-`for j in 0 1 2 3 4 5; do bash "$RESULTS/run_lem_benchmark.sh" $j; done`.
-Do not pass `--grids`, `--problem` or `--case` to the script: they override the job's own.
-
-The predictions are extrapolated from a few steps at steady state and
-individual runs can be well off. On P2 150², three checks gave: Newton in case T, `dt` = 1 kyr,
-predicted 30 s and took 68 s; the same in case E, 30 s and 1.5 s; explicit finite-volume in case T, CFL 0.9,
-31 s and 12 s (laptop). Allow a margin of two on job limits.
-
-Save this as `$RESULTS/run_lem_benchmark.sh`. It runs one job by number, or all
-of them in order:
+There are 9 jobs, one per problem and grid. Save this as `$RESULTS/run_hillslope_benchmark.sh`. It runs one job by
+number, or all of them in order, smallest grids first.
 
 ```bash
 #!/bin/bash
-# usage: run_lem_benchmark.sh <job 0-7 | all> [extra driver options]
+# usage: run_hillslope_benchmark.sh <job 0-8 | all> [extra options]
 set -u
 : "${LSDTT3:?set LSDTT3 to the lsdtt3 checkout}"
 : "${RESULTS:?set RESULTS to the output directory}"
 which=${1:?job number or all}; shift
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 jobs=()
-for n in 25 50 100 150; do for p in P1 P2; do jobs+=("$p $n"); done; done
+for n in 25 50 100 150; do for p in strip disc; do jobs+=("$p $n"); done; done
+jobs+=("disc 300")
 fail=0
 run_one() {
-    local p n c rc=0; read -r p n <<< "$1"; shift
+    local p n rc; read -r p n <<< "$1"; shift
     local out="$RESULTS/${p}_n${n}"
     if [ -e "$out" ]; then echo "SKIP $out already exists"; return 0; fi
     mkdir -p "$out"
     { date; hostname; lscpu; echo "affinity: $(taskset -cp $$)"
       git -C "$LSDTT3" rev-parse HEAD; git -C "$LSDTT3" status --short
       uptime; } > "$out/provenance.txt"
-    # E first: its reference is the operator check that T and S reuse.
-    for c in E T S; do
-        "$LSDTT3/build/tests/lsdtt-perron-p7" "$out" --profile server \
-            --problem "$p" --grids "$n" --case "$c" "$@" > "$out/run_$c.log" 2>&1 \
-            || { rc=1; echo "$p n=$n case $c FAILED, see $out/run_$c.log"; }
-    done
+    "$LSDTT3/build/tests/lsdtt-hillslope-benchmark" "$out" --problem "$p" --grid "$n" "$@" > "$out/run.log" 2>&1
+    rc=$?
     echo "$rc" > "$out/exit_code"
     echo "$p n=$n exit $rc"
     [ "$rc" -eq 0 ] || fail=1
@@ -181,164 +130,129 @@ fi
 exit $fail
 ```
 
-!!! danger "One output directory per job, and a new one per build"
-    The driver caches references in `<out_dir>/refs` and **appends** to its CSVs.
-    Jobs sharing a directory can read each other's half-written references. A
-    rerun into the same directory duplicates rows, and after a rebuild it would
-    reuse references made by the old code. The script skips a directory that
-    already exists, finished or not; delete a killed job's directory to run it again.
+Expect **about two hours** in total, half of it the 300 disc. This is extrapolated from a laptop (thermally limited, so indicative only),
+where the 50 disc took 3 minutes, one case of the 150 disc 3 minutes, and one case of the 300 disc
+over 10 minutes. Each job prints its progress to `run.log`, so a slow one can be seen and
+stopped. The results of the cases it has finished are kept.
+
+!!! danger "A new results directory for every build"
+    The script skips a job whose directory exists, finished or not. Delete a killed job's directory to
+    run it again. Do not mix builds in one directory.
 
 ### 4a. Run from a shell
 
 Pin to one physical core, inside `tmux` or `nohup` so that it survives logout:
 
 ```sh
-export LSDTT3=/path/to/lsdtt3       # RESULTS as set in step 2
 nproc; taskset -cp $$               # the CPUs you are allowed to use
 CPU=2                               # choose one of them
-nohup taskset -c $CPU bash "$RESULTS/run_lem_benchmark.sh" all > "$RESULTS/all.log" 2>&1 &
+nohup taskset -c $CPU bash "$RESULTS/run_hillslope_benchmark.sh" all > "$RESULTS/all.log" 2>&1 &
 ```
 
-Jobs run smallest grid first. Use an otherwise idle machine: other
-processes, including other benchmark jobs, share memory bandwidth, cache and
-turbo headroom.
+Use an otherwise idle machine: other processes, including other benchmark jobs, share memory
+bandwidth, cache and turbo headroom. To watch it:
+
+```sh
+cat "$RESULTS/all.log"; tail -n 3 "$RESULTS"/*_n*/run.log
+```
+
 ### 4b. Run under Slurm
 
 Submit an array. `%1` runs one job at a time, so jobs do not compete.
-Save as `$RESULTS/lem_benchmark.sbatch`:
+Save as `$RESULTS/hillslope_benchmark.sbatch`:
 
 ```bash
 #!/bin/bash
-#SBATCH --job-name=lem-bench
-#SBATCH --array=0-7%1
+#SBATCH --job-name=hillslope-bench
+#SBATCH --array=0-8%1
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1
 #SBATCH --exclusive
 #SBATCH --mem=8G
-#SBATCH --time=30:00:00
+#SBATCH --time=06:00:00
 # Activate whatever environment you built in here (modules, conda).
-srun --cpu-bind=cores bash "$RESULTS/run_lem_benchmark.sh" "$SLURM_ARRAY_TASK_ID"
+srun --cpu-bind=cores bash "$RESULTS/run_hillslope_benchmark.sh" "$SLURM_ARRAY_TASK_ID"
 ```
 
 ```sh
-export LSDTT3=/path/to/lsdtt3       # RESULTS as set in step 2
-cd "$RESULTS" && sbatch --export=ALL,LSDTT3,RESULTS lem_benchmark.sbatch
+cd "$RESULTS" && sbatch --export=ALL,LSDTT3,RESULTS hillslope_benchmark.sbatch
 ```
 
-Set `--time` from your dry run. The 8 GB request has not been measured at 150². If
-your site caps jobs below the job 7 prediction, use `--repeats 3`, or `--budget-min`,
-which skips work that does not fit and marks it `skipped_budget`. The budget
-applies to each of a job's three cases separately. Skipped work does **not** give a failing exit code; step 5 looks for it.
-Keep all
-jobs on the same node type (`--constraint` or `--nodelist`), or times are not
-comparable.
+Keep all jobs on the same node type (`--constraint` or `--nodelist`), or times are not comparable.
 
 ### 5. Check the results
 
 ```sh
 cd "$RESULTS"
-grep -L '^0$' */exit_code                   # failed jobs: should print nothing
-ls -d P?_n* | wc -l; ls P?_n*/exit_code | wc -l   # both should be 8
-cut -d, -f10 P?_n*/p7_runs__*.csv | sort | uniq -c   # run status counts
-grep -h "WARNING\|FAIL\|skipped_budget" P?_n*/run_*.log
-grep -h "canary baseline" P?_n*/run_*.log          # compare between invocations
-
-# one table per kind
-for k in runs references matched step_limits; do
-    awk 'FNR==1 && NR!=1 {next} {print}' P?_n*/p7_${k}__*.csv > all_$k.csv
+grep -L '^0$' *_n*/exit_code                     # failed jobs: should print nothing
+ls -d *_n* | wc -l; ls *_n*/exit_code | wc -l    # both should be 9
+grep -h "FAIL" *_n*/run.log *_n*/hb_references.csv   # failed checks: should print nothing
+grep -h "^cpu\|^elapsed" *_n*/hb_manifest.txt
+for k in runs references time_to_error; do       # one table per kind
+    awk 'FNR==1 && NR!=1 {next} {print}' *_n*/hb_$k.csv > all_$k.csv
 done
 ```
 
-With nothing skipped there are 2790 rows of status `completed`. Statuses other than `completed` are `failed`, `invalid_supercritical` (a slope
-above S_c, not scored) and `skipped_budget`.
+`FAILED_TO_RUN` in the references means that Q-imp had no converged answer for that case: a slope reached
+S_c, or its reference took too long. That is a result, not an error, and the case then has no Q-imp times.
+(The `grep` above finds it too.)
 
 ### 6. Plot the results
 
-The plot script is `examples/perron_p7.py` in
+The plot script is `examples/hillslope_benchmark.py` in
 [lsdviztools3](https://github.com/LSDtopotools/lsdviztools3). It needs only NumPy,
 pandas and matplotlib, so it runs on the server or on a copy of the results elsewhere:
 
 ```sh
-python /path/to/lsdviztools3/examples/perron_p7.py --results "$RESULTS" --out "$RESULTS/plots"
+python /path/to/lsdviztools3/examples/hillslope_benchmark.py --results "$RESULTS" --out "$RESULTS/plots"
 ```
-
-It finds the result files in every job's directory, and can be run while the
-benchmark is still going: it plots the cases that have data and ignores a
-half-written last line. Do not run it on the benchmark's own core.
 
 | figure | shows |
 |---|---|
-| `pareto_T`, `pareto_S` | wall time against error for each arm, by problem and grid |
-| `time_to_band_T`, `time_to_band_S` | time to reach each error band against grid size; hollow markers are upper bounds |
-| `case_E_cost` | wall time of every setting in case E |
-| `step_limits` | explicit finite-volume substep against slope ratio, with the CFL formula |
-| `newton_effort_T`, `newton_effort_S` | Newton iterations per step, and rejected adaptive steps |
+| `time_against_error_<problem>` | time against error for each arm, by case and grid |
+| `time_to_error_<problem>` | time to reach each error against grid size |
+| `scaling` | time of one step against threads, if the scaling run is there |
 
-Directories with `smoke`, `dry` or `superseded` in their name, below `--results`, are ignored.
-If it stops with `duplicate ... rows`, two runs of the same benchmark are under
-`--results`: plot them separately. It also prints run statuses, the cases
-present, the canary range between files and the spread between repeats. In the
-Pareto plots, a note in a panel gives the difference between `C85` and the
-Roering law where that exceeds its timestep error.
+Directories with `quick` in their name are ignored.
 
 ## Reading the results
 
 | file | contents |
 |---|---|
-| `p7_runs__*.csv` | one row per timed run: error, time, steps, iterations |
-| `p7_matched__*.csv` | time for each arm to reach each error band, and Newton's observed order |
-| `p7_references__*.csv` | operator agreement, reference self-consistency, distance from steady state |
-| `p7_step_limits__*.csv` | the explicit finite-volume stable step as the slope ratio evolves (T and S) |
-| `p7_manifest.txt` | CPU, compiler, settings, canary baseline |
+| `hb_runs.csv` | one row per timed run: error, time, steps, work (flux evaluations, or linear iterations) |
+| `hb_time_to_error.csv` | the least time in which each arm reaches each error |
+| `hb_references.csv` | the checks, and how far each method's steady state is from the analytical one |
+| `hb_manifest.txt` | CPU, compiler, settings, elapsed time |
 
-- **`flag` in the matched table.** `interpolated` is a time between two tested
-  settings. `at_cheapest` is an upper bound: the cheapest setting already meets
-  the band. `unreachable` means no *tested* setting meets it.
-- **Compare arms within one case of one job.** Arms are interleaved there. Across cases or jobs, first
-  compare the canary baselines (a fixed kernel timed at the start of each invocation).
-- **Look at the repeats.** The matched table uses medians. Check the spread of
-  `elapsed_s` in the runs table before interpreting a small ratio.
-- **Compare like with like.** The order of the arms depends on the problem, the case and the
-  error band. Quote all three with any ratio, and do not extrapolate
-  to grids that were not run.
-- **Read `at_cheapest` carefully.** The explicit arms' step is set by stability, so their cheapest
-  setting often beats the error band, and its time is an upper bound. The ratio of Newton's
-  time to it is then a lower bound. Nor can those arms be made cheaper by accepting
-  more error, whereas Newton can take longer steps: the Pareto plots show both.
-- **Use the runs table for case E.** Newton is scored there against its own
-  steady state, so its error is zero or near zero by construction. Zero-error
-  points cannot be interpolated and are dropped from the matched table. The
-  independent check is the operator row (`newton_steady`) in the references.
-- **`C85` is scored against its own flux law.** `constitutive_deviation_rms_m` gives its
-  difference from the Roering reference (the Newton steady state in case E).
-  That difference can be large where slopes exceed 0.85 of S_c, so do not read
-  a small `C85` error as agreement with the Roering law.
+- **`flag`.** `interpolated` is a time between two settings that were run. `at_cheapest` is an upper bound: the cheapest
+  setting already meets the error. `not_reached`: no setting that was run meets it.
+- **Always quote the error with a ratio.** RKL2's time depends little on the error asked for, and Q-imp's falls in
+  proportion to it, so their order depends on the error, the case and the grid.
+- **Look at the repeats and the canary.** `canary_s` is a fixed piece of work timed through the job.
+- **Errors are fractions of relief**, over the evolving cells. `rms_m` is in metres.
 
-## Thread scaling
+## Thread and grid scaling
 
-The Newton and TR-BDF2 solves are serial; the explicit finite-volume solver is threaded.
-Measure its scaling on a whole node, with the cores you intend to use:
+Times one 100 yr step of RKL2, forward Euler and Q-imp on grids of 500², 1000² and 2000² cells, without measuring error. Run it
+on a whole node, separately from the jobs above, with the cores you intend to use:
 
 ```sh
-cmake --build build -j 8 --target explicit-fv-hillslope-grid-scaling
 export OMP_PROC_BIND=close OMP_PLACES=cores
-taskset -c 0-7 ./build/tests/explicit-fv-hillslope-grid-scaling explicit_fv 9 0 8 \
-    > "$RESULTS/explicit_fv_threads.csv"
+taskset -c 0-15 ./build/tests/lsdtt-hillslope-benchmark "$RESULTS/scaling" --scaling --threads 1,2,4,8,16
 ```
 
-The arguments are mode, repeats, grid (0 runs 250², 500² and 1000²) and maximum threads.
-Check that CPUs 0–7 are distinct physical cores (`lscpu -e`), and run
-[the machine's ceiling test](../what_is_lsdtt3/running_benchmarks.md#measure-the-machines-ceiling-first)
-first. It uses a different surface and parameters from the main benchmark, so
-do not combine the two sets of times.
+Check that the CPUs are distinct physical cores (`lscpu -e`). In Q-imp the matrix assembly is threaded, and Eigen threads the matrix products of BiCGSTAB;
+the rest of that solver is serial.
 
 ## Related verification drivers
 
 These use the same Perron fixtures and check accuracy and robustness rather than
-speed. Unlike the benchmark above, they also run the Q-imp solver of
-[Perron (2011)](#references) and the modular implicit solver of
+speed. They also run the modular implicit solver of
 [Ren et al. (2026)](#references), hence `perron-ren` in their names. They are not needed for the benchmark above.
+
+`lsdtt-perron-p7` is the earlier benchmark of the Newton, explicit finite-volume and Picard solvers
+against each other (`--help` lists its options). It takes most of a day and is not part of this one.
 
 | target (in `build/tests/`) | measures | arguments |
 |---|---|---|
@@ -363,5 +277,4 @@ page.
   implicit numerical method for hillslope sediment transport laws. *Journal of
   Geophysical Research: Earth Surface*, 131, e2025JF008675.
   [doi:10.1029/2025JF008675](https://doi.org/10.1029/2025JF008675). Also uses the
-  Perron test. Its solver is run only by the related verification drivers, not by
-  `lsdtt-perron-p7`.
+  Perron test. Its solver is run only by the related verification drivers.

@@ -8680,6 +8680,13 @@ target_link_libraries(lsdtt-perron-ren-p6 PRIVATE lsdtt3_cpu)
 add_executable(lsdtt-perron-p7 cpp/perron_p7_driver.cpp)
 target_link_libraries(lsdtt-perron-p7 PRIVATE lsdtt3_cpu)
 
+# Compute time against error: RKL2 against Q-imp. Run explicitly with an output
+# directory, never from CTest; see docs/developer_notes/benchmarking_lem_algorithms.md.
+if(LSDTT_HAS_EIGEN)
+    add_executable(lsdtt-hillslope-benchmark cpp/hillslope_benchmark.cpp)
+    target_link_libraries(lsdtt-hillslope-benchmark PRIVATE lsdtt3_cpu Eigen3::Eigen)
+endif()
+
 # Small Newton-only references for the explicit finite-volume hillslope investigation. The
 # normal suite uses narrow strips and a 32x32 OCN; larger OCN/scaling cases are
 # performance fixtures and deliberately do not run here.
