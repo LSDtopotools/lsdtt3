@@ -717,6 +717,7 @@ int main()
         lem.hillslope_transport_model = "roering_explicit_fv";
         lem.hillslope_diffusivity = static_cast<float>(D);
         lem.critical_hillslope_slope = static_cast<float>(SC);
+        lem.explicit_fv_r_match = 0.85;
         lem.explicit_fv_nonlocal_fraction = 1.0;
         lem.explicit_fv_nonlocal_activation_ratio = 0.7;
         lem.explicit_fv_nonlocal_deposition_probability = 0.5;

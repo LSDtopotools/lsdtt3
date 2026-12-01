@@ -561,8 +561,8 @@ int main(int argc, char* argv[])
         "Requires enable_hillslope_transport.",
         "Process switches", "param", ""};
 
-    float_default_map["explicit_fv_r_match"] = 0.85f;
-    help_map["explicit_fv_r_match"] = {"float","0.85",
+    float_default_map["explicit_fv_r_match"] = 0.99f;
+    help_map["explicit_fv_r_match"] = {"float","0.99",
         "Slope ratio below which explicit finite-volume transport exactly follows Roering.",
         "Above this ratio the mobility follows a finite tangent continuation. "
         "Only used when hillslope_model is roering_explicit_fv.",
@@ -575,6 +575,26 @@ int main(int argc, char* argv[])
         "Stability safety factor in (0,1].",
         "Only used when hillslope_model is roering_explicit_fv.",
         "Explicit finite-volume hillslopes", "param", "hillslope_model"};
+    string_default_map["explicit_fv_integrator"] = "ftcs";
+    help_map["explicit_fv_integrator"] = {"string","ftcs",
+        "Time integrator of the explicit finite-volume hillslopes: ftcs, rkl2 or auto.",
+        "ftcs: forward Euler, subcycled at its stability limit. rkl2: second-order "
+        "Runge-Kutta-Legendre super-time-stepping (Meyer et al. 2014) with error control; faster "
+        "where ftcs would need many substeps (fine grids, slopes near critical_hillslope_slope). "
+        "auto: ftcs if it needs at most three substeps, otherwise rkl2. rkl2 is not available "
+        "with nonlocal transport or particles. Only used when hillslope_model is "
+        "roering_explicit_fv.",
+        "Explicit finite-volume hillslopes", "param", "hillslope_model"};
+    float_default_map["explicit_fv_rkl2_error_tol"] = 1e-3f;
+    help_map["explicit_fv_rkl2_error_tol"] = {"float","1e-3",
+        "Largest estimated error of one rkl2 superstep, at any cell (m). 0 = no error control.",
+        "Without it only stability limits the superstep, and a long timestep on rough terrain can "
+        "be stable and wrong.",
+        "Explicit finite-volume hillslopes", "param", "explicit_fv_integrator"};
+    int_default_map["explicit_fv_rkl2_max_stages"] = 81;
+    help_map["explicit_fv_rkl2_max_stages"] = {"int","81",
+        "Most stages in one rkl2 superstep (>= 3; an even number is lowered by one).",
+        "", "Explicit finite-volume hillslopes", "param", "explicit_fv_integrator"};
     float_default_map["explicit_fv_nonlocal_fraction"] = 0.0f;
     help_map["explicit_fv_nonlocal_fraction"] = {"float","0",
         "Fraction [0,1] of near-critical excess flux routed nonlocally.",
@@ -1559,6 +1579,41 @@ int main(int argc, char* argv[])
         }
     }
 
+    try
+    {
+        opts.explicit_fv_time_integrator =
+            lsdtt::parse_explicit_fv_integrator(sf["explicit_fv_integrator"]);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return 1;
+    }
+    opts.explicit_fv_rkl2_max_stages = ifs["explicit_fv_rkl2_max_stages"];
+    opts.explicit_fv_rkl2_error_tol =
+        static_cast<double>(ff["explicit_fv_rkl2_error_tol"]);
+    if (opts.explicit_fv_rkl2_max_stages < 3 || !(opts.explicit_fv_rkl2_error_tol >= 0.0))
+    {
+        std::cerr << "FATAL: explicit_fv_rkl2_max_stages must be >= 3 and "
+                     "explicit_fv_rkl2_error_tol >= 0.\n";
+        return 1;
+    }
+    if (opts.explicit_fv_time_integrator == lsdtt::explicit_fv_integrator::rkl2)
+    {
+        const char* why = nullptr;
+        if (opts.hillslope_transport_model != "roering_explicit_fv")
+            why = "needs hillslope_model: roering_explicit_fv";
+        else if (bf["enable_hillslope_particles"])
+            why = "cannot be used with enable_hillslope_particles: true";
+        else if (opts.explicit_fv_nonlocal_fraction > 0.0)
+            why = "cannot be used with nonlocal transport";
+        if (why)
+        {
+            std::cerr << "FATAL: explicit_fv_integrator: rkl2 " << why << ".\n";
+            return 1;
+        }
+    }
+
     const std::vector<std::string> valid_hillslope_models = {
         "roering_explicit_fv", "roering_implicit", "cidre", "adi", "linear", "roering"};
     if (std::find(valid_hillslope_models.begin(), valid_hillslope_models.end(),
@@ -1798,6 +1853,8 @@ int main(int argc, char* argv[])
         const std::string& hm = sf["hillslope_model"];
         std::cout << "  (model=" << hm
                   << ", kappa=" << opts.hillslope_diffusivity;
+        if (hm == "roering_explicit_fv")
+            std::cout << ", " << sf["explicit_fv_integrator"];
         if (hm == "roering" || hm == "cidre")
             std::cout << ", " << (opts.enable_nonlinear_hillslopes ? "nonlinear" : "linear");
         std::cout << ")";

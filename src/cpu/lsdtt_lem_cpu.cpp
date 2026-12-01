@@ -567,6 +567,9 @@ run_lem_step(
                     source_coupling ? source_fixed : build_is_channel();
                 lsdtt_hillslope_explicit_fv_options explicit_fv_options;
                 explicit_fv_options.source_rate = std::move(source_rate);
+                explicit_fv_options.integrator = opts.explicit_fv_time_integrator;
+                explicit_fv_options.rkl2_max_stages = opts.explicit_fv_rkl2_max_stages;
+                explicit_fv_options.rkl2_error_tol = opts.explicit_fv_rkl2_error_tol;
                 explicit_fv_options.D = opts.hillslope_diffusivity;
                 explicit_fv_options.U = 0.0;
                 explicit_fv_options.Sc = opts.critical_hillslope_slope;

@@ -62,12 +62,24 @@ lsdtt_hillslope_particle_tracker seed_sparse_hillslope_particles(
     std::uint64_t seed = 1,
     const std::vector<std::uint8_t>& exclude = {});
 
+// How the explicit solver advances in time. Both use the same fluxes and the same
+// soft-critical law.
+//
+//   ftcs       forward Euler, subcycled at its stability limit. First order.
+//   rkl2       Runge-Kutta-Legendre super-time-stepping (Meyer, Balsara & Aslam
+//              2014). Second order; the stable step grows as the square of the
+//              number of stages. Not available with nonlocal transport or particles.
+//   automatic  ftcs if it needs at most three substeps, otherwise rkl2.
+enum class explicit_fv_integrator { ftcs, rkl2, automatic };
+[[nodiscard]] const char* name_of(explicit_fv_integrator i) noexcept;
+[[nodiscard]] explicit_fv_integrator parse_explicit_fv_integrator(const std::string& name);
+
 struct lsdtt_hillslope_explicit_fv_options
 {
     double D = 1e-3;
     double U = 0.0;
     double Sc = 0.8;
-    double r_match = 0.85;
+    double r_match = 0.99;
     double cfl_safety = 0.9;
 
     // Optional deterministic nonlocal split of near-critical excess flux.
@@ -80,6 +92,13 @@ struct lsdtt_hillslope_explicit_fv_options
     long max_substeps = 1000000;
     int max_multirate_level = 20;
     int n_threads = 0;
+
+    explicit_fv_integrator integrator = explicit_fv_integrator::ftcs;
+    // Most stages in one RKL2 superstep (an even number is lowered by one).
+    int rkl2_max_stages = 81;
+    // Largest estimated error of one RKL2 superstep, at any cell (m). Stability alone
+    // does not bound the error. 0 switches the control off.
+    double rkl2_error_tol = 1e-3;
 
     // Optional rate of elevation change (m/yr) from other processes, one value per
     // cell: uplift less river incision, for example. Empty = none. It acts in every
@@ -98,6 +117,11 @@ struct lsdtt_hillslope_explicit_fv_workspace
     std::vector<double> q_nonlocal_east;
     std::vector<double> q_nonlocal_south;
 
+    // RKL2 only.
+    std::vector<double> rate_start;
+    std::vector<double> rate_stage;
+    std::vector<double> stage_old;
+
     // Multirate edge schedule, retained to avoid repeated allocations.
     std::vector<std::size_t> edge_a;
     std::vector<std::size_t> edge_b;
@@ -113,7 +137,13 @@ struct lsdtt_hillslope_explicit_fv_result
 {
     lsdtt_raster_cpu elevation;
 
-    long n_substeps = 0;
+    long n_substeps = 0;                      // FTCS substeps, or accepted RKL2 supersteps
+    long long n_rate_evaluations = 0;         // evaluations of the fluxes of the whole grid
+    bool used_rkl2 = false;
+    long n_rejected_supersteps = 0;           // RKL2: unstable, or over the error tolerance
+    long n_rejected_for_error = 0;            // RKL2: of those, over the error tolerance
+    double max_error_estimate = 0.0;          // RKL2: largest estimate accepted (m)
+    int max_stages = 0;                       // RKL2: most stages in an accepted superstep
     long long n_face_evaluations = 0;
     long long n_face_events = 0;
     int max_multirate_level = 0;

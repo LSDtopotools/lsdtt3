@@ -106,6 +106,8 @@ lsdtt::lsdtt_lem_options base_options(const std::string& model)
     o.enable_nonlinear_hillslopes     = false;
     o.critical_hillslope_slope        = 1.2f;
     o.hillslope_transport_model       = model;
+    // These surfaces start beyond Sc, where a limit close to 1 takes tiny substeps.
+    o.explicit_fv_r_match             = 0.85;
     o.deposit_on_hillslope_baselevels = false;   // so C1 is exact for cidre
     o.enable_d8_fluvial_erosion       = false;
     o.enable_dinf_fluvial_erosion     = false;

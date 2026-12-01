@@ -180,12 +180,15 @@ struct lsdtt_lem_options
     bool hillslope_force_picard = false;
 
     // Internal experimental explicit finite-volume path. Ignored by every other model.
-    double explicit_fv_r_match = 0.85;
+    double explicit_fv_r_match = 0.99;
     double explicit_fv_cfl_safety = 0.8;
     double explicit_fv_nonlocal_fraction = 0.0;
     double explicit_fv_nonlocal_activation_ratio = 0.8;
     double explicit_fv_nonlocal_deposition_probability = 0.5;
     int explicit_fv_nonlocal_max_hops = 4;
+    explicit_fv_integrator explicit_fv_time_integrator = explicit_fv_integrator::ftcs;
+    int explicit_fv_rkl2_max_stages = 81;
+    double explicit_fv_rkl2_error_tol = 1e-3;
 
     // Optional explicit channel (Dirichlet) mask for the hillslope step: cell != 0
     // marks a fixed-elevation channel pixel.  Empty (default) = derive is_channel

@@ -645,6 +645,7 @@ lsdtt_evidence(unit_lem_channel_coupling unit property)
 lsdtt_evidence(unit_lem_forcing_history unit exact_solution)
 lsdtt_evidence(unit_lem_uplift unit exact_solution)
 lsdtt_evidence(unit_hillslope_source_coupling unit exact_solution)
+lsdtt_evidence(unit_hillslope_explicit_fv_rkl2 unit exact_solution)
 lsdtt_evidence(unit_lem_lithology_erodibility unit exact_solution negative)
 lsdtt_evidence(unit_thread_count_invariance unit metamorphic property)
 lsdtt_evidence(unit_hillslope_implicit unit exact_solution metamorphic property)        # locked

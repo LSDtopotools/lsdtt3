@@ -363,6 +363,15 @@ set(LSDTT3_UTILS_SOURCES
 
 add_library(lsdtt3_utils STATIC ${LSDTT3_UTILS_SOURCES})
 
+# The explicit finite-volume kernel takes a square root on every face; without
+# this, setting errno for a negative argument (impossible there) stops the loop
+# from being vectorised. Contraction off keeps its fluxes identical across CPUs.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(
+        src/cpu/lsdtt_hillslope_explicit_fv_kernel_cpu.cpp
+        PROPERTIES COMPILE_OPTIONS "-fno-math-errno;-ffp-contract=off")
+endif()
+
 # The image-filter primitives reproduce OpenCV's float32 accumulation order bit
 # for bit, and least-cost breaching reproduces Whitebox's f64 arithmetic (Rust
 # never contracts). Compilers that target hardware with FMA (e.g. Apple
@@ -551,6 +560,7 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_perron_qimp_cpu.cpp
     src/cpu/lsdtt_ren_modular_implicit_cpu.cpp
     src/cpu/lsdtt_hillslope_explicit_fv_cpu.cpp
+    src/cpu/lsdtt_hillslope_explicit_fv_kernel_cpu.cpp
     src/cpu/lsdtt_hillslope_particle_io.cpp
     src/cpu/lsdtt_valley_spacing_cpu.cpp
     src/cpu/lsdtt_lem_timestep_cpu.cpp

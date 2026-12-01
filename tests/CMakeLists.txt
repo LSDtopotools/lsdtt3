@@ -4771,6 +4771,20 @@ lsdtt_add_lem_k_cli_test(failure_lem_source_bad_scheme
     lem_source_bad_scheme.param.in unused.tif --expect-exit-code 1
     --stderr-contains "expected one of: auto, split, source")
 
+# explicit_fv_integrator.
+lsdtt_add_lem_k_cli_test(smoke_lem_rkl2_run
+    lem_rkl2_run.param.in lemrk_modelled_topography.tif
+    --stdout-contains "rkl2")
+lsdtt_add_lem_k_cli_test(failure_lem_rkl2_particles
+    lem_rkl2_particles.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "cannot be used with enable_hillslope_particles")
+lsdtt_add_lem_k_cli_test(failure_lem_rkl2_bad_name
+    lem_rkl2_bad_name.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "expected one of: ftcs, rkl2, auto")
+lsdtt_add_lem_k_cli_test(failure_lem_rkl2_bad_tol
+    lem_rkl2_bad_tol.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "explicit_fv_rkl2_error_tol")
+
 # C9-C13: refused K rasters.
 lsdtt_add_lem_k_cli_test(failure_lem_erodibility_grid_mismatch
     lem_erodibility_grid_mismatch.param.in unused.tif --expect-exit-code 1
@@ -7841,6 +7855,14 @@ add_executable(lsdtt-test-hillslope-source-coupling cpp/test_hillslope_source_co
 target_link_libraries(lsdtt-test-hillslope-source-coupling PRIVATE lsdtt3_cpu)
 add_test(NAME unit_hillslope_source_coupling COMMAND lsdtt-test-hillslope-source-coupling)
 lsdtt_set_tests_properties(unit_hillslope_source_coupling PROPERTIES LABELS "lem;hillslope")
+
+# The explicit finite-volume hillslope solver: the fast kernel against the shared
+# stencil, and the RKL2 integrator against exact decay rates and hills,
+# forward Euler and Newton; order, stability, mass balance, threads.
+add_executable(lsdtt-test-explicit-fv-rkl2 cpp/test_explicit_fv_rkl2.cpp)
+target_link_libraries(lsdtt-test-explicit-fv-rkl2 PRIVATE lsdtt3_cpu)
+add_test(NAME unit_hillslope_explicit_fv_rkl2 COMMAND lsdtt-test-explicit-fv-rkl2)
+lsdtt_set_tests_properties(unit_hillslope_explicit_fv_rkl2 PROPERTIES LABELS "lem;hillslope;explicit_fv")
 
 # Lithology maps to erodibility: property table, crosswalk, the categorical
 # polygon rasteriser and the K raster (lsdtt-lithology-erodibility's library).

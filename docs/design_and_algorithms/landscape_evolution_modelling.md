@@ -135,12 +135,22 @@ Transient `roering_implicit` can run in the emergent-drainage regime: transient 
 ### Explicit finite-volume soft-critical solver (`roering_explicit_fv`)
 
 `roering_explicit_fv` computes one conservative flux per raster face. It follows Roering exactly below
-`explicit_fv_r_match` (default 0.85), then continues mobility with a finite tangent, allowing temporary
+`explicit_fv_r_match` (default 0.99), then continues mobility with a finite tangent, allowing temporary
 slopes above `S_c`. Near ridgetops it retains linear flux and the steady `U/D` curvature relation.
 Optional nonlocal transport splits near-critical excess flux into a bounded geometric downhill
 kernel; channels/open boundaries intercept it. Sparse Lagrangian superparticles sample the same
 accepted fluxes without changing topography. Particle CSVs preserve provenance, age, distance,
 random seed and substep index for deterministic restart.
+
+**Time integration.** `explicit_fv_integrator` chooses how the fluxes are advanced in time:
+
+- `ftcs` (default): forward Euler, subcycled at its stability limit `Δx² / (4 D T)`, where `T = (1+r²)/(1−r²)²` is the largest flux tangent on the grid and `r = S/S_c`. First order. The number of substeps grows as `1/Δx²`, and quickly as slopes approach `S_c`.
+- `rkl2`: second-order Runge–Kutta–Legendre super-time-stepping ([Meyer et al., 2014](https://doi.org/10.1016/j.jcp.2013.08.021)). A superstep of `s` flux evaluations is stable for `(s²+s−2)/4` forward-Euler steps, so its cost grows as `1/Δx`. The limit is tested with the slopes of every stage, and a superstep that outgrows it is abandoned and halved.
+- `auto`: `ftcs` if it needs at most three substeps, otherwise `rkl2`.
+
+Both use the same fluxes and flux law, so they converge to the same answer. Stability alone does not make a long superstep accurate, so `rkl2` also estimates its error ([Sommeijer et al., 1998](https://doi.org/10.1016/S0377-0427(97)00219-7)) and keeps it below `explicit_fv_rkl2_error_tol` (1 mm by default) at every cell, in every superstep. Expect the first steps from a rough starting surface to cost more than later ones. `rkl2` is not available with nonlocal transport or particle tracking.
+
+The flux law follows Roering only up to `explicit_fv_r_match`, for either integrator. Lowering it makes both integrators cheaper near and above `S_c`, at the cost of a different flux law there. A surface that *starts* well above `S_c` (a real DEM with cliffs, for example) needs very small steps at the default: use a lower value, or `rkl2`, for such a start.
 
 ### ADI solver (`adi`)
 
