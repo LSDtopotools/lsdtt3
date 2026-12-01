@@ -1,4 +1,4 @@
-// lsdtt_hillslope_cellular_cpu.hpp
+// lsdtt_hillslope_explicit_fv_cpu.hpp
 //
 // Part of lsdtt3 -- https://github.com/LSDtopotools/lsdtt3
 //
@@ -8,15 +8,15 @@
 // See LICENSE file or https://www.gnu.org/licenses/agpl-3.0.html
 
 // =============================================================================
-// lsdtt_hillslope_cellular_cpu.hpp
+// lsdtt_hillslope_explicit_fv_cpu.hpp
 //
 // Experimental conservative face-transfer hillslope solver. This is the global
-// deterministic correctness oracle for cellular hillslope transport;
+// deterministic correctness oracle for explicit finite-volume hillslope transport;
 // it is not exposed through the LEM or CLI.
 // =============================================================================
 
-#ifndef LSDTT_HILLSLOPE_CELLULAR_CPU_HPP
-#define LSDTT_HILLSLOPE_CELLULAR_CPU_HPP
+#ifndef LSDTT_HILLSLOPE_EXPLICIT_FV_CPU_HPP
+#define LSDTT_HILLSLOPE_EXPLICIT_FV_CPU_HPP
 
 #include <cstdint>
 #include <string>
@@ -62,7 +62,7 @@ lsdtt_hillslope_particle_tracker seed_sparse_hillslope_particles(
     std::uint64_t seed = 1,
     const std::vector<std::uint8_t>& exclude = {});
 
-struct lsdtt_hillslope_cellular_options
+struct lsdtt_hillslope_explicit_fv_options
 {
     double D = 1e-3;
     double U = 0.0;
@@ -80,9 +80,16 @@ struct lsdtt_hillslope_cellular_options
     long max_substeps = 1000000;
     int max_multirate_level = 20;
     int n_threads = 0;
+
+    // Optional rate of elevation change (m/yr) from other processes, one value per
+    // cell: uplift less river incision, for example. Empty = none. It acts in every
+    // substep. A solved cell receives it as a source, on top of U; a fixed cell
+    // (channel or 'o' edge) MOVES at it and ignores the hillslope flux. Every valid
+    // cell's value must be finite. Not available in the multirate form.
+    std::vector<double> source_rate;
 };
 
-struct lsdtt_hillslope_cellular_workspace
+struct lsdtt_hillslope_explicit_fv_workspace
 {
     std::vector<double> elevation;
     std::vector<double> elevation_new;
@@ -102,7 +109,7 @@ struct lsdtt_hillslope_cellular_workspace
     std::vector<double> edge_transfer;
 };
 
-struct lsdtt_hillslope_cellular_result
+struct lsdtt_hillslope_explicit_fv_result
 {
     lsdtt_raster_cpu elevation;
 
@@ -140,12 +147,12 @@ struct lsdtt_hillslope_cellular_result
 // Advance the soft-critical flux law over dt_total. Channel cells and 'o' edge
 // cells are fixed. is_channel may be empty (no channel Dirichlet set) or have
 // one byte per raster cell.
-lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
+lsdtt_hillslope_explicit_fv_result compute_hillslope_explicit_fv_transport(
     const lsdtt_raster_cpu& dem,
     const std::vector<std::uint8_t>& is_channel,
     double dt_total,
-    const lsdtt_hillslope_cellular_options& options,
-    lsdtt_hillslope_cellular_workspace* workspace = nullptr,
+    const lsdtt_hillslope_explicit_fv_options& options,
+    lsdtt_hillslope_explicit_fv_workspace* workspace = nullptr,
     lsdtt_hillslope_particle_tracker* tracker = nullptr);
 
 // Experimental local-time-step form. Each face is assigned a power-of-two
@@ -153,13 +160,13 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
 // are computed from the same frozen field, then applied in deterministic,
 // conflict-free edge colours. U must be zero: uplift remains the separate LEM
 // process and is not locally subcycled.
-lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport_multirate(
+lsdtt_hillslope_explicit_fv_result compute_hillslope_explicit_fv_transport_multirate(
     const lsdtt_raster_cpu& dem,
     const std::vector<std::uint8_t>& is_channel,
     double dt_total,
-    const lsdtt_hillslope_cellular_options& options,
-    lsdtt_hillslope_cellular_workspace* workspace = nullptr);
+    const lsdtt_hillslope_explicit_fv_options& options,
+    lsdtt_hillslope_explicit_fv_workspace* workspace = nullptr);
 
 } // namespace lsdtt
 
-#endif // LSDTT_HILLSLOPE_CELLULAR_CPU_HPP
+#endif // LSDTT_HILLSLOPE_EXPLICIT_FV_CPU_HPP

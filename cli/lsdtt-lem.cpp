@@ -539,8 +539,8 @@ int main(int argc, char* argv[])
 
     string_default_map["hillslope_model"] = "cidre";
     help_map["hillslope_model"] = {"string","cidre",
-        "Hillslope transport model: cellular, roering_implicit, cidre, or adi.",
-        "cellular: conservative soft-critical face transfers with optional bounded "
+        "Hillslope transport model: roering_explicit_fv, roering_implicit, cidre, or adi.",
+        "roering_explicit_fv: conservative soft-critical face transfers with optional bounded "
         "nonlocal transport and sparse Lagrangian tracing; permits finite-lived "
         "slopes above Sc and is the recommended fast nonlinear transient model. "
         "roering_implicit: unconditionally-stable implicit solver for the Roering (1999) "
@@ -561,64 +561,64 @@ int main(int argc, char* argv[])
         "Requires enable_hillslope_transport.",
         "Process switches", "param", ""};
 
-    float_default_map["cellular_r_match"] = 0.85f;
-    help_map["cellular_r_match"] = {"float","0.85",
-        "Slope ratio below which cellular transport exactly follows Roering.",
+    float_default_map["explicit_fv_r_match"] = 0.85f;
+    help_map["explicit_fv_r_match"] = {"float","0.85",
+        "Slope ratio below which explicit finite-volume transport exactly follows Roering.",
         "Above this ratio the mobility follows a finite tangent continuation. "
-        "Only used when hillslope_model is cellular.",
+        "Only used when hillslope_model is roering_explicit_fv.",
         // The parent slot names the PARAMETER this one depends on, so the help
         // renderer can nest it. A condition on that parameter's value belongs
         // in the guidance text above, not here.
-        "Cellular hillslopes", "param", "hillslope_model"};
-    float_default_map["cellular_cfl_safety"] = 0.8f;
-    help_map["cellular_cfl_safety"] = {"float","0.8",
-        "Explicit cellular stability safety factor in (0,1].",
-        "Only used when hillslope_model is cellular.",
-        "Cellular hillslopes", "param", "hillslope_model"};
-    float_default_map["cellular_nonlocal_fraction"] = 0.0f;
-    help_map["cellular_nonlocal_fraction"] = {"float","0",
+        "Explicit finite-volume hillslopes", "param", "hillslope_model"};
+    float_default_map["explicit_fv_cfl_safety"] = 0.8f;
+    help_map["explicit_fv_cfl_safety"] = {"float","0.8",
+        "Stability safety factor in (0,1].",
+        "Only used when hillslope_model is roering_explicit_fv.",
+        "Explicit finite-volume hillslopes", "param", "hillslope_model"};
+    float_default_map["explicit_fv_nonlocal_fraction"] = 0.0f;
+    help_map["explicit_fv_nonlocal_fraction"] = {"float","0",
         "Fraction [0,1] of near-critical excess flux routed nonlocally.",
         "Zero gives local soft-critical transport. Only used when "
-        "hillslope_model is cellular.",
-        "Cellular hillslopes", "param", "hillslope_model"};
-    float_default_map["cellular_nonlocal_activation_ratio"] = 0.8f;
-    help_map["cellular_nonlocal_activation_ratio"] = {"float","0.8",
+        "hillslope_model is roering_explicit_fv.",
+        "Explicit finite-volume hillslopes", "param", "hillslope_model"};
+    float_default_map["explicit_fv_nonlocal_activation_ratio"] = 0.8f;
+    help_map["explicit_fv_nonlocal_activation_ratio"] = {"float","0.8",
         "Slope ratio at which nonlocal routing begins.",
-        "Only used when cellular_nonlocal_fraction is greater than 0.",
-        "Cellular hillslopes", "param", "cellular_nonlocal_fraction"};
-    float_default_map["cellular_nonlocal_deposition_probability"] = 0.5f;
-    help_map["cellular_nonlocal_deposition_probability"] = {"float","0.5",
+        "Only used when explicit_fv_nonlocal_fraction is greater than 0.",
+        "Explicit finite-volume hillslopes", "param", "explicit_fv_nonlocal_fraction"};
+    float_default_map["explicit_fv_nonlocal_deposition_probability"] = 0.5f;
+    help_map["explicit_fv_nonlocal_deposition_probability"] = {"float","0.5",
         "Per-cell geometric deposition probability for nonlocal volume.",
-        "Only used when cellular_nonlocal_fraction is greater than 0.",
-        "Cellular hillslopes", "param", "cellular_nonlocal_fraction"};
-    int_default_map["cellular_nonlocal_max_hops"] = 4;
-    help_map["cellular_nonlocal_max_hops"] = {"int","4",
+        "Only used when explicit_fv_nonlocal_fraction is greater than 0.",
+        "Explicit finite-volume hillslopes", "param", "explicit_fv_nonlocal_fraction"};
+    int_default_map["explicit_fv_nonlocal_max_hops"] = 4;
+    help_map["explicit_fv_nonlocal_max_hops"] = {"int","4",
         "Maximum nonlocal travel distance in cells (>=2).",
-        "Only used when cellular_nonlocal_fraction is greater than 0.",
-        "Cellular hillslopes", "param", "cellular_nonlocal_fraction"};
-    bool_default_map["enable_cellular_particles"] = false;
-    help_map["enable_cellular_particles"] = {"bool","false",
+        "Only used when explicit_fv_nonlocal_fraction is greater than 0.",
+        "Explicit finite-volume hillslopes", "param", "explicit_fv_nonlocal_fraction"};
+    bool_default_map["enable_hillslope_particles"] = false;
+    help_map["enable_hillslope_particles"] = {"bool","false",
         "Track sparse Lagrangian sediment superparticles.",
-        "Only valid when hillslope_model is cellular.",
-        "Cellular particle tracing", "switch", "hillslope_model"};
-    int_default_map["cellular_particle_inverse_density"] = 100;
-    help_map["cellular_particle_inverse_density"] = {"int","100",
+        "Only valid when hillslope_model is roering_explicit_fv.",
+        "Hillslope particle tracing", "switch", "hillslope_model"};
+    int_default_map["hillslope_particle_inverse_density"] = 100;
+    help_map["hillslope_particle_inverse_density"] = {"int","100",
         "Active cells represented per seeded superparticle.",
         "100 is the validated standard; smaller values seed more particles.",
-        "Cellular particle tracing", "param", "enable_cellular_particles"};
-    float_default_map["cellular_particle_mixing_depth"] = 1.0f;
-    help_map["cellular_particle_mixing_depth"] = {"float","1",
+        "Hillslope particle tracing", "param", "enable_hillslope_particles"};
+    float_default_map["hillslope_particle_mixing_depth"] = 1.0f;
+    help_map["hillslope_particle_mixing_depth"] = {"float","1",
         "Well-mixed active-layer depth represented by particles (m).", "",
-        "Cellular particle tracing", "param", "enable_cellular_particles"};
-    int_default_map["cellular_particle_seed"] = 1;
-    help_map["cellular_particle_seed"] = {"int","1",
+        "Hillslope particle tracing", "param", "enable_hillslope_particles"};
+    int_default_map["hillslope_particle_seed"] = 1;
+    help_map["hillslope_particle_seed"] = {"int","1",
         "Deterministic particle sampling seed.", "",
-        "Cellular particle tracing", "param", "enable_cellular_particles"};
-    string_default_map["cellular_particle_restart_fname"] = "";
-    help_map["cellular_particle_restart_fname"] = {"string","",
+        "Hillslope particle tracing", "param", "enable_hillslope_particles"};
+    string_default_map["hillslope_particle_restart_fname"] = "";
+    help_map["hillslope_particle_restart_fname"] = {"string","",
         "Particle CSV to restart from, relative to read_path.",
         "Empty seeds a new population.",
-        "Cellular particle tracing", "file", "enable_cellular_particles"};
+        "Hillslope particle tracing", "file", "enable_hillslope_particles"};
 
     // --- roering_implicit solver knobs (used only when hillslope_model = roering_implicit) ---
     float_default_map["hillslope_implicit_relaxation_omega"] = 0.7f;
@@ -746,7 +746,7 @@ int main(int argc, char* argv[])
     float_default_map["uplift_rate"] = 1e-4f;
     help_map["uplift_rate"] = {"float","1e-4",
         "Tectonic uplift rate (m/yr).",
-        "Applied uniformly to all valid pixels. Constant unless overridden by "
+        "Applied uniformly, except to fixed base-level pixels, unless uplift_rate_fname is given. Constant unless overridden by "
         "forcing_history_fname.",
         "Process parameters", "param", ""};
 
@@ -783,6 +783,18 @@ int main(int argc, char* argv[])
         "(the default; specific area a = A/dx, so K is tied to m and to the cell size: "
         "K_specific = K_map * dx^m), or m^(1-2m) yr^-1 with divide_area_by_dx: false (map area).",
         "Process parameters", "param", ""};
+
+    string_default_map["uplift_rate_fname"] = "";
+    help_map["uplift_rate_fname"] = {"string","",
+        "Optional raster (in read_path) of the uplift rate (m/yr) per pixel.",
+        "Replaces the scalar uplift_rate in the time-stepping model. Every DEM-valid pixel needs "
+        "a finite rate (nodata inside the domain is refused); zero and negative (subsidence, with "
+        "a warning) are allowed. Fixed base-level pixels are never uplifted. A forcing-history "
+        "uplift_rate scales the whole raster by U_forcing / uplift_rate, so uplift_rate must then "
+        "be supplied. The raster is placed on the model grid by input_raster_placement. Not "
+        "available with run_steady_state, run_hillslope_steady_state or "
+        "snap_initial_surface_to_steady_state, which assume uniform uplift.",
+        "Process parameters", "param", "enable_uplift"};
 
     // Spatially varying erodibility and the model grid.
     string_default_map["erodibility_fname"] = "";
@@ -931,6 +943,19 @@ int main(int argc, char* argv[])
         "before the threshold and incision calculation, following the convention "
         "used by lsdtt-advection-diffusion.",
         "Process parameters", "param", ""};
+
+    string_default_map["hillslope_coupling_scheme"] = "split";
+    help_map["hillslope_coupling_scheme"] = {"string","split",
+        "How uplift and river incision reach the hillslope step: split or source.",
+        "split: the rivers cut all at once, then the hillslopes respond to the incised surface. "
+        "source: the hillslopes start from the surface before the step, and uplift and incision "
+        "reach every cell as a steady rate through the step; channels and base level move at "
+        "their rate. Splitting can leave channel banks steeper than critical_hillslope_slope, "
+        "where the nonlinear flux law has no solution; source avoids that and is more accurate "
+        "with hillslope_model: roering_explicit_fv. Works with both hillslope_channel_coupling regimes. "
+        "source needs enable_hillslope_transport, and hillslope_model roering_explicit_fv (without nonlocal "
+        "transport or particles) or roering_implicit (without hillslope_force_sor).",
+        "Process parameters", "param", "enable_hillslope_transport"};
 
     string_default_map["hillslope_channel_coupling"] = "auto";
     help_map["hillslope_channel_coupling"] = {"string","auto",
@@ -1378,14 +1403,14 @@ int main(int argc, char* argv[])
     opts.enable_uplift                   = bf["enable_uplift"];
     opts.boundary_conditions             = sf["boundary_conditions"];
     opts.n_threads                       = ifs["n_threads"];
-    opts.cellular_r_match                = ff["cellular_r_match"];
-    opts.cellular_cfl_safety             = ff["cellular_cfl_safety"];
-    opts.cellular_nonlocal_fraction      = ff["cellular_nonlocal_fraction"];
-    opts.cellular_nonlocal_activation_ratio =
-        ff["cellular_nonlocal_activation_ratio"];
-    opts.cellular_nonlocal_deposition_probability =
-        ff["cellular_nonlocal_deposition_probability"];
-    opts.cellular_nonlocal_max_hops      = ifs["cellular_nonlocal_max_hops"];
+    opts.explicit_fv_r_match                = ff["explicit_fv_r_match"];
+    opts.explicit_fv_cfl_safety             = ff["explicit_fv_cfl_safety"];
+    opts.explicit_fv_nonlocal_fraction      = ff["explicit_fv_nonlocal_fraction"];
+    opts.explicit_fv_nonlocal_activation_ratio =
+        ff["explicit_fv_nonlocal_activation_ratio"];
+    opts.explicit_fv_nonlocal_deposition_probability =
+        ff["explicit_fv_nonlocal_deposition_probability"];
+    opts.explicit_fv_nonlocal_max_hops      = ifs["explicit_fv_nonlocal_max_hops"];
 
     // The scalar erodibility is the reference K in every run (Q2): K = 0 would
     // mean no fluvial erosion, which is what switching fluvial erosion off is for.
@@ -1499,8 +1524,41 @@ int main(int argc, char* argv[])
         placement_opts.model_grid_is_synthetic = grid_source != G::dem;
     }
 
+    try
+    {
+        opts.coupling_scheme =
+            lsdtt::parse_hillslope_coupling_scheme(sf["hillslope_coupling_scheme"]);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return 1;
+    }
+    if (opts.coupling_scheme == lsdtt::hillslope_coupling_scheme::source)
+    {
+        const std::string& hm = opts.hillslope_transport_model;
+        const char* why = nullptr;
+        if (!opts.enable_hillslope_transport)
+            why = "needs enable_hillslope_transport: true";
+        else if (hm != "roering_explicit_fv" && hm != "roering_implicit")
+            why = "needs hillslope_model: roering_explicit_fv or roering_implicit";
+        else if (hm == "roering_implicit" && bf["hillslope_force_sor"])
+            why = "cannot be used with hillslope_force_sor: true";
+        else if (hm == "roering_explicit_fv" && bf["enable_hillslope_particles"])
+            why = "cannot be used with enable_hillslope_particles: true";
+        else if (hm == "roering_explicit_fv" && opts.explicit_fv_nonlocal_fraction > 0.0)
+            why = "cannot be used with nonlocal explicit finite-volume transport";
+        else if (bf["run_steady_state"] || bf["run_hillslope_on_loaded_dem"])
+            why = "applies to time stepping, not to the steady-state modes";
+        if (why)
+        {
+            std::cerr << "FATAL: hillslope_coupling_scheme: source " << why << ".\n";
+            return 1;
+        }
+    }
+
     const std::vector<std::string> valid_hillslope_models = {
-        "cellular", "roering_implicit", "cidre", "adi", "linear", "roering"};
+        "roering_explicit_fv", "roering_implicit", "cidre", "adi", "linear", "roering"};
     if (std::find(valid_hillslope_models.begin(), valid_hillslope_models.end(),
                   opts.hillslope_transport_model) == valid_hillslope_models.end())
     {
@@ -1508,36 +1566,36 @@ int main(int argc, char* argv[])
                   << opts.hillslope_transport_model << "'.\n";
         return 1;
     }
-    if (bf["enable_cellular_particles"]
-        && opts.hillslope_transport_model != "cellular")
+    if (bf["enable_hillslope_particles"]
+        && opts.hillslope_transport_model != "roering_explicit_fv")
     {
-        std::cerr << "FATAL: enable_cellular_particles requires "
-                     "hillslope_model: cellular.\n";
+        std::cerr << "FATAL: enable_hillslope_particles requires "
+                     "hillslope_model: roering_explicit_fv.\n";
         return 1;
     }
-    if (bf["enable_cellular_particles"]
+    if (bf["enable_hillslope_particles"]
         && (!opts.enable_hillslope_transport
-            || ifs["cellular_particle_inverse_density"] <= 0
-            || ff["cellular_particle_mixing_depth"] <= 0.0f
-            || ifs["cellular_particle_seed"] < 0))
+            || ifs["hillslope_particle_inverse_density"] <= 0
+            || ff["hillslope_particle_mixing_depth"] <= 0.0f
+            || ifs["hillslope_particle_seed"] < 0))
     {
-        std::cerr << "FATAL: cellular particles require enabled hillslope transport, "
+        std::cerr << "FATAL: hillslope particles require enabled hillslope transport, "
                      "positive inverse density/mixing depth, and a non-negative seed.\n";
         return 1;
     }
-    if (opts.hillslope_transport_model == "cellular"
-        && (!(opts.cellular_r_match > 0.0 && opts.cellular_r_match < 1.0)
-            || !(opts.cellular_cfl_safety > 0.0 && opts.cellular_cfl_safety <= 1.0)
-            || !(opts.cellular_nonlocal_fraction >= 0.0
-                 && opts.cellular_nonlocal_fraction <= 1.0)
-            || !(opts.cellular_nonlocal_activation_ratio >= 0.0
-                 && opts.cellular_nonlocal_activation_ratio < 1.0)
-            || !(opts.cellular_nonlocal_deposition_probability > 0.0
-                 && opts.cellular_nonlocal_deposition_probability <= 1.0)
-            || (opts.cellular_nonlocal_fraction > 0.0
-                && opts.cellular_nonlocal_max_hops < 2)))
+    if (opts.hillslope_transport_model == "roering_explicit_fv"
+        && (!(opts.explicit_fv_r_match > 0.0 && opts.explicit_fv_r_match < 1.0)
+            || !(opts.explicit_fv_cfl_safety > 0.0 && opts.explicit_fv_cfl_safety <= 1.0)
+            || !(opts.explicit_fv_nonlocal_fraction >= 0.0
+                 && opts.explicit_fv_nonlocal_fraction <= 1.0)
+            || !(opts.explicit_fv_nonlocal_activation_ratio >= 0.0
+                 && opts.explicit_fv_nonlocal_activation_ratio < 1.0)
+            || !(opts.explicit_fv_nonlocal_deposition_probability > 0.0
+                 && opts.explicit_fv_nonlocal_deposition_probability <= 1.0)
+            || (opts.explicit_fv_nonlocal_fraction > 0.0
+                && opts.explicit_fv_nonlocal_max_hops < 2)))
     {
-        std::cerr << "FATAL: invalid cellular hillslope parameters; require "
+        std::cerr << "FATAL: invalid explicit finite-volume hillslope parameters; require "
                      "0<r_match<1, 0<cfl_safety<=1, fractions/probabilities in "
                      "range, and max_hops>=2 when nonlocal transport is enabled.\n";
         return 1;
@@ -1686,6 +1744,37 @@ int main(int argc, char* argv[])
         return 1;
     }
 
+    // The steady-state solvers take one uplift rate for the whole grid.
+    if (!sf["uplift_rate_fname"].empty())
+    {
+        if (!opts.enable_uplift)
+        {
+            std::cerr << "\nFATAL: uplift_rate_fname is set but enable_uplift is false.\n";
+            return 1;
+        }
+        for (const char* key : {"run_steady_state", "run_hillslope_steady_state",
+                                "run_hillslope_on_loaded_dem"})
+            if (bf[key])
+            {
+                std::cerr << "\nFATAL: uplift_rate_fname cannot be used with " << key
+                          << ": the steady-state solvers assume a uniform uplift rate.\n";
+                return 1;
+            }
+        if (bf["snap_initial_surface_to_steady_state"])
+        {
+            if (pp.parameter_supplied("snap_initial_surface_to_steady_state"))
+            {
+                std::cerr << "\nFATAL: uplift_rate_fname cannot be used with "
+                             "snap_initial_surface_to_steady_state: true: the snap assumes a "
+                             "uniform uplift rate.\n";
+                return 1;
+            }
+            bf["snap_initial_surface_to_steady_state"] = false;
+            std::cout << "NOTE: snap_initial_surface_to_steady_state is switched off because "
+                         "uplift_rate_fname is set (the snap assumes uniform uplift).\n";
+        }
+    }
+
     std::cout << "\n--- Model configuration ---\n";
     std::cout << "  D8 fluvial erosion   : " << (opts.enable_d8_fluvial_erosion  ? "on" : "off")
               << "  Dinf fluvial erosion   : " << (opts.enable_dinf_fluvial_erosion  ? "on" : "off")
@@ -1712,8 +1801,12 @@ int main(int argc, char* argv[])
         std::cout << ")";
     }
     std::cout << "\n";
+    if (opts.enable_hillslope_transport)
+        std::cout << "  Coupling scheme   : " << lsdtt::name_of(opts.coupling_scheme) << "\n";
     std::cout << "  Uplift            : " << (opts.enable_uplift ? "on" : "off")
-              << "  (U=" << opts.uplift_rate << " m/yr)\n";
+              << "  (U=" << opts.uplift_rate << " m/yr"
+              << (sf["uplift_rate_fname"].empty()
+                    ? "" : " reference; per-pixel field from uplift_rate_fname") << ")\n";
     std::cout << "  Timestep          : " << opts.timestep << " yr\n";
     std::cout << "  Coupling regime   : " << lsdtt::name_of(resolved_regime)
               << (regime_requested ? " (requested)" : " (inferred from "
@@ -2057,6 +2150,42 @@ int main(int argc, char* argv[])
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Optional per-pixel uplift (uplift_rate_fname). As for K, the loaded field is
+    // the BASE field: a forcing history scales it by U_forcing / uplift_rate.
+    // -------------------------------------------------------------------------
+    const float uplift_reference = ff["uplift_rate"];
+    std::vector<float> uplift_base_field;
+    const bool uplift_field_active = !sf["uplift_rate_fname"].empty();
+    if (uplift_field_active)
+    {
+        const std::string u_path = pp.add_read_path_if_needed(sf["uplift_rate_fname"]);
+        std::cout << "\nUplift rate raster: " << u_path << "\n"
+                  << "  placement       : "
+                  << lsdtt::lem_input_raster_placement_name(placement_opts.placement) << "\n";
+        try
+        {
+            const lsdtt::lsdtt_lem_uplift_field field =
+                lsdtt::load_lem_uplift_field(u_path, dem, placement_opts);
+            for (const auto& n : field.notes) std::cout << "  " << n << "\n";
+            std::cout << "  U range         : " << field.min_value << " to " << field.max_value
+                      << " m/yr (mean " << field.mean_value << ", " << field.n_valid
+                      << " pixels)\n";
+            for (const auto& w : field.warnings) std::cerr << "WARNING: " << w << "\n";
+            uplift_base_field = field.values;
+            opts.uplift_field = uplift_base_field;
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: " << e.what() << "\n";
+            return 1;
+        }
+    }
+    auto uplift_field_summary = [&]()
+    {
+        return lsdtt::summarise_lem_erodibility_field(opts.uplift_field, dem.get_mask());
+    };
+
     // Lambda to snap all structurally-sound boundary pixels to user-defined baselevel elevation
     auto enforce_baselevel = [&]() {
         std::vector<float>& z_ref = dem.get_data();
@@ -2296,7 +2425,10 @@ int main(int argc, char* argv[])
     {
         const lsdtt::lsdtt_lem_timestep_diagnosis td =
             lsdtt::diagnose_lem_timestep(dem,
-                                         static_cast<double>(opts.uplift_rate),
+                                         // With an uplift field the fastest pixels decide.
+                                         static_cast<double>(uplift_field_active
+                                             ? uplift_field_summary().max_value
+                                             : opts.uplift_rate),
                                          static_cast<double>(opts.timestep),
                                          static_cast<double>(ff["timestep_target_ratio"]));
         if (td.reference_slope > 0.0)
@@ -3404,15 +3536,15 @@ int main(int argc, char* argv[])
 
     lsdtt::lsdtt_hillslope_particle_tracker particle_tracker;
     lsdtt::lsdtt_hillslope_particle_tracker* particle_tracker_ptr = nullptr;
-    if (bf["enable_cellular_particles"])
+    if (bf["enable_hillslope_particles"])
     {
         try
         {
-            if (!sf["cellular_particle_restart_fname"].empty())
+            if (!sf["hillslope_particle_restart_fname"].empty())
             {
                 const std::string restart_path = pp.get_read_path()
-                    + sf["cellular_particle_restart_fname"];
-                std::cout << "Loading cellular particles: " << restart_path << "\n";
+                    + sf["hillslope_particle_restart_fname"];
+                std::cout << "Loading hillslope particles: " << restart_path << "\n";
                 particle_tracker =
                     lsdtt::load_hillslope_particles_csv(restart_path);
             }
@@ -3428,19 +3560,19 @@ int main(int argc, char* argv[])
                         excluded[static_cast<std::size_t>(flat)] = 1u;
                 particle_tracker = lsdtt::seed_sparse_hillslope_particles(
                     dem,
-                    static_cast<std::size_t>(ifs["cellular_particle_inverse_density"]),
-                    ff["cellular_particle_mixing_depth"],
-                    static_cast<std::uint64_t>(ifs["cellular_particle_seed"]),
+                    static_cast<std::size_t>(ifs["hillslope_particle_inverse_density"]),
+                    ff["hillslope_particle_mixing_depth"],
+                    static_cast<std::uint64_t>(ifs["hillslope_particle_seed"]),
                     excluded);
             }
         }
         catch (const std::exception& e)
         {
-            std::cerr << "FATAL: cellular particle setup failed: " << e.what() << "\n";
+            std::cerr << "FATAL: hillslope particle setup failed: " << e.what() << "\n";
             return 1;
         }
         particle_tracker_ptr = &particle_tracker;
-        std::cout << "Cellular particles: " << particle_tracker.size()
+        std::cout << "Hillslope particles: " << particle_tracker.size()
                   << " (mixing depth " << particle_tracker.mixing_depth << " m)\n";
     }
 
@@ -3484,11 +3616,24 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+        if (uplift_field_active &&
+            (!pp.parameter_supplied("uplift_rate") || !(uplift_reference > 0.0f)))
+        {
+            std::cerr << "FATAL: a forcing history scales the uplift raster by "
+                         "U_forcing / uplift_rate; supply uplift_rate > 0 (the rate the raster's "
+                         "values are relative to) in the parameter file.\n";
+            return 1;
+        }
+
         std::cout << "  " << forcing.points.size() << " forcing intervals:\n";
         for (const auto& p : forcing.points)
         {
             std::cout << "    t >= " << std::setw(12) << p.time_yr << " yr :"
                       << "  U = " << p.uplift_rate << " m/yr"
+                      << (uplift_field_active
+                            ? " -> x" + std::to_string(p.uplift_rate / uplift_reference) +
+                              " on the uplift raster"
+                            : std::string())
                       << "   baselevel fall = " << p.baselevel_fall_rate << " m/yr";
             if (p.erodibility > 0.0f)
             {
@@ -3519,6 +3664,10 @@ int main(int argc, char* argv[])
     if (erodibility_field_active)
         for (const char* h : {"erodibility_field_min", "erodibility_field_mean",
                               "erodibility_field_max"})
+            stats_headers.push_back(h);
+
+    if (uplift_field_active)
+        for (const char* h : {"uplift_field_min", "uplift_field_mean", "uplift_field_max"})
             stats_headers.push_back(h);
 
     // std::to_string writes fixed 6-decimal notation, which reduces K = 6.75e-5
@@ -3574,7 +3723,7 @@ int main(int argc, char* argv[])
     // run with a fixed dt the matrix never changes, so the factorisation computed on
     // the first step serves all of them. See lsdtt_hillslope_newton_workspace.
     lsdtt::lsdtt_hillslope_newton_workspace hillslope_ws;
-    lsdtt::lsdtt_hillslope_cellular_workspace cellular_ws;
+    lsdtt::lsdtt_hillslope_explicit_fv_workspace explicit_fv_ws;
 
     // Adaptive outer timestep. Constructed regardless so the achieved ratio can be
     // reported even when adaptation is off -- knowing the run sat at 2.7 is useful
@@ -3585,6 +3734,10 @@ int main(int argc, char* argv[])
     tc_opts.dt_max_yr    = ff["timestep_max"];
     lsdtt::lsdtt_lem_timestep_controller tstep(static_cast<double>(dt), tc_opts);
     const bool adapt_dt = bf["adaptive_timestep"];
+
+    // Single-precision elevations put a LOWER limit on the timestep. Advisory only:
+    // it never changes the run.
+    lsdtt::lsdtt_lem_rounding_monitor rounding_monitor;
 
     lsdtt::lsdtt_lem_convergence_options cv_opts;
     cv_opts.dz_tolerance_m   = ff["steady_state_dz_tolerance"];
@@ -3627,6 +3780,30 @@ int main(int argc, char* argv[])
                     opts.hillslope_diffusivity = f.hillslope_diffusivity;
             }
 
+            // The field is rescaled only when a forcing history can change it.
+            if (uplift_field_active && !forcing.empty())
+                lsdtt::scale_lem_uplift_field(uplift_base_field, uplift_reference,
+                                              opts.uplift_rate, opts.uplift_field);
+
+            // One representative rate for the diagnostics: the field's mean.
+            const float diagnostic_U = uplift_field_active
+                ? static_cast<float>(uplift_field_summary().mean_value) : opts.uplift_rate;
+
+            if (rounding_monitor.update(
+                    current, opts.enable_uplift ? diagnostic_U : 0.0f,
+                    opts.baselevel_fall_rate, dt))
+            {
+                std::cerr << "\nWARNING: at t = " << total_time << " yr, "
+                          << rounding_monitor.diagnosis().warning;
+                if (opts.enable_hillslope_transport
+                    && opts.hillslope_transport_model == "adi")
+                    std::cerr << " The adi hillslope model does its own arithmetic in "
+                                 "single precision and can exceed this estimate.";
+                if (adapt_dt)
+                    std::cerr << " adaptive_timestep is on: timestep_min sets its floor.";
+                std::cerr << "\n\n";
+            }
+
             // (H1) RESERVED HOOK: a per-step K source (e.g. lithology) rewrites
             //      erodibility_base_field here, from the current surface.
             if (erodibility_field_active)
@@ -3635,7 +3812,7 @@ int main(int argc, char* argv[])
                                                    opts.erodibility_field);
 
             auto [next, stats] = lsdtt::run_lem_step(
-                current, opts, fixed_flats, &hillslope_ws, &cellular_ws,
+                current, opts, fixed_flats, &hillslope_ws, &explicit_fv_ws,
                 particle_tracker_ptr);
             current    = std::move(next);
             last_stats = stats;
@@ -3701,7 +3878,7 @@ int main(int argc, char* argv[])
                 sci(lsdtt::channelization_index(
                     static_cast<double>(opts.erodibility),
                     static_cast<double>(opts.hillslope_diffusivity),
-                    static_cast<double>(opts.uplift_rate), ci_length_m,
+                    static_cast<double>(diagnostic_U), ci_length_m,
                     static_cast<double>(opts.m_exponent),
                     static_cast<double>(opts.n_exponent)))
             });
@@ -3713,6 +3890,14 @@ int main(int argc, char* argv[])
                 stats_rows.back().push_back(sci(ks.min_value));
                 stats_rows.back().push_back(sci(ks.mean_value));
                 stats_rows.back().push_back(sci(ks.max_value));
+            }
+
+            if (uplift_field_active)
+            {
+                const lsdtt::lsdtt_lem_erodibility_summary us = uplift_field_summary();
+                stats_rows.back().push_back(sci(us.min_value));
+                stats_rows.back().push_back(sci(us.mean_value));
+                stats_rows.back().push_back(sci(us.max_value));
             }
 
             // Progress reporting every 10 steps
@@ -3846,7 +4031,9 @@ int main(int argc, char* argv[])
                 // Phase 1: detect steady state
                 // Read the uplift rate back from opts, not a value cached before the
                 // loop: under a forcing history it changes from step to step.
-                const float U   = opts.uplift_rate;
+                // With a field, the landscape's mean erosion balances its mean uplift.
+                const float U   = uplift_field_active
+                    ? static_cast<float>(uplift_field_summary().mean_value) : opts.uplift_rate;
                 const float tol = 0.01f * U;
                 if (std::abs(stats.mean_erosion_rate - U) < tol)
                     ++ss_consecutive;
@@ -3954,12 +4141,12 @@ int main(int argc, char* argv[])
     if (particle_tracker_ptr)
     {
         const std::string particle_path =
-            pp.make_output_path("_cellular_particles", ".csv");
-        std::cout << "Writing cellular particles: " << particle_path << "\n";
+            pp.make_output_path("_hillslope_particles", ".csv");
+        std::cout << "Writing hillslope particles: " << particle_path << "\n";
         try { lsdtt::write_hillslope_particles_csv(particle_path, particle_tracker); }
         catch (const std::exception& e)
         {
-            std::cerr << "FATAL: writing cellular particles failed: "
+            std::cerr << "FATAL: writing hillslope particles failed: "
                       << e.what() << "\n";
             return 1;
         }

@@ -643,6 +643,8 @@ lsdtt_evidence(rigorous_lem_erodibility_analytic unit exact_solution)
 lsdtt_evidence(unit_lem_timestep unit property)
 lsdtt_evidence(unit_lem_channel_coupling unit property)
 lsdtt_evidence(unit_lem_forcing_history unit exact_solution)
+lsdtt_evidence(unit_lem_uplift unit exact_solution)
+lsdtt_evidence(unit_hillslope_source_coupling unit exact_solution)
 lsdtt_evidence(unit_lem_lithology_erodibility unit exact_solution negative)
 lsdtt_evidence(unit_thread_count_invariance unit metamorphic property)
 lsdtt_evidence(unit_hillslope_implicit unit exact_solution metamorphic property)        # locked
@@ -663,10 +665,10 @@ lsdtt_evidence(unit_hillslope_peclet unit property exact_solution)
 # Writes reference fields; asserts convergence, translation invariance of the
 # periodic case, the uplift volume and slope-ratio bounds (no stored field is
 # compared).
-lsdtt_evidence(unit_cellular_hillslope_references unit metamorphic exact_solution property)  # locked
-lsdtt_evidence(unit_cellular_hillslope_constitutive unit property exact_solution)
-lsdtt_evidence(unit_cellular_hillslope_solver unit metamorphic property)                # locked
-lsdtt_evidence(unit_cellular_hillslope_common_limit unit metamorphic)                  # locked
+lsdtt_evidence(unit_explicit_fv_hillslope_references unit metamorphic exact_solution property)  # locked
+lsdtt_evidence(unit_explicit_fv_hillslope_constitutive unit property exact_solution)
+lsdtt_evidence(unit_explicit_fv_hillslope_solver unit metamorphic property)                # locked
+lsdtt_evidence(unit_explicit_fv_hillslope_common_limit unit metamorphic)                  # locked
 lsdtt_evidence(unit_hillslope_particle_io unit property)  # write/read round trip
 lsdtt_evidence(unit_landscape_equilibration unit property)
 # C1/C2 inequalities; C3 outputs unmoved by a threshold; C6 conventions agree.

@@ -221,11 +221,11 @@ public:
                    const std::string& coupling_regime, const std::string& boundary_conditions,
                    const std::string& fluvial_method, nb::object channel_mask,
                    bool hold_channel_mask_fixed, nb::object fixed_pixels, int n_threads,
-                   float baselevel_fall_rate, double cellular_r_match,
-                   double cellular_cfl_safety, double cellular_nonlocal_fraction,
-                   double cellular_nonlocal_activation_ratio,
-                   double cellular_nonlocal_deposition_probability,
-                   int cellular_nonlocal_max_hops, nb::object erodibility_field,
+                   float baselevel_fall_rate, double explicit_fv_r_match,
+                   double explicit_fv_cfl_safety, double explicit_fv_nonlocal_fraction,
+                   double explicit_fv_nonlocal_activation_ratio,
+                   double explicit_fv_nonlocal_deposition_probability,
+                   int explicit_fv_nonlocal_max_hops, nb::object erodibility_field,
                    nb::object erodibility_m_exponent, nb::object erodibility_area_convention)
         : elevation_(dem.native())
     {
@@ -242,15 +242,15 @@ public:
             throw std::invalid_argument("fluvial_method must be 'd8', 'dinf', or 'none'");
         if (hillslope_model != "none" && hillslope_model != "linear" &&
             hillslope_model != "roering" && hillslope_model != "roering_implicit" &&
-            hillslope_model != "cidre" && hillslope_model != "adi" && hillslope_model != "cellular")
-            throw std::invalid_argument("hillslope_model must be 'none', 'linear', 'roering', 'roering_implicit', 'cidre', 'adi', or 'cellular'");
-        if (baselevel_fall_rate < 0.0f || !(cellular_r_match > 0.0 && cellular_r_match < 1.0) ||
-            !(cellular_cfl_safety > 0.0 && cellular_cfl_safety <= 1.0) ||
-            !(cellular_nonlocal_fraction >= 0.0 && cellular_nonlocal_fraction <= 1.0) ||
-            !(cellular_nonlocal_activation_ratio >= 0.0 && cellular_nonlocal_activation_ratio < 1.0) ||
-            !(cellular_nonlocal_deposition_probability > 0.0 && cellular_nonlocal_deposition_probability <= 1.0) ||
-            cellular_nonlocal_max_hops < 1)
-            throw std::invalid_argument("invalid base-level or cellular-hillslope controls");
+            hillslope_model != "cidre" && hillslope_model != "adi" && hillslope_model != "roering_explicit_fv")
+            throw std::invalid_argument("hillslope_model must be 'none', 'linear', 'roering', 'roering_implicit', 'cidre', 'adi', or 'roering_explicit_fv'");
+        if (baselevel_fall_rate < 0.0f || !(explicit_fv_r_match > 0.0 && explicit_fv_r_match < 1.0) ||
+            !(explicit_fv_cfl_safety > 0.0 && explicit_fv_cfl_safety <= 1.0) ||
+            !(explicit_fv_nonlocal_fraction >= 0.0 && explicit_fv_nonlocal_fraction <= 1.0) ||
+            !(explicit_fv_nonlocal_activation_ratio >= 0.0 && explicit_fv_nonlocal_activation_ratio < 1.0) ||
+            !(explicit_fv_nonlocal_deposition_probability > 0.0 && explicit_fv_nonlocal_deposition_probability <= 1.0) ||
+            explicit_fv_nonlocal_max_hops < 1)
+            throw std::invalid_argument("invalid base-level or explicit finite-volume hillslope controls");
         options_.timestep = timestep;
         options_.erodibility = erodibility;
         options_.m_exponent = m_exponent;
@@ -269,12 +269,12 @@ public:
         options_.enable_hillslope_transport = hillslope_model != "none";
         options_.enable_uplift = uplift_rate != 0.0f;
         options_.n_threads = n_threads;
-        options_.cellular_r_match = cellular_r_match;
-        options_.cellular_cfl_safety = cellular_cfl_safety;
-        options_.cellular_nonlocal_fraction = cellular_nonlocal_fraction;
-        options_.cellular_nonlocal_activation_ratio = cellular_nonlocal_activation_ratio;
-        options_.cellular_nonlocal_deposition_probability = cellular_nonlocal_deposition_probability;
-        options_.cellular_nonlocal_max_hops = cellular_nonlocal_max_hops;
+        options_.explicit_fv_r_match = explicit_fv_r_match;
+        options_.explicit_fv_cfl_safety = explicit_fv_cfl_safety;
+        options_.explicit_fv_nonlocal_fraction = explicit_fv_nonlocal_fraction;
+        options_.explicit_fv_nonlocal_activation_ratio = explicit_fv_nonlocal_activation_ratio;
+        options_.explicit_fv_nonlocal_deposition_probability = explicit_fv_nonlocal_deposition_probability;
+        options_.explicit_fv_nonlocal_max_hops = explicit_fv_nonlocal_max_hops;
         if (!channel_mask.is_none())
         {
             const auto& channels = nb::cast<const Raster&>(channel_mask);
@@ -348,7 +348,7 @@ public:
     LandscapeStepResult step(bool compute_erosion_rate = false)
     {
         options_.compute_erosion_rate_field = compute_erosion_rate;
-        auto [next, stats] = lsdtt::run_lem_step(elevation_, options_, fixed_, &hillslope_ws_, &cellular_ws_);
+        auto [next, stats] = lsdtt::run_lem_step(elevation_, options_, fixed_, &hillslope_ws_, &explicit_fv_ws_);
         elevation_ = std::move(next);
         ++iteration_;
         time_years_ += options_.timestep;
@@ -366,7 +366,7 @@ private:
     lsdtt::lsdtt_lem_options options_;
     std::vector<std::int64_t> fixed_;
     lsdtt::lsdtt_hillslope_newton_workspace hillslope_ws_;
-    lsdtt::lsdtt_hillslope_cellular_workspace cellular_ws_;
+    lsdtt::lsdtt_hillslope_explicit_fv_workspace explicit_fv_ws_;
     int iteration_ = 0;
     float time_years_ = 0.0f;
     nb::object stated_m_ = nb::none();
@@ -453,11 +453,11 @@ uplift_rate : float, default=0.0001
     Uniform rock uplift rate in m/yr.
 hillslope_diffusivity : float, default=0.001
     Hillslope diffusivity D in m^2/yr.
-hillslope_model : {"none", "linear", "roering", "roering_implicit", "cidre", "adi", "cellular"}, default="cidre"
+hillslope_model : {"none", "linear", "roering", "roering_implicit", "cidre", "adi", "roering_explicit_fv"}, default="cidre"
     Hillslope process model: ``linear`` explicit diffusion, ``roering``
     explicit nonlinear flux (Roering et al. 1999), ``roering_implicit``
     backward-Euler nonlinear solver, ``cidre`` Carretier et al. (2016),
-    ``adi`` implicit linear diffusion, ``cellular`` cellular transport;
+    ``adi`` implicit linear diffusion, ``roering_explicit_fv`` explicit finite-volume transport;
     ``none`` disables hillslope transport.
 nonlinear_hillslopes : bool, default=False
     Use the Roering nonlinear flux law where the model supports it.
@@ -490,23 +490,23 @@ n_threads : int, default=0
     OpenMP thread count; zero uses the runtime default.
 baselevel_fall_rate : float, default=0.0
     Downward motion of fixed base-level cells in m/yr.
-cellular_r_match : float, default=0.85
-    ``cellular`` only: slope ratio r = S / S_c (0 < r < 1) above which the
+explicit_fv_r_match : float, default=0.85
+    ``roering_explicit_fv`` only: slope ratio r = S / S_c (0 < r < 1) above which the
     nonlinear mobility ``1 / (1 - r**2)`` is continued linearly, avoiding
     the singularity at S_c.
-cellular_cfl_safety : float, default=0.8
-    ``cellular`` only: stability safety factor on the substep (0 < f <= 1).
-cellular_nonlocal_fraction : float, default=0.0
-    ``cellular`` only: fraction of near-critical excess flux moved
+explicit_fv_cfl_safety : float, default=0.8
+    ``roering_explicit_fv`` only: stability safety factor on the substep (0 < f <= 1).
+explicit_fv_nonlocal_fraction : float, default=0.0
+    ``roering_explicit_fv`` only: fraction of near-critical excess flux moved
     non-locally (0 keeps the local solver exactly).
-cellular_nonlocal_activation_ratio : float, default=0.8
-    ``cellular`` only: slope / S_c ratio (0-1) above which non-local
+explicit_fv_nonlocal_activation_ratio : float, default=0.8
+    ``roering_explicit_fv`` only: slope / S_c ratio (0-1) above which non-local
     transfer starts.
-cellular_nonlocal_deposition_probability : float, default=0.5
-    ``cellular`` only: probability (0-1] that non-local material deposits at
+explicit_fv_nonlocal_deposition_probability : float, default=0.5
+    ``roering_explicit_fv`` only: probability (0-1] that non-local material deposits at
     each hop.
-cellular_nonlocal_max_hops : int, default=4
-    ``cellular`` only: largest number of cells non-local material travels.
+explicit_fv_nonlocal_max_hops : int, default=4
+    ``roering_explicit_fv`` only: largest number of cells non-local material travels.
 erodibility_field : Raster or numpy.ndarray or None, default=None
     Per-pixel absolute erodibility K replacing ``erodibility`` in the fluvial
     step: a Raster strictly on the DEM grid or a ``(n_rows, n_cols)`` array
@@ -536,11 +536,11 @@ B. Gailleton
              nb::arg("fluvial_method") = "d8", nb::arg("channel_mask") = nb::none(),
              nb::arg("hold_channel_mask_fixed") = false, nb::arg("fixed_pixels") = nb::none(),
              nb::arg("n_threads") = 0, nb::arg("baselevel_fall_rate") = 0.0f,
-             nb::arg("cellular_r_match") = 0.85, nb::arg("cellular_cfl_safety") = 0.8,
-             nb::arg("cellular_nonlocal_fraction") = 0.0,
-             nb::arg("cellular_nonlocal_activation_ratio") = 0.8,
-             nb::arg("cellular_nonlocal_deposition_probability") = 0.5,
-             nb::arg("cellular_nonlocal_max_hops") = 4,
+             nb::arg("explicit_fv_r_match") = 0.85, nb::arg("explicit_fv_cfl_safety") = 0.8,
+             nb::arg("explicit_fv_nonlocal_fraction") = 0.0,
+             nb::arg("explicit_fv_nonlocal_activation_ratio") = 0.8,
+             nb::arg("explicit_fv_nonlocal_deposition_probability") = 0.5,
+             nb::arg("explicit_fv_nonlocal_max_hops") = 4,
              nb::arg("erodibility_field") = nb::none(),
              nb::arg("erodibility_m_exponent") = nb::none(),
              nb::arg("erodibility_area_convention") = nb::none(), R"doc(
@@ -557,7 +557,7 @@ erodibility, m_exponent, n_exponent : float, optional
     reference K for ``erodibility_field``.
 uplift_rate, hillslope_diffusivity : float, optional
     Uniform uplift in m yr⁻¹ and hillslope diffusivity in m² yr⁻¹.
-hillslope_model : {"none", "linear", "roering", "roering_implicit", "cidre", "adi", "cellular"}, optional
+hillslope_model : {"none", "linear", "roering", "roering_implicit", "cidre", "adi", "roering_explicit_fv"}, optional
     Hillslope process model. ``none`` disables hillslope transport.
 nonlinear_hillslopes, critical_hillslope_slope : bool, float, optional
     Roering nonlinear-flux controls.
@@ -579,8 +579,8 @@ n_threads : int, optional
     OpenMP thread count; zero uses the runtime default.
 baselevel_fall_rate : float, optional
     Downward motion of fixed base-level cells in m yr⁻¹.
-cellular_r_match, cellular_cfl_safety, cellular_nonlocal_fraction : float, optional
-    Cellular-hillslope calibration, stability, and optional nonlocal-transfer controls.
+explicit_fv_r_match, explicit_fv_cfl_safety, explicit_fv_nonlocal_fraction : float, optional
+    Explicit finite-volume calibration, stability, and optional nonlocal-transfer controls.
 erodibility_field : Raster or numpy.ndarray, optional
     Per-pixel absolute erodibility K replacing ``erodibility`` in the fluvial step: a
     Raster strictly on the DEM grid or a ``(n_rows, n_cols)`` array (NaN only on DEM
@@ -607,11 +607,11 @@ B. Gailleton
               const std::string& coupling_regime, const std::string& boundary_conditions,
               const std::string& fluvial_method, nb::object channel_mask,
               bool hold_channel_mask_fixed, nb::object fixed_pixels, int n_threads,
-              float baselevel_fall_rate, double cellular_r_match,
-              double cellular_cfl_safety, double cellular_nonlocal_fraction,
-              double cellular_nonlocal_activation_ratio,
-              double cellular_nonlocal_deposition_probability,
-              int cellular_nonlocal_max_hops, nb::object erodibility_field,
+              float baselevel_fall_rate, double explicit_fv_r_match,
+              double explicit_fv_cfl_safety, double explicit_fv_nonlocal_fraction,
+              double explicit_fv_nonlocal_activation_ratio,
+              double explicit_fv_nonlocal_deposition_probability,
+              int explicit_fv_nonlocal_max_hops, nb::object erodibility_field,
               nb::object erodibility_m_exponent, nb::object erodibility_area_convention)
         {
             if (PyErr_WarnEx(PyExc_DeprecationWarning,
@@ -624,9 +624,9 @@ B. Gailleton
                 critical_hillslope_slope, incision_threshold_area, coupling_regime,
                 boundary_conditions, fluvial_method, channel_mask,
                 hold_channel_mask_fixed, fixed_pixels, n_threads,
-                baselevel_fall_rate, cellular_r_match, cellular_cfl_safety,
-                cellular_nonlocal_fraction, cellular_nonlocal_activation_ratio,
-                cellular_nonlocal_deposition_probability, cellular_nonlocal_max_hops,
+                baselevel_fall_rate, explicit_fv_r_match, explicit_fv_cfl_safety,
+                explicit_fv_nonlocal_fraction, explicit_fv_nonlocal_activation_ratio,
+                explicit_fv_nonlocal_deposition_probability, explicit_fv_nonlocal_max_hops,
                 erodibility_field, erodibility_m_exponent, erodibility_area_convention);
         }, nb::arg("dem"), nb::arg("timestep_years") = 100.0f,
            nb::arg("erodibility") = 1.0e-3f, nb::arg("m_exponent") = 0.45f,
@@ -639,11 +639,11 @@ B. Gailleton
            nb::arg("fluvial_method") = "d8", nb::arg("channel_mask") = nb::none(),
            nb::arg("hold_channel_mask_fixed") = false, nb::arg("fixed_pixels") = nb::none(),
            nb::arg("n_threads") = 0, nb::arg("baselevel_fall_rate") = 0.0f,
-           nb::arg("cellular_r_match") = 0.85, nb::arg("cellular_cfl_safety") = 0.8,
-           nb::arg("cellular_nonlocal_fraction") = 0.0,
-           nb::arg("cellular_nonlocal_activation_ratio") = 0.8,
-           nb::arg("cellular_nonlocal_deposition_probability") = 0.5,
-           nb::arg("cellular_nonlocal_max_hops") = 4,
+           nb::arg("explicit_fv_r_match") = 0.85, nb::arg("explicit_fv_cfl_safety") = 0.8,
+           nb::arg("explicit_fv_nonlocal_fraction") = 0.0,
+           nb::arg("explicit_fv_nonlocal_activation_ratio") = 0.8,
+           nb::arg("explicit_fv_nonlocal_deposition_probability") = 0.5,
+           nb::arg("explicit_fv_nonlocal_max_hops") = 4,
            nb::arg("erodibility_field") = nb::none(),
            nb::arg("erodibility_m_exponent") = nb::none(),
            nb::arg("erodibility_area_convention") = nb::none())

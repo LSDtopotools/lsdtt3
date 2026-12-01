@@ -1,6 +1,6 @@
-// test_cellular_hillslope_references.cpp
+// test_explicit_fv_hillslope_references.cpp
 //
-// Small Newton-Roering reference fixtures for cellular hillslope transport.
+// Small Newton-Roering reference fixtures for explicit finite-volume hillslope transport.
 // These are intentionally narrow or small: they freeze converged reference
 // fields and coupling behaviour without putting the 250x250 OCN benchmark in
 // the normal development loop.
@@ -414,7 +414,7 @@ int main(int argc, char** argv)
     using namespace lsdtt;
 
     const auto suite_start = clock_type::now();
-    std::cout << "\n=== Small Newton-Roering cellular reference fixtures ===\n";
+    std::cout << "\n=== Small Newton-Roering explicit finite-volume reference fixtures ===\n";
     if (argc > 2)
     {
         g_timing_repeats = std::max(1, std::stoi(argv[2]));
@@ -514,8 +514,8 @@ int main(int argc, char** argv)
     rows.push_back(solve_ocn_coupling("ocn_coupled_32x32", ocn, false));
 
     const std::filesystem::path output = argc > 1
-        ? std::filesystem::path(argv[1]) / "cellular_hillslope_newton_references.csv"
-        : std::filesystem::path("cellular_hillslope_newton_references.csv");
+        ? std::filesystem::path(argv[1]) / "explicit_fv_hillslope_newton_references.csv"
+        : std::filesystem::path("explicit_fv_hillslope_newton_references.csv");
     write_rows(output, rows);
 
     const double suite_ms = elapsed_ms(suite_start);

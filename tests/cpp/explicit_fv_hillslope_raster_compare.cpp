@@ -1,4 +1,4 @@
-// cellular_hillslope_raster_compare.cpp
+// explicit_fv_hillslope_raster_compare.cpp
 // Native field comparison for experimental E2 outputs.
 
 #include <algorithm>
@@ -57,7 +57,7 @@ int main(int argc, char** argv)
 {
     if (argc != 3)
     {
-        std::cerr << "usage: cellular-hillslope-raster-compare A B\n";
+        std::cerr << "usage: explicit-fv-hillslope-raster-compare A B\n";
         return 2;
     }
     lsdtt::lsdtt_data_loader la, lb;

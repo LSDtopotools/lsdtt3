@@ -1,4 +1,4 @@
-// lsdtt_hillslope_cellular_cpu.cpp
+// lsdtt_hillslope_explicit_fv_cpu.cpp
 //
 // Part of lsdtt3 -- https://github.com/LSDtopotools/lsdtt3
 //
@@ -7,7 +7,7 @@
 // Released under the GNU Affero General Public Licence v3 or later (AGPL-3.0-or-later)
 // See LICENSE file or https://www.gnu.org/licenses/agpl-3.0.html
 
-#include "lsdtt_hillslope_cellular_cpu.hpp"
+#include "lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../utils/lsdtt_grid_neighbours.hpp"
 #include "../utils/lsdtt_random.hpp"
 #include "../utils/lsdtt_thread_utils.hpp"
@@ -124,50 +124,50 @@ lsdtt_hillslope_particle_tracker seed_sparse_hillslope_particles(
     return out;
 }
 
-lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
+lsdtt_hillslope_explicit_fv_result compute_hillslope_explicit_fv_transport(
     const lsdtt_raster_cpu& dem,
     const std::vector<std::uint8_t>& is_channel,
     double dt_total,
-    const lsdtt_hillslope_cellular_options& options,
-    lsdtt_hillslope_cellular_workspace* workspace,
+    const lsdtt_hillslope_explicit_fv_options& options,
+    lsdtt_hillslope_explicit_fv_workspace* workspace,
     lsdtt_hillslope_particle_tracker* tracker)
 {
     if (!(options.D > 0.0) || !std::isfinite(options.D))
-        throw std::invalid_argument("cellular hillslope D must be finite and > 0");
+        throw std::invalid_argument("explicit finite-volume hillslope D must be finite and > 0");
     if (!std::isfinite(options.U))
-        throw std::invalid_argument("cellular hillslope U must be finite");
+        throw std::invalid_argument("explicit finite-volume hillslope U must be finite");
     if (!(options.Sc > 0.0) || !std::isfinite(options.Sc))
-        throw std::invalid_argument("cellular hillslope Sc must be finite and > 0");
+        throw std::invalid_argument("explicit finite-volume hillslope Sc must be finite and > 0");
     if (!(options.r_match > 0.0 && options.r_match < 1.0))
-        throw std::invalid_argument("cellular hillslope r_match must be in (0, 1)");
+        throw std::invalid_argument("explicit finite-volume hillslope r_match must be in (0, 1)");
     if (!(options.cfl_safety > 0.0 && options.cfl_safety <= 1.0))
-        throw std::invalid_argument("cellular hillslope cfl_safety must be in (0, 1]");
+        throw std::invalid_argument("explicit finite-volume hillslope cfl_safety must be in (0, 1]");
     if (!(options.nonlocal_fraction >= 0.0 && options.nonlocal_fraction <= 1.0))
-        throw std::invalid_argument("cellular hillslope nonlocal_fraction must be in [0, 1]");
+        throw std::invalid_argument("explicit finite-volume hillslope nonlocal_fraction must be in [0, 1]");
     if (!(options.nonlocal_activation_ratio >= 0.0
           && options.nonlocal_activation_ratio < 1.0))
-        throw std::invalid_argument("cellular hillslope nonlocal activation must be in [0, 1)");
+        throw std::invalid_argument("explicit finite-volume hillslope nonlocal activation must be in [0, 1)");
     if (!(options.nonlocal_deposition_probability > 0.0
           && options.nonlocal_deposition_probability <= 1.0))
-        throw std::invalid_argument("cellular hillslope deposition probability must be in (0, 1]");
+        throw std::invalid_argument("explicit finite-volume hillslope deposition probability must be in (0, 1]");
     if (options.nonlocal_fraction > 0.0 && options.nonlocal_max_hops < 2)
-        throw std::invalid_argument("cellular hillslope nonlocal_max_hops must be >= 2");
+        throw std::invalid_argument("explicit finite-volume hillslope nonlocal_max_hops must be >= 2");
     if (!(dt_total >= 0.0) || !std::isfinite(dt_total))
-        throw std::invalid_argument("cellular hillslope dt_total must be finite and >= 0");
+        throw std::invalid_argument("explicit finite-volume hillslope dt_total must be finite and >= 0");
     if (options.max_substeps <= 0)
-        throw std::invalid_argument("cellular hillslope max_substeps must be > 0");
+        throw std::invalid_argument("explicit finite-volume hillslope max_substeps must be > 0");
     if (tracker)
     {
         const std::size_t np = tracker->size();
         if (tracker->cell.size() != np || tracker->weight.size() != np
             || tracker->source_id.size() != np || tracker->age.size() != np
             || tracker->distance_cells.size() != np || tracker->status.size() != np)
-            throw std::invalid_argument("cellular particle tracker array size mismatch");
+            throw std::invalid_argument("explicit finite-volume particle tracker array size mismatch");
         if (!(tracker->mixing_depth > 0.0) || !std::isfinite(tracker->mixing_depth))
-            throw std::invalid_argument("cellular particle mixing depth must be finite and > 0");
+            throw std::invalid_argument("explicit finite-volume particle mixing depth must be finite and > 0");
         for (std::int64_t cell : tracker->cell)
             if (cell < 0 || static_cast<std::size_t>(cell) >= dem.get_data().size())
-                throw std::invalid_argument("cellular particle cell index out of range");
+                throw std::invalid_argument("explicit finite-volume particle cell index out of range");
     }
 
     const lsdtt_raster_meta& meta = dem.get_meta();
@@ -175,13 +175,26 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
     const int nc = meta.n_cols;
     const std::size_t n = static_cast<std::size_t>(nr) * nc;
     if (!is_channel.empty() && is_channel.size() != n)
-        throw std::invalid_argument("cellular hillslope channel mask size mismatch");
+        throw std::invalid_argument("explicit finite-volume hillslope channel mask size mismatch");
+    const double* const rate = options.source_rate.empty()
+        ? nullptr : options.source_rate.data();
+    if (rate)
+    {
+        if (options.source_rate.size() != n)
+            throw std::invalid_argument("explicit finite-volume hillslope source_rate size mismatch");
+        for (std::size_t i = 0; i < n; ++i)
+            if (dem.get_mask()[i] && !std::isfinite(rate[i]))
+                throw std::invalid_argument("explicit finite-volume hillslope source_rate must be finite");
+        if (options.nonlocal_fraction > 0.0 || tracker)
+            throw std::invalid_argument("explicit finite-volume hillslope source_rate is not available with "
+                                        "nonlocal transport or particle tracking");
+    }
 
     const lsdtt_hillslope_domain dom = lsdtt_hillslope_domain::make(
         nr, nc, options.boundary_conditions, dem.get_mask());
     if ((dom.bc_n == 'p') != (dom.bc_s == 'p')
         || (dom.bc_e == 'p') != (dom.bc_w == 'p'))
-        throw std::invalid_argument("cellular hillslope periodic boundaries must be paired");
+        throw std::invalid_argument("explicit finite-volume hillslope periodic boundaries must be paired");
 
     // The thread count goes on the parallel loops (num_threads clauses); the
     // process-wide OpenMP setting is left alone (decision D4).
@@ -190,8 +203,8 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
     (void)n_omp_threads;
 #endif
 
-    lsdtt_hillslope_cellular_workspace local;
-    lsdtt_hillslope_cellular_workspace& ws = workspace ? *workspace : local;
+    lsdtt_hillslope_explicit_fv_workspace local;
+    lsdtt_hillslope_explicit_fv_workspace& ws = workspace ? *workspace : local;
     ws.elevation.resize(n);
 #ifdef _OPENMP
     #pragma omp parallel for schedule(static) num_threads(n_omp_threads)
@@ -345,7 +358,7 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
         return {active, r70, r80, r85, r100, max_r, max_tangent};
     };
 
-    lsdtt_hillslope_cellular_result result;
+    lsdtt_hillslope_explicit_fv_result result;
     result.min_substep = dt_total > 0.0
         ? std::numeric_limits<double>::infinity() : 0.0;
 
@@ -381,8 +394,13 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
             const int r = static_cast<int>(flat / nc);
             const int c = static_cast<int>(flat % nc);
             ws.elevation_new[i] = ws.elevation[i];
-            if (fixed(i, r, c)) continue;
+            if (fixed(i, r, c))
+            {
+                if (rate && dem.get_mask()[i]) ws.elevation_new[i] += dt * rate[i];
+                continue;
+            }
 
+            const double source = rate ? options.U + rate[i] : options.U;
             const double qe = ws.q_east[i];
             const double qs = ws.q_south[i];
             const double qw = c > 0
@@ -391,11 +409,11 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
             const double qn = r > 0
                 ? ws.q_south[i - static_cast<std::size_t>(nc)]
                 : (periodic_ns ? ws.q_south[static_cast<std::size_t>(nr - 1) * nc + c] : 0.0);
-            ws.elevation_new[i] += dt * (options.U + (qw - qe + qn - qs) / meta.cell_size);
+            ws.elevation_new[i] += dt * (source + (qw - qe + qn - qs) / meta.cell_size);
             // Sum the small per-cell balance rather than subtracting two large
             // whole-domain elevation sums. The latter loses precision even
             // though every internal face is exactly equal and opposite.
-            exported_height_sum += ws.elevation[i] + options.U * dt
+            exported_height_sum += ws.elevation[i] + source * dt
                                  - ws.elevation_new[i];
         }
 
@@ -733,42 +751,44 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
     return result;
 }
 
-lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport_multirate(
+lsdtt_hillslope_explicit_fv_result compute_hillslope_explicit_fv_transport_multirate(
     const lsdtt_raster_cpu& dem,
     const std::vector<std::uint8_t>& is_channel,
     double dt_total,
-    const lsdtt_hillslope_cellular_options& options,
-    lsdtt_hillslope_cellular_workspace* workspace)
+    const lsdtt_hillslope_explicit_fv_options& options,
+    lsdtt_hillslope_explicit_fv_workspace* workspace)
 {
     if (!(options.D > 0.0) || !std::isfinite(options.D))
-        throw std::invalid_argument("cellular multirate D must be finite and > 0");
+        throw std::invalid_argument("explicit finite-volume multirate D must be finite and > 0");
+    if (!options.source_rate.empty())
+        throw std::invalid_argument("explicit finite-volume multirate does not support source_rate");
     if (options.U != 0.0)
-        throw std::invalid_argument("cellular multirate requires U=0; uplift is a separate LEM process");
+        throw std::invalid_argument("explicit finite-volume multirate requires U=0; uplift is a separate LEM process");
     if (options.nonlocal_fraction != 0.0)
-        throw std::invalid_argument("cellular multirate does not support nonlocal transport");
+        throw std::invalid_argument("explicit finite-volume multirate does not support nonlocal transport");
     if (!(options.Sc > 0.0) || !std::isfinite(options.Sc))
-        throw std::invalid_argument("cellular multirate Sc must be finite and > 0");
+        throw std::invalid_argument("explicit finite-volume multirate Sc must be finite and > 0");
     if (!(options.r_match > 0.0 && options.r_match < 1.0))
-        throw std::invalid_argument("cellular multirate r_match must be in (0, 1)");
+        throw std::invalid_argument("explicit finite-volume multirate r_match must be in (0, 1)");
     if (!(options.cfl_safety > 0.0 && options.cfl_safety <= 1.0))
-        throw std::invalid_argument("cellular multirate cfl_safety must be in (0, 1]");
+        throw std::invalid_argument("explicit finite-volume multirate cfl_safety must be in (0, 1]");
     if (!(dt_total >= 0.0) || !std::isfinite(dt_total))
-        throw std::invalid_argument("cellular multirate dt_total must be finite and >= 0");
+        throw std::invalid_argument("explicit finite-volume multirate dt_total must be finite and >= 0");
     if (options.max_multirate_level < 0 || options.max_multirate_level > 20)
-        throw std::invalid_argument("cellular multirate level must be in [0, 20]");
+        throw std::invalid_argument("explicit finite-volume multirate level must be in [0, 20]");
 
     const lsdtt_raster_meta& meta = dem.get_meta();
     const int nr = meta.n_rows;
     const int nc = meta.n_cols;
     const std::size_t n = static_cast<std::size_t>(nr) * nc;
     if (!is_channel.empty() && is_channel.size() != n)
-        throw std::invalid_argument("cellular multirate channel mask size mismatch");
+        throw std::invalid_argument("explicit finite-volume multirate channel mask size mismatch");
 
     const lsdtt_hillslope_domain dom = lsdtt_hillslope_domain::make(
         nr, nc, options.boundary_conditions, dem.get_mask());
     if ((dom.bc_n == 'p') != (dom.bc_s == 'p')
         || (dom.bc_e == 'p') != (dom.bc_w == 'p'))
-        throw std::invalid_argument("cellular multirate periodic boundaries must be paired");
+        throw std::invalid_argument("explicit finite-volume multirate periodic boundaries must be paired");
 
     // The thread count goes on the parallel loops (num_threads clauses); the
     // process-wide OpenMP setting is left alone (decision D4).
@@ -777,8 +797,8 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport_multirate(
     (void)n_omp_threads;
 #endif
 
-    lsdtt_hillslope_cellular_workspace local;
-    lsdtt_hillslope_cellular_workspace& ws = workspace ? *workspace : local;
+    lsdtt_hillslope_explicit_fv_workspace local;
+    lsdtt_hillslope_explicit_fv_workspace& ws = workspace ? *workspace : local;
     ws.elevation.assign(dem.get_data().begin(), dem.get_data().end());
     ws.edge_a.clear();
     ws.edge_b.clear();
@@ -839,7 +859,7 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport_multirate(
     const std::size_t ne = ws.edge_a.size();
     ws.edge_level.resize(ne, 0u);
     ws.edge_transfer.resize(ne, 0.0);
-    lsdtt_hillslope_cellular_result result;
+    lsdtt_hillslope_explicit_fv_result result;
     result.initial_active_faces = static_cast<long>(ne);
     if (dt_total == 0.0)
     {

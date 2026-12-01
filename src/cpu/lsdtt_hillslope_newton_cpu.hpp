@@ -195,6 +195,12 @@ struct lsdtt_hillslope_newton_options
     int      solver_choice = -1;
     long int direct_solve_max_unknowns = 250000;
 
+    // The AUTO limit for NONLINEAR TRANSIENT solves, whose factorisation cannot be
+    // reused and whose 1/dt diagonal keeps the iterative solve well conditioned.
+    // Measured per 100 yr step: direct 0.43 s and iterative 0.28 s at 40k unknowns,
+    // 11.7 s and 1.2 s at 160k. If the iterative solve fails, AUTO retries direct.
+    long int direct_solve_max_unknowns_transient = 40000;
+
     int    n_threads = 0;
 };
 
@@ -230,6 +236,14 @@ struct lsdtt_hillslope_newton_transient_options
     // take a stable but inaccurate step, so this is the only thing tying sub-step
     // size to trajectory fidelity.
     float dz_target = 0.0f;
+
+    // Optional rate of elevation change (m/yr) from other processes, one value per
+    // cell: uplift less river incision, for example. Empty = none. It acts
+    // throughout the interval. A solved cell receives it as a source, on top of
+    // newton.U; a fixed cell (channel or 'o' edge) MOVES at it and ignores the
+    // hillslope flux. `dem` is then the surface at the START of the interval,
+    // fixed cells included. Every valid cell's value must be finite.
+    std::vector<double> source_rate;
 };
 
 // -----------------------------------------------------------------------------
@@ -270,7 +284,7 @@ struct lsdtt_hillslope_newton_result
 
     int    n_line_search_steps = 0;   // total backtracks over the whole solve
     bool   limiter_active      = false; // the slope-ratio cap bound somewhere
-    double max_slope_ratio     = 0.0;   // max |grad z|/Sc in the final field
+    double max_slope_ratio     = 0.0;   // max FACE |grad z|/Sc in the final field
     bool   had_eigen           = false; // false => built without Eigen; no solve
 
     std::string message;
@@ -311,9 +325,14 @@ lsdtt_hillslope_newton_result compute_hillslope_newton(
 // dynamic-equilibrium divide relief high by O(E*dt) for a channel lowering at rate
 // E -- a small, plausible-looking error that is very hard to spot in output.
 //
-// The channel stays fixed at that value across every internal sub-step: its
-// endpoint value is the correct consistent representation of a continuously
-// lowering channel over the interval.
+// Without a source rate the channel stays fixed at that value across every
+// internal sub-step.
+//
+// WITH opts.source_rate the fixed cells move instead: `dem` carries them at the
+// START of the interval and each sub-step ends with them at their position at
+// that time. The solve starts from the surface before the channels are lowered,
+// which is below Sc, rather than from one with the whole step's incision removed
+// at once, whose channel banks may not be.
 // -----------------------------------------------------------------------------
 lsdtt_hillslope_newton_transient_result compute_hillslope_newton_transient(
     const lsdtt_raster_cpu&                          dem,

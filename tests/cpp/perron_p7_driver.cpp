@@ -8,7 +8,7 @@
 // See LICENSE file or https://www.gnu.org/licenses/agpl-3.0.html
 
 // =============================================================================
-// P7: matched-accuracy efficiency and step limits, Newton-Roering vs cellular.
+// P7: matched-accuracy efficiency and step limits, Newton-Roering vs explicit finite-volume.
 //
 // How to run it: docs/developer_notes/benchmarking_lem_algorithms.md
 //
@@ -21,7 +21,7 @@
 
 #include "perron_fixtures.hpp"
 
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_implicit_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_newton_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_operator_cpu.hpp"
@@ -89,8 +89,8 @@ struct config
     // super-critical in the first run.
     std::vector<double> trbdf2_tols{1e-2, 1e-3, 1e-4};
     int trbdf2_max_grid = 25;
-    // Reference: cellular Richardson 2 z(c) - z(2c), self-checked against
-    // 2 z(2c) - z(4c). Cellular error is first order in CFL (measured).
+    // Reference: explicit finite-volume Richardson 2 z(c) - z(2c), self-checked against
+    // 2 z(2c) - z(4c). Explicit finite-volume error is first order in CFL (measured).
     double ref_cfl = 0.025;
     bool thermal = true;                       // canary cooldown + duty cycle + load check
     std::string tag;
@@ -237,17 +237,17 @@ struct guard
         if (s > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(s));
     }
 
-    // A fixed deterministic cellular kernel (P2 50^2, C99, 3000 substeps).
+    // A fixed deterministic explicit finite-volume kernel (P2 50^2, C99, 3000 substeps).
     static double canary_once()
     {
         static const fixture f = make_p2(50);
-        lsdtt::lsdtt_hillslope_cellular_options o;
+        lsdtt::lsdtt_hillslope_explicit_fv_options o;
         o.D = K; o.U = f.source; o.Sc = SC; o.r_match = 0.99; o.cfl_safety = 0.9;
         o.boundary_conditions = f.bc; o.max_substeps = 3000; o.n_threads = 1;
         const auto dem = to_raster(f.nr, f.nc, f.h, f.initial);
-        lsdtt::lsdtt_hillslope_cellular_workspace ws;
+        lsdtt::lsdtt_hillslope_explicit_fv_workspace ws;
         const auto t = clock_type::now();
-        (void)lsdtt::compute_hillslope_cellular_transport(dem, f.fixed, 1.0e12, o, &ws);
+        (void)lsdtt::compute_hillslope_explicit_fv_transport(dem, f.fixed, 1.0e12, o, &ws);
         return since(t);
     }
 
@@ -369,8 +369,8 @@ bool all_finite(const std::vector<double>& z)
     return std::all_of(z.begin(), z.end(), [](double v) { return std::isfinite(v); });
 }
 
-// Copy of the cellular solver's soft-critical tangent (it is file-local there).
-double cellular_tangent(double r, double r_match)
+// Copy of the explicit finite-volume solver's soft-critical tangent (it is file-local there).
+double explicit_fv_tangent(double r, double r_match)
 {
     if (r <= r_match) { const double d = 1.0 - r * r; return (1.0 + r * r) / (d * d); }
     const double d = 1.0 - r_match * r_match;
@@ -378,7 +378,7 @@ double cellular_tangent(double r, double r_match)
     return 1.0 / d + mp * (r - r_match) + r * mp;
 }
 
-// Max face slope ratio with the cellular solver's reconstruction: E and S faces,
+// Max face slope ratio with the explicit finite-volume solver's reconstruction: E and S faces,
 // face-normal difference plus the tangential centred slopes averaged across the
 // face, skipping faces whose two cells are both fixed.
 double driver_max_ratio(const fixture& f, const std::vector<double>& z_in)
@@ -537,24 +537,24 @@ run_out newton_adapt(const fixture& f, const std::vector<double>& start, double 
     return out;
 }
 
-lsdtt::lsdtt_hillslope_cellular_options cellular_opts(const fixture& f, double source,
+lsdtt::lsdtt_hillslope_explicit_fv_options explicit_fv_opts(const fixture& f, double source,
                                                       double r_match, double cfl)
 {
-    lsdtt::lsdtt_hillslope_cellular_options o;
+    lsdtt::lsdtt_hillslope_explicit_fv_options o;
     o.D = K; o.U = source; o.Sc = SC; o.r_match = r_match; o.cfl_safety = cfl;
     o.boundary_conditions = f.bc; o.max_substeps = 100000000; o.n_threads = 1;
     return o;
 }
 
-run_out cellular(const fixture& f, const std::vector<double>& start, double source,
+run_out explicit_fv(const fixture& f, const std::vector<double>& start, double source,
                  double r_match, double cfl, double interval)
 {
     run_out out;
-    const auto o = cellular_opts(f, source, r_match, cfl);
-    lsdtt::lsdtt_hillslope_cellular_workspace ws;
+    const auto o = explicit_fv_opts(f, source, r_match, cfl);
+    lsdtt::lsdtt_hillslope_explicit_fv_workspace ws;
     const auto dem = to_raster(f.nr, f.nc, f.h, start);
     const auto t0 = clock_type::now();
-    const auto r = lsdtt::compute_hillslope_cellular_transport(dem, f.fixed, interval, o, &ws);
+    const auto r = lsdtt::compute_hillslope_explicit_fv_transport(dem, f.fixed, interval, o, &ws);
     out.elapsed = since(t0);
     out.completed = r.completed; out.message = r.message;
     out.accepted = r.n_substeps; out.faces = r.n_face_evaluations;
@@ -666,7 +666,7 @@ struct cost_model
 {
     // Newton seconds per step at dt = 10, 1000, 31250 (log-interpolated).
     double n10 = NaN, n1k = NaN, n31k = NaN;
-    double cell_per_substep = NaN;          // s per cellular substep
+    double cell_per_substep = NaN;          // s per explicit_fv substep
     double dt_c99 = NaN, dt_c85 = NaN;      // stable substep at CFL 0.9 on the steady field
     double steady_s = NaN;
 
@@ -681,7 +681,7 @@ struct cost_model
     {
         return std::ceil(interval / dt) * newton_step(std::min(dt, interval));
     }
-    double cellular_run(double r_match, double cfl, double interval) const
+    double explicit_fv_run(double r_match, double cfl, double interval) const
     {
         const double dt09 = r_match > 0.9 ? dt_c99 : dt_c85;
         // 1.3: the S case steepens beyond the steady field.
@@ -702,10 +702,10 @@ cost_model probe(const fixture& f, const std::vector<double>& steady)
     m.n31k = step_cost(31250.0, 3);
     for (double rm : {0.99, 0.85})
     {
-        auto o = cellular_opts(f, U_EFF, rm, 0.9); o.max_substeps = 200;
-        lsdtt::lsdtt_hillslope_cellular_workspace ws;
+        auto o = explicit_fv_opts(f, U_EFF, rm, 0.9); o.max_substeps = 200;
+        lsdtt::lsdtt_hillslope_explicit_fv_workspace ws;
         const auto t = clock_type::now();
-        const auto r = lsdtt::compute_hillslope_cellular_transport(
+        const auto r = lsdtt::compute_hillslope_explicit_fv_transport(
             to_raster(f.nr, f.nc, f.h, steady), f.fixed, 1.0e12, o, &ws);
         const double per = since(t) / std::max<long>(1, r.n_substeps);
         if (rm > 0.9) { m.dt_c99 = r.max_substep; m.cell_per_substep = per; }
@@ -834,7 +834,7 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
 
     const cost_model cm = probe(f, steady);
     std::cout << "preflight: Newton s/step dt10=" << cm.n10 << " dt1k=" << cm.n1k << " dt31k=" << cm.n31k
-              << "; cellular s/substep=" << cm.cell_per_substep << ", stable dt (CFL 0.9) C99="
+              << "; explicit finite-volume s/substep=" << cm.cell_per_substep << ", stable dt (CFL 0.9) C99="
               << cm.dt_c99 << " C85=" << cm.dt_c85 << " yr\n";
 
     // --- wrapper check (25^2): a one-step transient equals one compute_hillslope_newton
@@ -856,17 +856,17 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
         }
     }
 
-    // Cellular reference at one CFL from a start over T, cached.
+    // Explicit finite-volume reference at one CFL from a start over T, cached.
     auto cell_ref = [&](const std::string& base, const std::vector<double>& start, double source,
                         double rm, double cfl, double T, std::vector<double>& z, double& cost) -> int {
         // 0 = ok, 1 = skipped (budget or dry run), 2 = failed
         const std::string key = base + (rm > 0.9 ? "_C99" : "_C85") + "_cfl" + kf(cfl);
         if (cx.cache.load(key, z, cost)) return 0;
-        const double pred = cm.cellular_run(rm, cfl, T);
+        const double pred = cm.explicit_fv_run(rm, cfl, T);
         if (cfg.dry_run) { cost = pred; return 1; }
         if (!cx.g.fits(pred)) { std::cout << "  reference " << key << " skipped_budget (predicted " << pred << " s)\n"; return 1; }
         const auto t = clock_type::now();
-        const auto r = cellular(f, start, source, rm, cfl, T);
+        const auto r = explicit_fv(f, start, source, rm, cfl, T);
         cost = since(t);
         if (!r.completed || !all_finite(r.z)) return 2;
         z = r.z; cx.cache.save(key, z, cost);
@@ -874,7 +874,7 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
         return 0;
     };
 
-    // --- Gate R (operator check): Newton steady state vs the cellular operator
+    // --- Gate R (operator check): Newton steady state vs the explicit finite-volume operator
     // relaxed from it over the E interval at the finest reference CFL. The two
     // solvers share the face-symmetric operator, so the gap is their discrete
     // disagreement; it floors every band.
@@ -883,19 +883,19 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
     {
         std::vector<double> zE; double cost = 0.0;
         const int st = cell_ref(baseE, steady, U_EFF, 0.99, cfg.ref_cfl, cfg.interval, zE, cost);
-        if (st == 2) { std::cerr << "FAIL: Gate R cellular relaxation did not complete\n"; cx.failed = true; return 1; }
+        if (st == 2) { std::cerr << "FAIL: Gate R explicit finite-volume relaxation did not complete\n"; cx.failed = true; return 1; }
         if (st == 0)
         {
             const error_stats g = errors(zE, steady, mask, f.relief);
             op_gap = g.rms_rel;
             const bool pass = 10.0 * op_gap <= 1e-3;
-            std::cout << "Gate R (operator): RMS(newton_steady - cellular relaxed)/relief = " << op_gap
+            std::cout << "Gate R (operator): RMS(newton_steady - explicit finite-volume relaxed)/relief = " << op_gap
                       << (pass ? "" : "  FAIL") << "\n";
-            cx.refs << problem << ',' << n << ",E,newton_steady,cellular_C99_cfl" << kf(cfg.ref_cfl)
+            cx.refs << problem << ',' << n << ",E,newton_steady,explicit_fv_C99_cfl" << kf(cfg.ref_cfl)
                     << "_relaxed," << (pass ? "pass" : "FAIL") << ',' << fmt(g.rms) << ',' << fmt(g.rms_rel)
                     << ',' << fmt(g.max_abs) << ",\n";
             cx.refs.flush();
-            if (!pass) { std::cerr << "FAIL: Gate R - Newton and cellular operators disagree above every band\n"; cx.failed = true; return 1; }
+            if (!pass) { std::cerr << "FAIL: Gate R - Newton and explicit finite-volume operators disagree above every band\n"; cx.failed = true; return 1; }
         }
         else if (cfg.dry_run)
         {
@@ -918,7 +918,7 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
         std::cout << "\n--- case " << kase << " (start " << (kase == "T" ? "flat" : "steady")
                   << ", source " << source << ", " << T << " yr)\n";
 
-        // ---------------- references: cellular Richardson per law ----------------
+        // ---------------- references: explicit finite-volume Richardson per law ----------------
         const double c1 = cfg.ref_cfl, c2 = 2.0 * c1, c4 = 4.0 * c1;
         std::map<std::string, std::vector<double>> R1, R2;   // law -> Richardson fields
         bool refs_ok = true; double ref_pred = 0.0;
@@ -945,8 +945,8 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
                 tot += (p * (cfg.thermal ? 2.0 : 1.0) + 0.5) * cfg.repeats; };
             if (cfg.arms.count("N_fixed")) for (double dt : whole_steps(cfg.newton_dts, T)) pr("N_fixed", "dt=" + kf(dt), cm.newton_run(dt, T));
             if (cfg.arms.count("N_adapt")) for (double dz : cfg.dz_targets) pr("N_adapt", "dz=" + kf(dz), cm.newton_run(100.0, T));
-            if (cfg.arms.count("C99")) for (double c : cfg.cfls) pr("C99", "cfl=" + kf(c), cm.cellular_run(0.99, c, T));
-            if (cfg.arms.count("C85")) for (double c : cfg.cfls) pr("C85", "cfl=" + kf(c), cm.cellular_run(0.85, c, T));
+            if (cfg.arms.count("C99")) for (double c : cfg.cfls) pr("C99", "cfl=" + kf(c), cm.explicit_fv_run(0.99, c, T));
+            if (cfg.arms.count("C85")) for (double c : cfg.cfls) pr("C85", "cfl=" + kf(c), cm.explicit_fv_run(0.85, c, T));
             if (cfg.arms.count("I_trbdf2") && n <= cfg.trbdf2_max_grid)
                 for (double e : cfg.trbdf2_tols) pr("I_trbdf2", "tol=" + kf(e), 3.0 * cm.newton_run(1000.0, T));
             std::cout << "  case total: references " << kf(ref_pred) << " s + arms " << kf(tot)
@@ -964,8 +964,8 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
         {
             std::cout << "reference " << law << " Richardson(" << kf(c1) << "," << kf(c2) << ") vs ("
                       << kf(c2) << "," << kf(c4) << "): rms/relief = " << e.rms_rel << "\n";
-            cx.refs << problem << ',' << n << ',' << kase << ",cellular_" << law << "_richardson_cfl" << kf(c1)
-                    << ",cellular_" << law << "_richardson_cfl" << kf(c2) << ",self_consistency," << fmt(e.rms)
+            cx.refs << problem << ',' << n << ',' << kase << ",explicit_fv_" << law << "_richardson_cfl" << kf(c1)
+                    << ",explicit_fv_" << law << "_richardson_cfl" << kf(c2) << ",self_consistency," << fmt(e.rms)
                     << ',' << fmt(e.rms_rel) << ',' << fmt(e.max_abs) << ",\n";
         }
         const std::vector<double> bands{1e-3, 1e-4, 1e-5};
@@ -985,7 +985,7 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
             const bool evolving = ds.rms_rel >= 10.0 * floor;
             std::cout << "reference distance to its steady state: rms/relief = " << ds.rms_rel
                       << (evolving ? "" : "  WARNING: at steady state; time accuracy is not exercised") << "\n";
-            cx.refs << problem << ',' << n << ',' << kase << ",cellular_C99_richardson,newton_steady_U"
+            cx.refs << problem << ',' << n << ',' << kase << ",explicit_fv_C99_richardson,newton_steady_U"
                     << kf(source) << ',' << (evolving ? "evolving" : "WARN_at_steady") << ',' << fmt(ds.rms)
                     << ',' << fmt(ds.rms_rel) << ',' << fmt(ds.max_abs) << ",\n";
         }
@@ -995,7 +995,7 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
         // against the C99 Richardson reference. C85 is scored against its own law.
         const std::vector<double>& score_ref = kase == "E" ? steady : R1["C99"];
         const std::vector<double>& refC85 = R1["C85"];
-        const std::string score_name = kase == "E" ? "newton_steady" : "cellular_C99_richardson_cfl" + kf(c1);
+        const std::string score_name = kase == "E" ? "newton_steady" : "explicit_fv_C99_richardson_cfl" + kf(c1);
 
         // C85 vs C99 law check on P2 (no face reaches r = 0.85 there except in S).
         if (problem == "P2")
@@ -1014,15 +1014,15 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
             std::vector<double> z = start; const int nsnap = 20;
             for (int s = 0; s <= nsnap; ++s)
             {
-                if (s > 0) z = cellular(f, z, source, 0.99, 0.9, T / nsnap).z;
+                if (s > 0) z = explicit_fv(f, z, source, 0.99, 0.9, T / nsnap).z;
                 const double mine = driver_max_ratio(f, z);
                 for (double rm : {0.99, 0.85})
                 {
-                    auto o = cellular_opts(f, source, rm, 0.9); o.max_substeps = 1;
-                    lsdtt::lsdtt_hillslope_cellular_workspace ws;
-                    const auto r = lsdtt::compute_hillslope_cellular_transport(
+                    auto o = explicit_fv_opts(f, source, rm, 0.9); o.max_substeps = 1;
+                    lsdtt::lsdtt_hillslope_explicit_fv_workspace ws;
+                    const auto r = lsdtt::compute_hillslope_explicit_fv_transport(
                         to_raster(f.nr, f.nc, f.h, z), f.fixed, 1.0e9, o, &ws);
-                    const double predicted = 0.9 * f.h * f.h / (4.0 * K * cellular_tangent(mine, rm));
+                    const double predicted = 0.9 * f.h * f.h / (4.0 * K * explicit_fv_tangent(mine, rm));
                     const bool ratio_match = std::fabs(mine - r.initial_max_slope_ratio) <= 1e-12 * std::max(1.0, mine);
                     cx.limits << problem << ',' << n << ',' << kase << ',' << fmt(s * T / nsnap) << ','
                               << (rm > 0.9 ? "C99" : "C85") << ",0.9," << fmt(mine) << ',' << fmt(r.initial_max_slope_ratio)
@@ -1045,8 +1045,8 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
             auto add = [&](const std::string& arm, std::vector<job> v) { if (cfg.arms.count(arm)) per_arm.push_back(std::move(v)); };
             std::vector<job> a, b, c, d, e;
             for (double dt : whole_steps(cfg.newton_dts, T)) a.push_back({"N_fixed", dt, "dt_yr", cm.newton_run(dt, T)});
-            for (double c99 : cfg.cfls) b.push_back({"C99", c99, "cfl_safety", cm.cellular_run(0.99, c99, T)});
-            for (double c85 : cfg.cfls) c.push_back({"C85", c85, "cfl_safety", cm.cellular_run(0.85, c85, T)});
+            for (double c99 : cfg.cfls) b.push_back({"C99", c99, "cfl_safety", cm.explicit_fv_run(0.99, c99, T)});
+            for (double c85 : cfg.cfls) c.push_back({"C85", c85, "cfl_safety", cm.explicit_fv_run(0.85, c85, T)});
             // Adaptive costs are unknown a priori; N_adapt is bounded by the 100 yr
             // fixed-step cost (the gate now binds, so small targets take many steps).
             for (double dz : cfg.dz_targets) d.push_back({"N_adapt", dz, "dz_target_m", cm.newton_run(100.0, T)});
@@ -1067,7 +1067,7 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
                 const std::string id = j.arm + "|" + fmt(j.setting);
                 row w; w.problem = problem; w.kase = kase; w.grid = n; w.arm = j.arm;
                 w.setting_name = j.name; w.setting = j.setting; w.repeat = rep;
-                w.reference = j.arm == "C85" ? "cellular_C85_richardson_cfl" + kf(c1) : score_name;
+                w.reference = j.arm == "C85" ? "explicit_fv_C85_richardson_cfl" + kf(c1) : score_name;
                 const double cost_with_duty = j.predicted * (cfg.thermal ? 2.0 : 1.0) + 0.5;
                 if (!cx.g.fits(cost_with_duty))
                 {
@@ -1078,8 +1078,8 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
                 w.canary = can; w.thermal_flag = flag;
                 if (j.arm == "N_fixed") w.r = newton_fixed(f, start, source, j.setting, T);
                 else if (j.arm == "N_adapt") w.r = newton_adapt(f, start, source, j.setting, T);
-                else if (j.arm == "C99") w.r = cellular(f, start, source, 0.99, j.setting, T);
-                else if (j.arm == "C85") w.r = cellular(f, start, source, 0.85, j.setting, T);
+                else if (j.arm == "C99") w.r = explicit_fv(f, start, source, 0.99, j.setting, T);
+                else if (j.arm == "C85") w.r = explicit_fv(f, start, source, 0.85, j.setting, T);
                 else w.r = trbdf2(f, start, source, j.setting, T);
                 cx.g.after_run(w.r.elapsed);
                 check_feasible(f, w.r);
@@ -1108,9 +1108,9 @@ int run_problem_grid(context& cx, const std::string& problem, int n)
                         else if (j.arm == "I_trbdf2") ok = feasible(trbdf2(f, w.r.z, source, j.setting, w.r.max_sub));
                         else
                         {
-                            auto o = cellular_opts(f, source, j.arm == "C85" ? 0.85 : 0.99, j.setting); o.max_substeps = 1;
-                            lsdtt::lsdtt_hillslope_cellular_workspace ws;
-                            const auto r = lsdtt::compute_hillslope_cellular_transport(
+                            auto o = explicit_fv_opts(f, source, j.arm == "C85" ? 0.85 : 0.99, j.setting); o.max_substeps = 1;
+                            lsdtt::lsdtt_hillslope_explicit_fv_workspace ws;
+                            const auto r = lsdtt::compute_hillslope_explicit_fv_transport(
                                 to_raster(f.nr, f.nc, f.h, w.r.z), f.fixed, 1.0e12, o, &ws);
                             ok = std::isfinite(r.max_substep) && r.max_substep > 0.0 && all_finite(to_double(r.elevation));
                         }
@@ -1241,7 +1241,7 @@ int main(int argc, char** argv)
         cx.refs = open_csv(cfg.out_dir / ("p7_references__" + cfg.tag + ".csv"),
                            "problem,grid,case,reference,compared_with,gate,rms_m,rms_over_relief,max_abs_m,reportable_bands\n");
         cx.matched = open_csv(cfg.out_dir / ("p7_matched__" + cfg.tag + ".csv"),
-                              "problem,grid,case,arm,kind,target_rms_over_relief,time_s,flag,cellular_c99_cfl0.9_time_s\n");
+                              "problem,grid,case,arm,kind,target_rms_over_relief,time_s,flag,explicit_fv_c99_cfl0.9_time_s\n");
         cx.limits = open_csv(cfg.out_dir / ("p7_step_limits__" + cfg.tag + ".csv"),
                              "problem,grid,case,time_yr,model,cfl_safety,max_r_driver,max_r_solver,ratio_match,"
                              "substep_yr,predicted_substep_yr,t_max_derived\n");

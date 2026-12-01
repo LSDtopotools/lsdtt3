@@ -1,6 +1,6 @@
-// cellular_hillslope_grid_scaling.cpp
+// explicit_fv_hillslope_grid_scaling.cpp
 //
-// P3 core/grid scaling on generated periodic near-critical surfaces. Cellular
+// P3 core/grid scaling on generated periodic near-critical surfaces. Explicit finite-volume
 // thread counts are interleaved across repetitions to reduce temporal bias from
 // host-side contention under WSL2. No I/O or landscape-evolution sweep.
 
@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_newton_cpu.hpp"
 #include "../../src/cpu/lsdtt_raster_cpu.hpp"
 
@@ -70,18 +70,18 @@ double fingerprint(const lsdtt::lsdtt_raster_cpu& dem)
 
 int main(int argc, char** argv)
 {
-    const std::string mode = argc > 1 ? argv[1] : "cellular";
+    const std::string mode = argc > 1 ? argv[1] : "explicit_fv";
     const int repeats = argc > 2 ? std::max(3, std::stoi(argv[2])) : 9;
     const int only_grid = argc > 3 ? std::stoi(argv[3]) : 0;
     const int max_threads = argc > 4 ? std::stoi(argv[4]) : 8;
     const int only_threads = argc > 5 ? std::stoi(argv[5]) : 0;
-    if (mode != "cellular" && mode != "newton" && mode != "all")
+    if (mode != "explicit_fv" && mode != "newton" && mode != "all")
     {
-        std::cerr << "usage: cellular-hillslope-grid-scaling [cellular|newton|all] [repeats] [grid_or_0] [max_threads] [only_threads_or_0]\n";
+        std::cerr << "usage: explicit-fv-hillslope-grid-scaling [explicit_fv|newton|all] [repeats] [grid_or_0] [max_threads] [only_threads_or_0]\n";
         return 2;
     }
 
-    if (mode == "cellular" || mode == "all")
+    if (mode == "explicit_fv" || mode == "all")
     {
         std::cout << "solver,grid,threads,repeats,min_ms,median_ms,p90_ms,max_ms,"
                      "speedup,efficiency,substeps,max_slope_ratio,fingerprint\n";
@@ -99,17 +99,17 @@ int main(int argc, char** argv)
                 return 2;
             }
             std::vector<std::vector<double>> timings(threads.size());
-            std::vector<std::unique_ptr<lsdtt::lsdtt_hillslope_cellular_workspace>> workspaces;
-            std::vector<lsdtt::lsdtt_hillslope_cellular_result> results(threads.size());
+            std::vector<std::unique_ptr<lsdtt::lsdtt_hillslope_explicit_fv_workspace>> workspaces;
+            std::vector<lsdtt::lsdtt_hillslope_explicit_fv_result> results(threads.size());
 
             for (std::size_t i = 0; i < threads.size(); ++i)
             {
                 workspaces.push_back(
-                    std::make_unique<lsdtt::lsdtt_hillslope_cellular_workspace>());
-                lsdtt::lsdtt_hillslope_cellular_options o;
+                    std::make_unique<lsdtt::lsdtt_hillslope_explicit_fv_workspace>());
+                lsdtt::lsdtt_hillslope_explicit_fv_options o;
                 o.D = D; o.Sc = SC; o.r_match = 0.85; o.cfl_safety = 0.8;
                 o.boundary_conditions = "pppp"; o.n_threads = threads[i];
-                results[i] = lsdtt::compute_hillslope_cellular_transport(
+                results[i] = lsdtt::compute_hillslope_explicit_fv_transport(
                     dem, {}, DT, o, workspaces[i].get());
                 if (!results[i].completed) return 1;
             }
@@ -121,11 +121,11 @@ int main(int argc, char** argv)
                 {
                     const std::size_t i = (offset + static_cast<std::size_t>(repeat))
                                         % threads.size();
-                    lsdtt::lsdtt_hillslope_cellular_options o;
+                    lsdtt::lsdtt_hillslope_explicit_fv_options o;
                     o.D = D; o.Sc = SC; o.r_match = 0.85; o.cfl_safety = 0.8;
                     o.boundary_conditions = "pppp"; o.n_threads = threads[i];
                     const auto start = clock_type::now();
-                    results[i] = lsdtt::compute_hillslope_cellular_transport(
+                    results[i] = lsdtt::compute_hillslope_explicit_fv_transport(
                         dem, {}, DT, o, workspaces[i].get());
                     timings[i].push_back(std::chrono::duration<double, std::milli>(
                         clock_type::now() - start).count());
@@ -143,7 +143,7 @@ int main(int argc, char** argv)
                     return 1;
                 }
                 const double speedup = baseline / summaries[i].median;
-                std::cout << "cellular," << n << ',' << threads[i] << ',' << repeats
+                std::cout << "explicit finite-volume," << n << ',' << threads[i] << ',' << repeats
                           << ',' << summaries[i].minimum << ',' << summaries[i].median
                           << ',' << summaries[i].p90 << ',' << summaries[i].maximum
                           << ',' << speedup << ',' << speedup / threads[i]

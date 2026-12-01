@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #ifdef _OPENMP
@@ -318,8 +319,10 @@ lsdtt_hillslope_newton_result newton_solve(
         return norm;
     };
 
-    // Largest |grad z|/Sc over the DOFs -- both a diagnostic and the line-search
-    // feasibility test.
+    // Largest |grad z|/Sc over the FACES of the DOFs -- both a diagnostic and the
+    // line-search feasibility test. It must be the slope the flux uses. A cell-centred
+    // slope can exceed Sc while every face is below it (beside a staircase boundary,
+    // for example), and testing that rejects valid steps at any dt.
     auto max_ratio = [&](const std::vector<double>& zz) -> double
     {
         lsdtt_hillslope_stencil<double> st(dom, zz.data(), h);
@@ -328,9 +331,19 @@ lsdtt_hillslope_newton_result newton_solve(
         {
             const int r = rc_of_dof[static_cast<std::size_t>(2 * d)];
             const int c = rc_of_dof[static_cast<std::size_t>(2 * d) + 1];
-            const double sx = st.slope_x(r, c);
-            const double sy = st.slope_y(r, c);
-            m = std::max(m, std::sqrt(sx * sx + sy * sy) / Sc);
+            const double sxc = st.slope_x(r, c);
+            const double syc = st.slope_y(r, c);
+            for (int dir = 0; dir < 4; ++dir)
+            {
+                int nbr = 0, nbc = 0;
+                dom.neighbour(r, c, grid::d4_nesw_row[dir], grid::d4_nesw_col[dir],
+                              nbr, nbc);
+                const double s_n = (st.at(nbr, nbc) - st.at(r, c)) / h;
+                const double s_t = (dir == 0 || dir == 2)
+                    ? 0.5 * (sxc + st.slope_x(nbr, nbc))
+                    : 0.5 * (syc + st.slope_y(nbr, nbc));
+                m = std::max(m, std::sqrt(s_n * s_n + s_t * s_t) / Sc);
+            }
         }
         return m;
     };
@@ -495,10 +508,12 @@ lsdtt_hillslope_newton_result newton_solve(
         // direct path stays worthwhile far past the one-off threshold, and AUTO
         // raises it (4x) when the cache can actually be used.
         const bool cache_will_amortise = (wsp != nullptr) && !opts.nonlinear;
-        const long int direct_limit =
-            opts.direct_solve_max_unknowns * (cache_will_amortise ? 4 : 1);
+        const long int direct_limit = (opts.nonlinear && inv_dt > 0.0)
+            ? std::min(opts.direct_solve_max_unknowns,
+                       opts.direct_solve_max_unknowns_transient)
+            : opts.direct_solve_max_unknowns * (cache_will_amortise ? 4 : 1);
 
-        const bool use_iterative =
+        bool use_iterative =
             (opts.solver_choice == 1) ||
             (opts.solver_choice < 0 &&
              static_cast<long int>(n_dof) > direct_limit);
@@ -515,8 +530,16 @@ lsdtt_hillslope_newton_result newton_solve(
                 if (solver.info() != Eigen::Success) solve_ok = false;
             }
             if (wsp) ++wsp->n_solves;
+
+            // AUTO chose the iterative solver, so AUTO may choose again.
+            if (!solve_ok && opts.solver_choice < 0)
+            {
+                use_iterative = false;
+                solve_ok      = true;
+            }
         }
-        else
+
+        if (!use_iterative)
         {
             // The sparsity PATTERN is fixed for a given mask / BC set, so the
             // symbolic analysis is hoisted whenever the key matches -- true for the
@@ -776,6 +799,31 @@ lsdtt_hillslope_newton_transient_result compute_hillslope_newton_transient(
     std::vector<double> zn(z0.begin(), z0.end());
     std::vector<double> z_new;
 
+    const std::vector<double>& rate = opts.source_rate;
+    std::vector<std::uint8_t> is_fixed;         // used only with a source rate
+    std::vector<double>       z_guess, zn_shifted;
+    if (!rate.empty())
+    {
+        if (rate.size() != zn.size())
+            throw std::invalid_argument(
+                "compute_hillslope_newton_transient: source_rate size mismatch");
+        const lsdtt_raster_meta& m = dem.get_meta();
+        const lsdtt_hillslope_domain dom = lsdtt_hillslope_domain::make(
+            m.n_rows, m.n_cols, opts.newton.boundary_conditions, dem.get_mask());
+        is_fixed.assign(zn.size(), 0u);
+        for (int r = 0; r < m.n_rows; ++r)
+            for (int c = 0; c < m.n_cols; ++c)
+            {
+                const std::size_t i = dom.index(r, c);
+                if (!dem.get_mask()[i]) continue;
+                if (!std::isfinite(rate[i]))
+                    throw std::invalid_argument(
+                        "compute_hillslope_newton_transient: source_rate must be finite");
+                is_fixed[i] = (i < is_channel.size() && is_channel[i])
+                              || dom.is_dirichlet_edge(r, c);
+            }
+    }
+
     lsdtt_hillslope_newton_workspace::impl* wsp = ws ? ws->p_.get() : nullptr;
     const std::vector<std::uint8_t>& mask = dem.get_mask();
 
@@ -793,8 +841,24 @@ lsdtt_hillslope_newton_transient_result compute_hillslope_newton_transient(
         lsdtt_hillslope_newton_options nopts = opts.newton;
         nopts.inv_dt = 1.0 / step;
 
-        const lsdtt_hillslope_newton_result r =
-            newton_solve(dem, &zn, is_channel, nopts, zn, wsp, &z_new);
+        // With a source rate, backward Euler is the same solve from a shifted z^n.
+        // Only the fixed cells of the initial iterate move: shifting the rest would
+        // start the solve from the (possibly super-critical) incised surface.
+        if (!rate.empty())
+        {
+            z_guess    = zn;
+            zn_shifted = zn;
+            for (std::size_t i = 0; i < zn.size(); ++i)
+            {
+                if (!mask[i]) continue;
+                zn_shifted[i] += step * rate[i];
+                if (is_fixed[i]) z_guess[i] = zn_shifted[i];
+            }
+        }
+
+        const lsdtt_hillslope_newton_result r = rate.empty()
+            ? newton_solve(dem, &zn, is_channel, nopts, zn, wsp, &z_new)
+            : newton_solve(dem, &z_guess, is_channel, nopts, zn_shifted, wsp, &z_new);
 
         result.total_newton_iters += r.n_iterations;
 

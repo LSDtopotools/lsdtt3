@@ -2402,7 +2402,7 @@ add_lsdtt_cli_smoke_test(
     --expect ad_modelled_log10_drainage_area.png
     --expect-raster-size ad_modelled_topography.tif:50x40
     --expect-sha256 ad_initial_topography.tif:abc51334ceca974a70a49068686ac00a1c3234dedcd8766e5604af3295b8f846
-    --expect-sha256 ad_modelled_topography.tif:bde15e44e80df6d1d6e5279fed20d53f6325c71061506ca2ecc2e728b8b8680b
+    --expect-sha256 ad_modelled_topography.tif:5b5138f2d2940f7c5ffd97db522c1adbd791d116878fbf663e7de7c0fa6f5d44
 )
 lsdtt_set_tests_properties(smoke_advection_diffusion PROPERTIES
     FIXTURES_SETUP advection_diffusion_run)
@@ -2415,7 +2415,7 @@ add_lsdtt_cli_smoke_test(
     --read-path "${LSDTT_ADVECTION_DIFFUSION_RUN_DIR}"
     --stdout-contains "Resuming from intermediate output at iteration 20"
     --expect ../../smoke_advection_diffusion/out/ad_model_iteration_30.tif
-    --expect-sha256 ../../smoke_advection_diffusion/out/ad_model_iteration_40.tif:ce85d0bfb321c5ea2d1ed27b3e42b59825279131595e222feb2846972b3ed1f7
+    --expect-sha256 ../../smoke_advection_diffusion/out/ad_model_iteration_40.tif:0f0a558abf5f9450faa536bb3073c963527d89a78093d397ed1f9a326bb2da94
 )
 lsdtt_set_tests_properties(smoke_advection_diffusion_resume PROPERTIES
     FIXTURES_REQUIRED advection_diffusion_run)
@@ -4718,6 +4718,59 @@ lsdtt_add_lem_k_compare(regression_lem_erodibility_forcing_after --compare-raste
     "${LEMK_FIXTURE_DIR}/lemk_k_two_region_half.tif"
     "smoke_lem_erodibility_forcing_scale")
 
+# Uplift rasters (uplift_rate_fname). They reuse the K fixtures as rates in m/yr.
+lsdtt_add_lem_k_cli_test(smoke_lem_uplift_uniform
+    lem_uplift_uniform.param.in lemuuniform_modelled_topography.tif
+    --stdout-contains "Uplift rate raster")
+# The topography from a uniform uplift raster is identical to the topography
+# from the same scalar uplift rate.
+lsdtt_add_lem_k_compare(regression_lem_uplift_uniform_vs_scalar --compare-rasters
+    "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_erodibility_scalar_d8/out/lemkscalar_modelled_topography.tif"
+    "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_uplift_uniform/out/lemuuniform_modelled_topography.tif"
+    "smoke_lem_erodibility_scalar_d8;smoke_lem_uplift_uniform")
+lsdtt_add_lem_k_cli_test(smoke_lem_uplift_forcing_scale
+    lem_uplift_forcing_scale.param.in lemuforce_modelled_topography.tif
+    --stdout-contains "x0.500000 on the uplift raster"
+    --expect-file-contains lemuforce_model_elevation_stats.csv:uplift_field_mean)
+lsdtt_add_lem_k_cli_test(smoke_lem_uplift_negative
+    lem_uplift_negative.param.in lemuneg_modelled_topography.tif
+    --stderr-contains "subside")
+lsdtt_add_lem_k_cli_test(smoke_lem_uplift_snap_default
+    lem_uplift_snap_default.param.in lemusd_modelled_topography.tif
+    --stdout-contains "snap_initial_surface_to_steady_state is switched off")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_forcing_without_reference
+    lem_uplift_forcing_without_reference.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "supply uplift_rate")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_nodata
+    lem_uplift_nodata.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "nodata" --stderr-contains "uplift_rate raster")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_steady_state
+    lem_uplift_steady_state.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "cannot be used with run_steady_state")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_snap_requested
+    lem_uplift_snap_requested.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "cannot be used with snap_initial_surface_to_steady_state")
+lsdtt_add_lem_k_cli_test(failure_lem_uplift_disabled
+    lem_uplift_disabled.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "enable_uplift is false")
+
+# hillslope_coupling_scheme: source.
+lsdtt_add_lem_k_cli_test(smoke_lem_source_explicit
+    lem_source_explicit.param.in lemsexp_modelled_topography.tif
+    --stdout-contains "Coupling scheme   : source")
+lsdtt_add_lem_k_cli_test(smoke_lem_source_newton
+    lem_source_newton.param.in lemsnew_modelled_topography.tif
+    --stdout-contains "Coupling scheme   : source")
+lsdtt_add_lem_k_cli_test(failure_lem_source_cidre
+    lem_source_cidre.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "needs hillslope_model: roering_explicit_fv or roering_implicit")
+lsdtt_add_lem_k_cli_test(failure_lem_source_picard
+    lem_source_picard.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "hillslope_force_sor")
+lsdtt_add_lem_k_cli_test(failure_lem_source_bad_scheme
+    lem_source_bad_scheme.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "expected one of: split, source")
+
 # C9-C13: refused K rasters.
 lsdtt_add_lem_k_cli_test(failure_lem_erodibility_grid_mismatch
     lem_erodibility_grid_mismatch.param.in unused.tif --expect-exit-code 1
@@ -5051,8 +5104,8 @@ add_lsdtt_cli_smoke_test(
     lemstrip_run_modelled_topography.tif
     --read-path "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_strip_fixture/out"
     --expect lemstrip_run_model_elevation_stats.csv
-    --expect-raster-stat lemstrip_run_modelled_topography.tif:max:4.90:4.99
-    --expect-raster-stat lemstrip_run_modelled_topography.tif:mean:3.24:3.31
+    --expect-raster-stat lemstrip_run_modelled_topography.tif:max:4.845:4.860
+    --expect-raster-stat lemstrip_run_modelled_topography.tif:mean:3.175:3.190
     --expect-raster-stat lemstrip_run_modelled_topography.tif:min:0.0:0.0
     --expect-valid-percent-100 lemstrip_run_modelled_topography.tif
     --stdout-contains "Hillslope transp. : on  (model=roering_implicit"
@@ -5116,49 +5169,49 @@ add_lsdtt_cli_smoke_test(
 lsdtt_set_tests_properties(smoke_lem_hillslope_on_loaded_dem_cs_coupled PROPERTIES
     LABELS "cli;hillslope")
 
-# lsdtt-lem with the cellular hillslope model and particles writes the
+# lsdtt-lem with the explicit finite-volume hillslope model and particles writes the
 # topography and the particle table with its documented columns.
 add_lsdtt_cli_smoke_test(
-    smoke_lem_cellular_particles
+    smoke_lem_hillslope_particles
     lsdtt-lem
-    lem_cellular_particles.param.in
-    cellular_modelled_topography.tif
-    --expect cellular_cellular_particles.csv
-    --expect-file-contains "cellular_cellular_particles.csv:id,cell,weight,source_id,age_yr,distance_cells,status,mixing_depth,seed,substep_index"
-    --stdout-contains "Hillslope transp. : on  (model=cellular"
-    --stdout-contains "Writing cellular particles:"
+    lem_hillslope_particles.param.in
+    explicit_fv_modelled_topography.tif
+    --expect explicit_fv_hillslope_particles.csv
+    --expect-file-contains "explicit_fv_hillslope_particles.csv:id,cell,weight,source_id,age_yr,distance_cells,status,mixing_depth,seed,substep_index"
+    --stdout-contains "Hillslope transp. : on  (model=roering_explicit_fv"
+    --stdout-contains "Writing hillslope particles:"
 )
-lsdtt_set_tests_properties(smoke_lem_cellular_particles PROPERTIES
-    LABELS "cli;hillslope;cellular"
-    FIXTURES_SETUP cellular_particle_fixture)
+lsdtt_set_tests_properties(smoke_lem_hillslope_particles PROPERTIES
+    LABELS "cli;hillslope;explicit_fv"
+    FIXTURES_SETUP hillslope_particle_fixture)
 
 if(LSDTT_ENABLE_PYTHON_TESTS)
-    # Restarting lsdtt-lem from the previous run's topography loads the cellular
+    # Restarting lsdtt-lem from the previous run's topography loads the hillslope
     # particles and writes a new topography and particle table.
-    lsdtt_add_harness_test(smoke_lem_cellular_particles_restart
+    lsdtt_add_harness_test(smoke_lem_hillslope_particles_restart
                 --exe "$<TARGET_FILE:lsdtt-lem>"
-                --param-template "${LSDTT_TEST_PARAM_DIR}/lem_cellular_particles_restart.param.in"
-                --read-path "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_cellular_particles/out"
-                --work-dir "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_cellular_particles_restart"
-                --expect cellularrestart_modelled_topography.tif
-                --expect cellularrestart_cellular_particles.csv
-                --stdout-contains "Loading cellular particles:"
+                --param-template "${LSDTT_TEST_PARAM_DIR}/lem_hillslope_particles_restart.param.in"
+                --read-path "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_hillslope_particles/out"
+                --work-dir "${CMAKE_CURRENT_BINARY_DIR}/smoke_lem_hillslope_particles_restart"
+                --expect explicitfvrestart_modelled_topography.tif
+                --expect explicitfvrestart_hillslope_particles.csv
+                --stdout-contains "Loading hillslope particles:"
     )
 else()
-    lsdtt_mark_test_unregistered(python smoke_lem_cellular_particles_restart)
+    lsdtt_mark_test_unregistered(python smoke_lem_hillslope_particles_restart)
 endif()
-lsdtt_set_tests_properties(smoke_lem_cellular_particles_restart PROPERTIES
-    LABELS "cli;hillslope;cellular"
-    FIXTURES_REQUIRED cellular_particle_fixture)
+lsdtt_set_tests_properties(smoke_lem_hillslope_particles_restart PROPERTIES
+    LABELS "cli;hillslope;explicit_fv"
+    FIXTURES_REQUIRED hillslope_particle_fixture)
 
-# Refused: enable_cellular_particles with a hillslope model other than cellular.
+# Refused: enable_hillslope_particles with a hillslope model other than explicit finite-volume.
 add_lsdtt_cli_smoke_test(
-    failure_lem_cellular_particles_wrong_model
+    failure_lem_hillslope_particles_wrong_model
     lsdtt-lem
-    lem_cellular_particles_wrong_model.param.in
+    lem_hillslope_particles_wrong_model.param.in
     unused.tif
     --expect-failure
-    --stderr-contains "enable_cellular_particles requires hillslope_model: cellular"
+    --stderr-contains "enable_hillslope_particles requires hillslope_model: roering_explicit_fv"
 )
 # Refused: an unknown hillslope_model, named in the message.
 add_lsdtt_cli_smoke_test(
@@ -5167,7 +5220,7 @@ add_lsdtt_cli_smoke_test(
     lem_unknown_hillslope_model.param.in
     unused.tif
     --expect-failure
-    --stderr-contains "unknown hillslope_model 'typo_cellular'"
+    --stderr-contains "unknown hillslope_model 'typo_explicit_fv'"
 )
 
 # The mode selects WHICH surface the solve runs on; it does not switch the solve
@@ -7773,6 +7826,22 @@ add_test(NAME unit_lem_forcing_history
          COMMAND lsdtt-test-lem-forcing-history "${CMAKE_CURRENT_BINARY_DIR}")
 lsdtt_set_tests_properties(unit_lem_forcing_history PROPERTIES LABELS "lem")
 
+# Uplift in run_lem_step: uplift acts during the implicit incision, so steady
+# river profiles are exact above a fixed base level at any timestep; per-pixel
+# uplift rates; a uniform field equals the scalar bit for bit.
+add_executable(lsdtt-test-lem-uplift cpp/test_lem_uplift.cpp)
+target_link_libraries(lsdtt-test-lem-uplift PRIVATE lsdtt3_cpu)
+add_test(NAME unit_lem_uplift COMMAND lsdtt-test-lem-uplift)
+lsdtt_set_tests_properties(unit_lem_uplift PROPERTIES LABELS "lem")
+
+# Uplift and incision as a rate per cell in the explicit and Newton hillslope
+# solvers and in run_lem_step: exact hills between lowering channels, mass
+# balance, agreement of the two solvers, and the refusals.
+add_executable(lsdtt-test-hillslope-source-coupling cpp/test_hillslope_source_coupling.cpp)
+target_link_libraries(lsdtt-test-hillslope-source-coupling PRIVATE lsdtt3_cpu)
+add_test(NAME unit_hillslope_source_coupling COMMAND lsdtt-test-hillslope-source-coupling)
+lsdtt_set_tests_properties(unit_hillslope_source_coupling PROPERTIES LABELS "lem;hillslope")
+
 # Lithology maps to erodibility: property table, crosswalk, the categorical
 # polygon rasteriser and the K raster (lsdtt-lithology-erodibility's library).
 add_executable(lsdtt-test-lithology-erodibility cpp/test_lithology_erodibility.cpp)
@@ -8579,88 +8648,88 @@ target_link_libraries(lsdtt-perron-ren-p4 PRIVATE lsdtt3_cpu)
 add_executable(lsdtt-perron-ren-p5 cpp/perron_ren_p5_driver.cpp)
 target_link_libraries(lsdtt-perron-ren-p5 PRIVATE lsdtt3_cpu)
 
-# Heavy P6 spatial refinement; cellular canonical runs stop at 100x100 by design.
+# Heavy P6 spatial refinement; explicit finite-volume canonical runs stop at 100x100 by design.
 add_executable(lsdtt-perron-ren-p6 cpp/perron_ren_p6_driver.cpp)
 target_link_libraries(lsdtt-perron-ren-p6 PRIVATE lsdtt3_cpu)
 
-# P7 matched-accuracy efficiency and step limits (Newton vs cellular). Laptop
+# P7 matched-accuracy efficiency and step limits (Newton vs explicit finite-volume). Laptop
 # profile (default on WSL) enforces a 20-minute budget and thermal safeguards;
 # run explicitly with an output directory, never from CTest.
 add_executable(lsdtt-perron-p7 cpp/perron_p7_driver.cpp)
 target_link_libraries(lsdtt-perron-p7 PRIVATE lsdtt3_cpu)
 
-# Small Newton-only references for the cellular hillslope investigation. The
+# Small Newton-only references for the explicit finite-volume hillslope investigation. The
 # normal suite uses narrow strips and a 32x32 OCN; larger OCN/scaling cases are
 # performance fixtures and deliberately do not run here.
-add_executable(lsdtt-test-cellular-hillslope-references
-               cpp/test_cellular_hillslope_references.cpp)
-target_link_libraries(lsdtt-test-cellular-hillslope-references PRIVATE lsdtt3_cpu)
+add_executable(lsdtt-test-explicit-fv-hillslope-references
+               cpp/test_explicit_fv_hillslope_references.cpp)
+target_link_libraries(lsdtt-test-explicit-fv-hillslope-references PRIVATE lsdtt3_cpu)
 
-# Small Newton-Roering reference fixtures for cellular hillslope transport:
+# Small Newton-Roering reference fixtures for explicit finite-volume hillslope transport:
 # frozen converged fields and coupling behaviour.
-add_test(NAME unit_cellular_hillslope_references
-         COMMAND lsdtt-test-cellular-hillslope-references
-                 ${CMAKE_CURRENT_BINARY_DIR}/cellular_hillslope_reference_output)
-lsdtt_set_tests_properties(unit_cellular_hillslope_references PROPERTIES
-                     LABELS "hillslope;cellular")
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/cellular_hillslope_reference_output)
+add_test(NAME unit_explicit_fv_hillslope_references
+         COMMAND lsdtt-test-explicit-fv-hillslope-references
+                 ${CMAKE_CURRENT_BINARY_DIR}/explicit_fv_hillslope_reference_output)
+lsdtt_set_tests_properties(unit_explicit_fv_hillslope_references PROPERTIES
+                     LABELS "hillslope;explicit_fv")
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/explicit_fv_hillslope_reference_output)
 
 # Soft-critical constitutive law and whole-grid pass-cost envelope. This is P1:
 # test-local mathematics only, before a raster transport solver exists.
-add_executable(lsdtt-test-cellular-hillslope-constitutive
-               cpp/test_cellular_hillslope_constitutive.cpp)
+add_executable(lsdtt-test-explicit-fv-hillslope-constitutive
+               cpp/test_explicit_fv_hillslope_constitutive.cpp)
 
-# The soft-critical mobility proposed for cellular hillslope transport, and the
+# The soft-critical mobility proposed for explicit finite-volume hillslope transport, and the
 # whole-grid pass-cost envelope from its tangent modulus.
-add_test(NAME unit_cellular_hillslope_constitutive
-         COMMAND lsdtt-test-cellular-hillslope-constitutive
-                 ${CMAKE_CURRENT_BINARY_DIR}/cellular_hillslope_reference_output)
-lsdtt_set_tests_properties(unit_cellular_hillslope_constitutive PROPERTIES
-                     LABELS "hillslope;cellular")
+add_test(NAME unit_explicit_fv_hillslope_constitutive
+         COMMAND lsdtt-test-explicit-fv-hillslope-constitutive
+                 ${CMAKE_CURRENT_BINARY_DIR}/explicit_fv_hillslope_reference_output)
+lsdtt_set_tests_properties(unit_explicit_fv_hillslope_constitutive PROPERTIES
+                     LABELS "hillslope;explicit_fv")
 
-# P2 global deterministic cellular oracle: Newton agreement, conservation,
+# P2 global deterministic explicit finite-volume oracle: Newton agreement, conservation,
 # periodicity, ridgetop curvature, supercritical relaxation and small-OCN modes.
-add_executable(lsdtt-test-cellular-hillslope-solver
-               cpp/test_cellular_hillslope_solver.cpp)
-target_link_libraries(lsdtt-test-cellular-hillslope-solver PRIVATE lsdtt3_cpu)
+add_executable(lsdtt-test-explicit-fv-hillslope-solver
+               cpp/test_explicit_fv_hillslope_solver.cpp)
+target_link_libraries(lsdtt-test-explicit-fv-hillslope-solver PRIVATE lsdtt3_cpu)
 
 # Research-only E2 diagnostic, built but not registered with CTest because it
 # consumes user-supplied rasters rather than a committed fixture.
-add_executable(cellular-hillslope-face-stats
-               cpp/cellular_hillslope_face_stats.cpp)
-target_link_libraries(cellular-hillslope-face-stats PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-face-stats
+               cpp/explicit_fv_hillslope_face_stats.cpp)
+target_link_libraries(explicit-fv-hillslope-face-stats PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-step-benchmark
-               cpp/cellular_hillslope_step_benchmark.cpp)
-target_link_libraries(cellular-hillslope-step-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-step-benchmark
+               cpp/explicit_fv_hillslope_step_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-step-benchmark PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-kernel-benchmark
-               cpp/cellular_hillslope_kernel_benchmark.cpp)
-target_link_libraries(cellular-hillslope-kernel-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-kernel-benchmark
+               cpp/explicit_fv_hillslope_kernel_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-kernel-benchmark PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-raster-compare
-               cpp/cellular_hillslope_raster_compare.cpp)
-target_link_libraries(cellular-hillslope-raster-compare PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-raster-compare
+               cpp/explicit_fv_hillslope_raster_compare.cpp)
+target_link_libraries(explicit-fv-hillslope-raster-compare PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-common-limit
-               cpp/cellular_hillslope_common_limit.cpp)
-target_link_libraries(cellular-hillslope-common-limit PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-common-limit
+               cpp/explicit_fv_hillslope_common_limit.cpp)
+target_link_libraries(explicit-fv-hillslope-common-limit PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-grid-scaling
-               cpp/cellular_hillslope_grid_scaling.cpp)
-target_link_libraries(cellular-hillslope-grid-scaling PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-grid-scaling
+               cpp/explicit_fv_hillslope_grid_scaling.cpp)
+target_link_libraries(explicit-fv-hillslope-grid-scaling PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-nonlocal-benchmark
-               cpp/cellular_hillslope_nonlocal_benchmark.cpp)
-target_link_libraries(cellular-hillslope-nonlocal-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-nonlocal-benchmark
+               cpp/explicit_fv_hillslope_nonlocal_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-nonlocal-benchmark PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-nonlocal-lem-benchmark
-               cpp/cellular_hillslope_nonlocal_lem_benchmark.cpp)
-target_link_libraries(cellular-hillslope-nonlocal-lem-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-nonlocal-lem-benchmark
+               cpp/explicit_fv_hillslope_nonlocal_lem_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-nonlocal-lem-benchmark PRIVATE lsdtt3_cpu)
 
-add_executable(cellular-hillslope-particle-benchmark
-               cpp/cellular_hillslope_particle_benchmark.cpp)
-target_link_libraries(cellular-hillslope-particle-benchmark PRIVATE lsdtt3_cpu)
+add_executable(explicit-fv-hillslope-particle-benchmark
+               cpp/explicit_fv_hillslope_particle_benchmark.cpp)
+target_link_libraries(explicit-fv-hillslope-particle-benchmark PRIVATE lsdtt3_cpu)
 
 add_executable(lsdtt-test-hillslope-particle-io
                cpp/test_hillslope_particle_io.cpp)
@@ -8670,25 +8739,25 @@ target_link_libraries(lsdtt-test-hillslope-particle-io PRIVATE lsdtt3_cpu)
 # mixing depth, seed and substep index.
 add_test(NAME unit_hillslope_particle_io
          COMMAND lsdtt-test-hillslope-particle-io
-                 ${CMAKE_CURRENT_BINARY_DIR}/cellular_hillslope_reference_output)
+                 ${CMAKE_CURRENT_BINARY_DIR}/explicit_fv_hillslope_reference_output)
 lsdtt_set_tests_properties(unit_hillslope_particle_io PROPERTIES
-                     LABELS "hillslope;cellular")
+                     LABELS "hillslope;explicit_fv")
 
-# Cellular hillslope transport converges to the Newton-Roering transient on a
+# Explicit finite-volume hillslope transport converges to the Newton-Roering transient on a
 # long, narrow, near-critical strip: its error does not grow as the CFL safety
 # factor is refined (0.8 to 0.1) and the finest run is within 1 mm of Newton at
 # dt 0.25; skipped without Eigen.
-add_test(NAME unit_cellular_hillslope_common_limit
-         COMMAND cellular-hillslope-common-limit)
-lsdtt_set_tests_properties(unit_cellular_hillslope_common_limit PROPERTIES
-                     LABELS "hillslope;cellular")
+add_test(NAME unit_explicit_fv_hillslope_common_limit
+         COMMAND explicit-fv-hillslope-common-limit)
+lsdtt_set_tests_properties(unit_explicit_fv_hillslope_common_limit PROPERTIES
+                     LABELS "hillslope;explicit_fv")
 
-# The deterministic cellular hillslope oracle against Newton-Roering, the only
+# The deterministic explicit finite-volume hillslope oracle against Newton-Roering, the only
 # numerical reference.
-add_test(NAME unit_cellular_hillslope_solver
-         COMMAND lsdtt-test-cellular-hillslope-solver)
-lsdtt_set_tests_properties(unit_cellular_hillslope_solver PROPERTIES
-                     LABELS "hillslope;cellular")
+add_test(NAME unit_explicit_fv_hillslope_solver
+         COMMAND lsdtt-test-explicit-fv-hillslope-solver)
+lsdtt_set_tests_properties(unit_explicit_fv_hillslope_solver PROPERTIES
+                     LABELS "hillslope;explicit_fv")
 
 # The SOR steady-state hillslope solver: conservation, precision floor, 'o' vs 'n',
 # periodic invariance, and recovery of U/D from known forcing.
@@ -13880,11 +13949,11 @@ set(LSDTT_LEM_ENGINE_TESTS
     unit_hillslope_critical_slope
     unit_hillslope_thread_count_invariance
     performance_hillslope_implicit
-    # cellular hillslope
-    unit_cellular_hillslope_references
-    unit_cellular_hillslope_constitutive
-    unit_cellular_hillslope_solver
-    unit_cellular_hillslope_common_limit
+    # explicit finite-volume hillslope
+    unit_explicit_fv_hillslope_references
+    unit_explicit_fv_hillslope_constitutive
+    unit_explicit_fv_hillslope_solver
+    unit_explicit_fv_hillslope_common_limit
     unit_hillslope_particle_io
     # stream power / steady-state channel pieces of the LEM
     unit_channel_threshold_units
@@ -14136,7 +14205,7 @@ set(LSDTT_RERUN_FROM_INGESTED_TESTS
     smoke_feature_finder smoke_fetch_erosion_rates_offline
     smoke_fetch_lithology_offline smoke_flat_surface_finder
     smoke_fluvial_surfaces smoke_hillslope_channel_coupling
-    smoke_internal_drainage_both smoke_lem_cellular_particles
+    smoke_internal_drainage_both smoke_lem_hillslope_particles
     smoke_linear_stats smoke_marsh_topography smoke_mountain_front
     smoke_outlet_matching_identity smoke_raster_calculator_difference
     smoke_raster_preprocessing smoke_slope_area

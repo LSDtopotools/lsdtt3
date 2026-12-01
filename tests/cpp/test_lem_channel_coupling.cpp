@@ -141,7 +141,7 @@ int main()
     const std::vector<std::int64_t> fixed = build_boundary_flats(dem0, BC);
 
     const std::vector<std::string> models = {
-        "adi", "cidre", "linear", "roering", "roering_implicit", "cellular"};
+        "adi", "cidre", "linear", "roering", "roering_implicit", "roering_explicit_fv"};
 
     std::cout << "\n-- C0: the fixture discriminates (adi with NO channel set) --\n";
     {
@@ -163,12 +163,12 @@ int main()
         o.explicit_channel_mask = make_channel_mask();
 
         lsdtt_hillslope_newton_workspace   newton_ws;
-        lsdtt_hillslope_cellular_workspace cellular_ws;
+        lsdtt_hillslope_explicit_fv_workspace explicit_fv_ws;
 
         // C1: one step
         lsdtt_raster_cpu z = dem0;
         {
-            auto step = run_lem_step(z, o, fixed, &newton_ws, &cellular_ws);
+            auto step = run_lem_step(z, o, fixed, &newton_ws, &explicit_fv_ws);
             const double dch = max_channel_change(step.first, dem0);
             std::cout << "     max |dz| on channel after 1 step: " << dch << " m\n";
             check(dch == 0.0, model + ": C1 channel pixels unchanged by the hillslope step");
@@ -180,7 +180,7 @@ int main()
         double worst_channel = 0.0;
         for (int s = 1; s < n_steps; ++s)
         {
-            auto step = run_lem_step(z, o, fixed, &newton_ws, &cellular_ws);
+            auto step = run_lem_step(z, o, fixed, &newton_ws, &explicit_fv_ws);
             worst_channel = std::max(worst_channel, max_channel_change(step.first, dem0));
             z = std::move(step.first);
         }

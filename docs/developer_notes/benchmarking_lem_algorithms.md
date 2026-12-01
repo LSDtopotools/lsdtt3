@@ -8,7 +8,7 @@ These benchmarks compare lsdtt3's own solvers with each other. To compare flow
 routing and surface metrics with RichDEM, TopoToolbox and Whitebox, see
 [Running benchmarks on your own system](../what_is_lsdtt3/running_benchmarks.md).
 The two suites are independent: this one is C++ only, downloads nothing, and
-needs neither pixi nor Python. CTest does not run it.
+needs neither pixi nor Python (except for the optional [plots](#6-plot-the-results)). CTest does not run it.
 
 ## What is measured
 
@@ -21,8 +21,8 @@ different reasons.
 |---|---|---|
 | `N_fixed` | Newton, backward Euler, fixed step | step, 31.25 yr to the whole interval |
 | `N_adapt` | Newton, backward Euler, adaptive | `dz_target`, 0.01–1 m |
-| `C99` | explicit cellular, Roering flux to 0.99 of S_c | CFL factor, 0.1–0.9 |
-| `C85` | explicit cellular, production flux (soft above 0.85 of S_c) | CFL factor, 0.1–0.9 |
+| `C99` | explicit finite-volume, Roering flux to 0.99 of S_c | CFL factor, 0.1–0.9 |
+| `C85` | explicit finite-volume, production flux (soft above 0.85 of S_c) | CFL factor, 0.1–0.9 |
 | `I_trbdf2` | Picard, TR-BDF2, error controlled | `error_tol`, 1e-4–1e-2 m (grids up to 100²) |
 
 The **problems** use the analytical solutions in Appendix B of
@@ -36,7 +36,7 @@ rows wide (effectively 1-D), and `P2`, a 2-D disc. The **cases** are:
 | `S` | steady state at U | uplift 2U | 25 kyr |
 
 The reference for T and S is a Richardson extrapolation of two fine-step
-cellular runs. Case E is scored against the Newton steady state.
+explicit finite-volume runs. Case E is scored against the Newton steady state.
 
 Every arm is single-threaded. [Thread scaling](#thread-scaling) is a separate
 program.
@@ -116,7 +116,7 @@ Do not pass `--grids`, `--problem` or `--case` to the script: they override the 
 
 The predictions are extrapolated from a few steps at steady state and
 individual runs can be well off. On P2 150², three checks gave: Newton in case T, `dt` = 1 kyr,
-predicted 30 s and took 68 s; the same in case E, 30 s and 1.5 s; cellular in case T, CFL 0.9,
+predicted 30 s and took 68 s; the same in case E, 30 s and 1.5 s; explicit finite-volume in case T, CFL 0.9,
 31 s and 12 s. Allow a margin of two on job limits.
 
 Save this as `$RESULTS/run_lem_benchmark.sh`. It runs one job by number, or all
@@ -180,7 +180,6 @@ nohup taskset -c $CPU bash "$RESULTS/run_lem_benchmark.sh" all > "$RESULTS/all.l
 Jobs run smallest grid first. Use an otherwise idle machine: other
 processes, including other benchmark jobs, share memory bandwidth, cache and
 turbo headroom.
-
 ### 4b. Run under Slurm
 
 Submit an array. `%1` runs one job at a time, so jobs do not compete.
@@ -232,6 +231,35 @@ done
 Statuses other than `completed` are `failed`, `invalid_supercritical` (a slope
 above S_c, not scored) and `skipped_budget`.
 
+### 6. Plot the results
+
+The plot script is `examples/perron_p7.py` in
+[lsdviztools3](https://github.com/LSDtopotools/lsdviztools3). It needs only NumPy,
+pandas and matplotlib, so it runs on the server or on a copy of the results elsewhere:
+
+```sh
+python /path/to/lsdviztools3/examples/perron_p7.py --results "$RESULTS" --out "$RESULTS/plots"
+```
+
+It finds the result files in every job's directory, and can be run while the
+benchmark is still going: it plots the cases that have data and ignores a
+half-written last line. Do not run it on the benchmark's own core.
+
+| figure | shows |
+|---|---|
+| `pareto_T`, `pareto_S` | wall time against error for each arm, by problem and grid |
+| `time_to_band_T`, `time_to_band_S` | time to reach each error band against grid size; hollow markers are upper bounds |
+| `case_E_cost` | wall time of every setting in case E |
+| `step_limits` | explicit finite-volume substep against slope ratio, with the CFL formula |
+| `newton_effort_T`, `newton_effort_S` | Newton iterations per step, and rejected adaptive steps |
+
+Directories with `smoke`, `dry` or `superseded` in their name, below `--results`, are ignored.
+If it stops with `duplicate ... rows`, two runs of the same benchmark are under
+`--results`: plot them separately. It also prints run statuses, the cases
+present, the canary range between files and the spread between repeats. In the
+Pareto plots, a note in a panel gives the difference between `C85` and the
+Roering law where that exceeds its timestep error.
+
 ## Reading the results
 
 | file | contents |
@@ -239,7 +267,7 @@ above S_c, not scored) and `skipped_budget`.
 | `p7_runs__*.csv` | one row per timed run: error, time, steps, iterations |
 | `p7_matched__*.csv` | time for each arm to reach each error band, and Newton's observed order |
 | `p7_references__*.csv` | operator agreement, reference self-consistency, distance from steady state |
-| `p7_step_limits__*.csv` | the cellular stable step as the slope ratio evolves (T and S) |
+| `p7_step_limits__*.csv` | the explicit finite-volume stable step as the slope ratio evolves (T and S) |
 | `p7_manifest.txt` | CPU, compiler, settings, canary baseline |
 
 - **`flag` in the matched table.** `interpolated` is a time between two tested
@@ -263,14 +291,14 @@ above S_c, not scored) and `skipped_budget`.
 
 ## Thread scaling
 
-The Newton and TR-BDF2 solves are serial; the cellular solver is threaded.
+The Newton and TR-BDF2 solves are serial; the explicit finite-volume solver is threaded.
 Measure its scaling on a whole node, with the cores you intend to use:
 
 ```sh
-cmake --build build -j 8 --target cellular-hillslope-grid-scaling
+cmake --build build -j 8 --target explicit-fv-hillslope-grid-scaling
 export OMP_PROC_BIND=close OMP_PLACES=cores
-taskset -c 0-7 ./build/tests/cellular-hillslope-grid-scaling cellular 9 0 8 \
-    > "$RESULTS/cellular_threads.csv"
+taskset -c 0-7 ./build/tests/explicit-fv-hillslope-grid-scaling explicit_fv 9 0 8 \
+    > "$RESULTS/explicit_fv_threads.csv"
 ```
 
 The arguments are mode, repeats, grid (0 runs 250², 500² and 1000²) and maximum threads.

@@ -1,6 +1,6 @@
-// cellular_hillslope_face_stats.cpp
+// explicit_fv_hillslope_face_stats.cpp
 //
-// Research driver for cellular hillslope transport. Reports unique face-slope
+// Research driver for explicit finite-volume hillslope transport. Reports unique face-slope
 // occupancy and connected high-slope regions from an existing DEM.
 
 #include <algorithm>
@@ -60,7 +60,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2 || argc > 4)
     {
-        std::cerr << "usage: cellular-hillslope-face-stats DEM [Sc] [NESW_BC]\n";
+        std::cerr << "usage: explicit-fv-hillslope-face-stats DEM [Sc] [NESW_BC]\n";
         return 2;
     }
 

@@ -61,15 +61,15 @@ class LandscapeModelTest(unittest.TestCase):
         )
 
     @pytest.mark.exact_solution
-    def test_cellular_model_reports_resolved_coupling(self):
-        """A cellular hillslope model reports hillslope model 'cellular' and coupling
+    def test_explicit_fv_model_reports_resolved_coupling(self):
+        """An explicit finite-volume hillslope model reports hillslope model 'roering_explicit_fv' and coupling
         regime 'coupled', and accepts set_forcing.
         """
         model = lsdtt3.LandscapeModel(
             self.dem, timestep_years=1.0, fluvial_method="none", uplift_rate=0.0,
-            hillslope_model="cellular", boundary_conditions="nnnn",
+            hillslope_model="roering_explicit_fv", boundary_conditions="nnnn",
         )
-        self.assertEqual(model.hillslope_model, "cellular")
+        self.assertEqual(model.hillslope_model, "roering_explicit_fv")
         self.assertEqual(model.coupling_regime, "coupled")
         model.set_forcing(1.0e-4, baselevel_fall_rate=2.0e-4)
 

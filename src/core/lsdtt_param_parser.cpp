@@ -1494,8 +1494,8 @@ void write_overview_help(std::ostream& os,
         // Everything else in the group that the trees did not already write.
         // Also via write_tree, so a dependency chain nests whatever the roles
         // along it are: a parameter may depend on an algorithm choice rather
-        // than on a switch (cellular_nonlocal_max_hops on
-        // cellular_nonlocal_fraction), and that dependency is worth showing.
+        // than on a switch (explicit_fv_nonlocal_max_hops on
+        // explicit_fv_nonlocal_fraction), and that dependency is worth showing.
         for (const auto& key : order)
         {
             const auto& e = entries.at(key);
