@@ -944,9 +944,11 @@ int main(int argc, char* argv[])
         "used by lsdtt-advection-diffusion.",
         "Process parameters", "param", ""};
 
-    string_default_map["hillslope_coupling_scheme"] = "split";
-    help_map["hillslope_coupling_scheme"] = {"string","split",
-        "How uplift and river incision reach the hillslope step: split or source.",
+    string_default_map["hillslope_coupling_scheme"] = "auto";
+    help_map["hillslope_coupling_scheme"] = {"string","auto",
+        "How uplift and river incision reach the hillslope step: auto, split or source.",
+        "auto (default): source if the hillslope model can take it, otherwise split; if a Newton "
+        "step fails under auto, that step is taken split with Picard, and a message. "
         "split: the rivers cut all at once, then the hillslopes respond to the incised surface. "
         "source: the hillslopes start from the surface before the step, and uplift and incision "
         "reach every cell as a steady rate through the step; channels and base level move at "
@@ -1802,7 +1804,10 @@ int main(int argc, char* argv[])
     }
     std::cout << "\n";
     if (opts.enable_hillslope_transport)
-        std::cout << "  Coupling scheme   : " << lsdtt::name_of(opts.coupling_scheme) << "\n";
+        std::cout << "  Coupling scheme   : " << lsdtt::name_of(lsdtt::resolve_hillslope_coupling_scheme(
+                         opts, bf["enable_hillslope_particles"]))
+                  << (opts.coupling_scheme == lsdtt::hillslope_coupling_scheme::automatic
+                          ? " (auto)" : " (requested)") << "\n";
     std::cout << "  Uplift            : " << (opts.enable_uplift ? "on" : "off")
               << "  (U=" << opts.uplift_rate << " m/yr"
               << (sf["uplift_rate_fname"].empty()

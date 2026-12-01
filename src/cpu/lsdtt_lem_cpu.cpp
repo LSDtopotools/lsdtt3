@@ -46,15 +46,37 @@ const char* name_of(hillslope_coupling_regime r) noexcept
 
 const char* name_of(hillslope_coupling_scheme s) noexcept
 {
-    return s == hillslope_coupling_scheme::source ? "source" : "split";
+    switch (s)
+    {
+        case hillslope_coupling_scheme::automatic: return "auto";
+        case hillslope_coupling_scheme::split:     return "split";
+        case hillslope_coupling_scheme::source:    return "source";
+    }
+    return "unknown";
 }
 
 hillslope_coupling_scheme parse_hillslope_coupling_scheme(const std::string& name)
 {
+    if (name == "auto")   return hillslope_coupling_scheme::automatic;
     if (name == "split")  return hillslope_coupling_scheme::split;
     if (name == "source") return hillslope_coupling_scheme::source;
     throw std::runtime_error("unrecognised hillslope_coupling_scheme '" + name +
-                             "' - expected one of: split, source");
+                             "' - expected one of: auto, split, source");
+}
+
+hillslope_coupling_scheme resolve_hillslope_coupling_scheme(
+    const lsdtt_lem_options& opts, bool has_particle_tracker)
+{
+    if (opts.coupling_scheme != hillslope_coupling_scheme::automatic)
+        return opts.coupling_scheme;
+    bool can = false;
+    if (opts.hillslope_transport_model == "roering_explicit_fv")
+        can = !(opts.explicit_fv_nonlocal_fraction > 0.0) && !has_particle_tracker;
+#ifdef LSDTT_HAS_EIGEN
+    if (opts.hillslope_transport_model == "roering_implicit")
+        can = !opts.hillslope_force_picard;
+#endif
+    return can ? hillslope_coupling_scheme::source : hillslope_coupling_scheme::split;
 }
 
 hillslope_coupling_regime parse_hillslope_coupling_regime(const std::string& name)
@@ -326,7 +348,10 @@ run_lem_step(
         }
     }
     const bool source_coupling = opts.enable_hillslope_transport &&
-        opts.coupling_scheme == hillslope_coupling_scheme::source;
+        resolve_hillslope_coupling_scheme(opts, particle_tracker != nullptr)
+            == hillslope_coupling_scheme::source;
+    const bool source_is_automatic =
+        opts.coupling_scheme == hillslope_coupling_scheme::automatic;
     if (source_coupling)
     {
         const std::string& hm = opts.hillslope_transport_model;
@@ -633,6 +658,7 @@ run_lem_step(
                     // build, and a step Newton cannot take is worth retrying with a
                     // damped method rather than failing the run.
                     bool done = false;
+                    std::vector<uint8_t> picard_channels = is_channel;
                     if (!opts.hillslope_force_picard)
                     {
                         lsdtt_hillslope_newton_transient_options nt;
@@ -659,7 +685,7 @@ run_lem_step(
                             current = nr.elevation;
                             done    = true;
                         }
-                        else if (source_coupling)
+                        else if (source_coupling && !source_is_automatic)
                         {
                             throw std::runtime_error(
                                 "Newton hillslope step with source coupling did not "
@@ -667,9 +693,15 @@ run_lem_step(
                         }
                         else
                         {
+                            // Under automatic source coupling this one step is taken
+                            // split. Newton is not retried from the split surface: backward
+                            // Euler solves the same equations from it.
                             std::cerr << "[lem] Newton hillslope step did not "
                                          "converge (" << nr.message
-                                      << "); falling back to Picard.\n";
+                                      << "); falling back to Picard"
+                                      << (source_coupling ? ", taking this step split" : "")
+                                      << ".\n";
+                            if (source_coupling) picard_channels = build_is_channel();
                         }
                     }
 
@@ -677,7 +709,8 @@ run_lem_step(
                     {
                         lsdtt_roering_implicit_result ri_res =
                             compute_roering_hillslope_transport_implicit(
-                                current, is_channel, opts.timestep, ri);
+                                current, picard_channels,
+                                opts.timestep, ri);
                         current = std::move(ri_res.elevation);
                     }
                 }

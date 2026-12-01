@@ -393,12 +393,15 @@ so uplift acts *during* the incision rather than after it. If uplift is added af
 
 `hillslope_coupling_scheme` sets how the hillslope step receives what uplift and the rivers have done.
 
-- **`split`** (default): the rivers cut first, all at once, and the hillslopes then respond to the incised surface.
+- **`auto`** (default): `source` for the models that can take it, `split` for the others.
+- **`split`**: the rivers cut first, all at once, and the hillslopes then respond to the incised surface.
 - **`source`**: the hillslopes start from the surface *before* the step. The change uplift and incision make to each cell over the step, divided by `Δt`, is given to the hillslope solver as a steady rate. Cells that are fixed for the hillslope solver (channels as boundaries, and base level) move at that rate and ignore the hillslope flux.
 
 Splitting removes `K A^m S^n Δt` from the channels in one go. If that drop is large compared with `S_c` times the cell size, the channel banks start the hillslope step steeper than `S_c`, where the nonlinear flux law has no solution (Perron, 2011). `source` avoids this, and works in both coupling regimes. It needs `hillslope_model: roering_explicit_fv` or `roering_implicit` (with Newton); the other models refuse it. Backward Euler uses only the elevations at the end of a step, so with Newton the two schemes agree when both converge; `source` is the easier one to solve. With the explicit model `source` is the more accurate.
 
-Under `source` a Newton step that does not converge stops the run. There is no fall-back to the Picard solver, which would be a split step.
+If a Newton step does not converge under `auto`, that step is taken split with the Picard solver, and a message. With `source` requested explicitly the run stops instead.
+
+Both schemes are first order in the LEM timestep.
 
 The uplift rate can vary in space (`uplift_rate_fname`). Stream power is detachment limited, so at steady state each pixel balances its own uplift, `K A^m S^n = U(x, y)`, whatever the uplift upstream.
 

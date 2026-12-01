@@ -10,6 +10,11 @@ routing and surface metrics with RichDEM, TopoToolbox and Whitebox, see
 The two suites are independent: this one is C++ only, downloads nothing, and
 needs neither pixi nor Python (except for the optional [plots](#6-plot-the-results)). CTest does not run it.
 
+!!! note "Results from builds up to v0.11.1"
+    The explicit finite-volume scheme used to be called `cellular`, and reference names and the
+    `*_c99_cfl0.9_time_s` column in the CSVs carry the old name. The arm names (`C99`, `C85`) have not
+    changed. Keep those results in their own directory: do not continue or add to them with a newer build.
+
 ## What is measured
 
 `lsdtt-perron-p7` measures how long each solver of the Roering nonlinear
@@ -41,6 +46,18 @@ explicit finite-volume runs. Case E is scored against the Newton steady state.
 Every arm is single-threaded. [Thread scaling](#thread-scaling) is a separate
 program.
 
+### What it does not cover
+
+- **Slopes close to S_c.** The steepest slope is about 0.77 S_c in case T and 0.89 S_c in case S.
+- **Rivers.** The hillslopes run alone, with fixed edges. `hillslope_coupling_scheme`, and the choice of
+  step that a coupled model would impose, are not tested.
+- **Other solvers.** The Q-imp and modular implicit solvers are run only by the
+  [related drivers](#related-verification-drivers).
+- **Newton's tolerance.** Every Newton run is solved to 1e-11 m/yr. A looser tolerance takes fewer
+  iterations, so Newton's times are upper bounds where that accuracy is not needed.
+- **Newton's iterative linear solver.** It takes over above 40,000 unknowns (nonlinear transient
+  steps). The largest problem here, P2 at 150², has 17,420, so every Newton run uses the direct solver.
+
 ## Laptop or server
 
 | | `laptop` | `server` |
@@ -69,7 +86,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLSDTT_EIGEN=ON -DBUILD_TESTING=
     > /tmp/lsdtt3_configure.log || tail /tmp/lsdtt3_configure.log
 grep "Eigen3 *:" /tmp/lsdtt3_configure.log              # must say ON
 grep CMAKE_BUILD_TYPE build/CMakeCache.txt        # must be Release
-cmake --build build -j 8 --target lsdtt-perron-p7 lsdtt-test-hillslope-newton
+cmake --build build -j 8 --target lsdtt-perron-p7 lsdtt-test-hillslope-newton \
+    lsdtt-test-explicit-fv-hillslope-solver
 ```
 
 Rebuild after every `git pull`; the benchmark cannot tell that a binary is stale.
@@ -79,7 +97,9 @@ Rebuild after every `git pull`; the benchmark cannot tell that a binary is stale
 ```sh
 export RESULTS=/path/to/results/$(date +%Y%m%d)_$(git rev-parse --short HEAD)
 mkdir -p "$RESULTS"
-./build/tests/lsdtt-test-hillslope-newton > "$RESULTS/newton_test.log"; echo "exit $?"; tail -3 "$RESULTS/newton_test.log"  # exit 0
+for t in hillslope-newton explicit-fv-hillslope-solver; do      # both must say exit 0
+    ./build/tests/lsdtt-test-$t > "$RESULTS/test_$t.log"; echo "$t exit $?"
+done
 ./build/tests/lsdtt-perron-p7 "$RESULTS/smoke" --profile server --smoke   # seconds
 ./build/tests/lsdtt-perron-p7 "$RESULTS/dry" --profile server --dry-run \
     | tee "$RESULTS/dry_run.log" | grep -E "^===|--- case|case total|predicted total"
@@ -93,31 +113,33 @@ below, to set job limits.
 ### 3. Split the work into jobs
 
 There are 8 jobs, one per problem and grid. Each runs cases E, T and S in turn
-in one directory, so that they share the reference runs. These are the dry-run
-predictions from a development laptop (thermally limited, so indicative only),
-with the default five repeats:
+in one directory, so that they share the reference runs. These are measured times,
+one core of an AMD EPYC 9654P, the default five repeats, one job at a time:
 
-| job | problem, grid | predicted |
+| job | problem, grid | measured |
 |---|---|---|
-| 0 | P1, 25² | 4 min |
-| 1 | P2, 25² | 7 min |
-| 2 | P1, 50² | 5 min |
-| 3 | P2, 50² | 30 min |
-| 4 | P1, 100² | 16 min |
-| 5 | P2, 100² | 4 h |
-| 6 | P1, 150² | 50 min |
-| 7 | P2, 150² | **14 h** |
-| | all, one after another | **20 h** |
+| 0 | P1, 25² | 0.5 min |
+| 1 | P2, 25² | 3 min |
+| 2 | P1, 50² | 1.6 min |
+| 3 | P2, 50² | 21 min |
+| 4 | P1, 100² | 8 min |
+| 5 | P2, 100² | 2 h 40 min |
+| 6 | P1, 150² | 23 min |
+| 7 | P2, 150² | **8 h 45 min** |
+| | all, one after another | **12 h 25 min** |
 
-To shorten it, add `--repeats 3`: job 7 falls to about 10 h (it does not shorten
-the references). Or run jobs 0–5 only (up to 100²), about 5 h:
+The dry run on the same machine predicted 18 h in total. P2 at 150² scales steeply
+(the explicit arms and references as about n⁴), so do not extrapolate the table to larger grids.
+
+To shorten it, add `--repeats 3` (it does not shorten
+the references). Or run jobs 0–5 only (up to 100²), about 3¼ h:
 `for j in 0 1 2 3 4 5; do bash "$RESULTS/run_lem_benchmark.sh" $j; done`.
 Do not pass `--grids`, `--problem` or `--case` to the script: they override the job's own.
 
 The predictions are extrapolated from a few steps at steady state and
 individual runs can be well off. On P2 150², three checks gave: Newton in case T, `dt` = 1 kyr,
 predicted 30 s and took 68 s; the same in case E, 30 s and 1.5 s; explicit finite-volume in case T, CFL 0.9,
-31 s and 12 s. Allow a margin of two on job limits.
+31 s and 12 s (laptop). Allow a margin of two on job limits.
 
 Save this as `$RESULTS/run_lem_benchmark.sh`. It runs one job by number, or all
 of them in order:
@@ -228,7 +250,7 @@ for k in runs references matched step_limits; do
 done
 ```
 
-Statuses other than `completed` are `failed`, `invalid_supercritical` (a slope
+With nothing skipped there are 2790 rows of status `completed`. Statuses other than `completed` are `failed`, `invalid_supercritical` (a slope
 above S_c, not scored) and `skipped_budget`.
 
 ### 6. Plot the results
@@ -280,6 +302,10 @@ Roering law where that exceeds its timestep error.
 - **Compare like with like.** The order of the arms depends on the problem, the case and the
   error band. Quote all three with any ratio, and do not extrapolate
   to grids that were not run.
+- **Read `at_cheapest` carefully.** The explicit arms' step is set by stability, so their cheapest
+  setting often beats the error band, and its time is an upper bound. The ratio of Newton's
+  time to it is then a lower bound. Nor can those arms be made cheaper by accepting
+  more error, whereas Newton can take longer steps: the Pareto plots show both.
 - **Use the runs table for case E.** Newton is scored there against its own
   steady state, so its error is zero or near zero by construction. Zero-error
   points cannot be interpolated and are dropped from the matched table. The

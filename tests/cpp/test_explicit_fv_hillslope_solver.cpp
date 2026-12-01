@@ -421,6 +421,8 @@ int main()
             std::move(slope_z), std::move(slope_mask), meta(nr, nc));
 
         lsdtt_lem_options coupled = imposed;
+        // The sequence rebuilt below is the split scheme, so ask for it.
+        coupled.coupling_scheme = hillslope_coupling_scheme::split;
         coupled.timestep = 10.0f;
         coupled.enable_d8_fluvial_erosion = true;
         coupled.enable_uplift = true;

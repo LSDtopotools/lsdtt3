@@ -92,13 +92,23 @@ enum class hillslope_coupling_regime
 //
 // Splitting removes K A^m S^n dt from the channels in one go, which can leave
 // their banks beyond Sc, where the nonlinear flux law has no solution (Perron
-// 2011). `source` needs a model that accepts a rate: `explicit finite-volume`, or
-// `roering_implicit` with Newton.
+// 2011). `source` needs a model that accepts a rate: `roering_explicit_fv` (without
+// nonlocal transport or particle tracking), or `roering_implicit` with Newton.
+//
+// `automatic` (the default) is source for a configuration that can take a rate and
+// split for one that cannot; see resolve_hillslope_coupling_scheme.
 // =============================================================================
-enum class hillslope_coupling_scheme { split, source };
+enum class hillslope_coupling_scheme { automatic, split, source };
 
 [[nodiscard]] const char* name_of(hillslope_coupling_scheme s) noexcept;
 [[nodiscard]] hillslope_coupling_scheme parse_hillslope_coupling_scheme(const std::string& name);
+
+struct lsdtt_lem_options;
+
+// What opts.coupling_scheme resolves to: split or source, never automatic. An
+// explicit request is returned unchanged, even where run_lem_step will refuse it.
+[[nodiscard]] hillslope_coupling_scheme resolve_hillslope_coupling_scheme(
+    const lsdtt_lem_options& opts, bool has_particle_tracker = false);
 
 [[nodiscard]] const char* name_of(hillslope_coupling_regime r) noexcept;
 
@@ -145,9 +155,10 @@ struct lsdtt_lem_options
 
     // Hillslope
     // run_lem_step throws std::invalid_argument if `source` is asked of a model
-    // that cannot take a rate. A Newton failure under `source` throws
-    // std::runtime_error: there is no Picard fallback, which would be split.
-    hillslope_coupling_scheme coupling_scheme = hillslope_coupling_scheme::split;
+    // that cannot take a rate. A Newton failure under an explicit `source` throws
+    // std::runtime_error: there is no Picard fallback, which would be split. Under
+    // `automatic` that one step is taken split, with Picard, and a message on stderr.
+    hillslope_coupling_scheme coupling_scheme = hillslope_coupling_scheme::automatic;
     float hillslope_diffusivity           = 1e-3f;
     bool  enable_nonlinear_hillslopes     = false;
     float critical_hillslope_slope        = 0.6f;

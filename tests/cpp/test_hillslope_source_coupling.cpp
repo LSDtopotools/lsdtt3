@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "lsdtt_hillslope_explicit_fv_cpu.hpp"
+#include "lsdtt_hillslope_implicit_cpu.hpp"
 #include "lsdtt_hillslope_newton_cpu.hpp"
 #include "lsdtt_lem_cpu.hpp"
 #include "lsdtt_raster_cpu.hpp"
@@ -309,6 +310,7 @@ int main()
                 o.baselevel_fall_rate = 2e-4f;
                 o.n_threads = 1;
                 lsdtt_lem_options split = o;
+                split.coupling_scheme = hillslope_coupling_scheme::split;
                 o.coupling_scheme = hillslope_coupling_scheme::source;
                 const lsdtt_raster_cpu got = run_lem_step(dem, o, flats).first;
 
@@ -412,6 +414,88 @@ int main()
         check(throws<std::runtime_error>([&] { (void)parse_hillslope_coupling_scheme("sauce"); })
               && parse_hillslope_coupling_scheme("source") == hillslope_coupling_scheme::source,
               "parsing the scheme name");
+    }
+
+    std::cout << "-- C10: the automatic default --\n";
+    {
+        lsdtt_lem_options o;
+        check(o.coupling_scheme == hillslope_coupling_scheme::automatic, "automatic is the default");
+        auto resolved = [&](const std::string& m, double nonlocal, bool picard, bool tracker)
+        {
+            o.hillslope_transport_model = m;
+            o.explicit_fv_nonlocal_fraction = nonlocal;
+            o.hillslope_force_picard = picard;
+            return resolve_hillslope_coupling_scheme(o, tracker) == hillslope_coupling_scheme::source;
+        };
+        check(resolved("roering_explicit_fv", 0, false, false) && resolved("roering_implicit", 0, false, false),
+              "source where a rate can be taken");
+        check(!resolved("cidre", 0, false, false) && !resolved("adi", 0, false, false) &&
+              !resolved("linear", 0, false, false) && !resolved("roering", 0, false, false) &&
+              !resolved("roering_explicit_fv", 0.5, false, false) &&
+              !resolved("roering_explicit_fv", 0, false, true) && !resolved("roering_implicit", 0, true, false),
+              "split where it cannot");
+
+        std::vector<float> v(21 * 21);
+        for (int r = 0; r < 21; ++r)
+            for (int c = 0; c < 21; ++c)
+                v[static_cast<std::size_t>(r) * 21 + c] = static_cast<float>(
+                    0.6 * std::min({r, c, 20 - r, 20 - c}) + 0.1 * std::sin(1.9 * r + c));
+        const lsdtt_raster_cpu dem = raster(21, 21, 5.0, v);
+        const auto flats = build_boundary_flats(dem, "oooo");
+        for (const std::string m : {"roering_explicit_fv", "roering_implicit"})
+        {
+            lsdtt_lem_options a;
+            a.enable_hillslope_transport = true;
+            a.enable_nonlinear_hillslopes = true;
+            a.critical_hillslope_slope = 0.8f;
+            a.hillslope_diffusivity = 0.01f;
+            a.hillslope_transport_model = m;
+            a.n_threads = 1;
+            lsdtt_lem_options b = a, c = a;
+            b.coupling_scheme = hillslope_coupling_scheme::source;
+            c.coupling_scheme = hillslope_coupling_scheme::split;
+            const auto za = run_lem_step(dem, a, flats).first;
+            check(same_bits(za, run_lem_step(dem, b, flats).first) &&
+                  !same_bits(za, run_lem_step(dem, c, flats).first), m + ": the default run is the source run");
+        }
+
+        // A start far beyond Sc at the rim, which Newton cannot solve: the explicit
+        // request stops, the default takes the step split (the same as asking for it).
+        std::vector<float> w(21 * 21, 80.0f);
+        for (int r = 0; r < 21; ++r) for (int c = 0; c < 21; ++c)
+        {
+            w[static_cast<std::size_t>(r) * 21 + c] += static_cast<float>(std::sin(1.1 * r + 0.7 * c));
+            if (!r || !c || r == 20 || c == 20) w[static_cast<std::size_t>(r) * 21 + c] = 0.0f;
+        }
+        const lsdtt_raster_cpu cliff = raster(21, 21, 10.0, w);
+        lsdtt_lem_options a;
+        a.enable_hillslope_transport = true;
+        a.enable_nonlinear_hillslopes = true;
+        a.critical_hillslope_slope = 0.8f;
+        a.hillslope_transport_model = "roering_implicit";
+        a.n_threads = 1;
+        lsdtt_lem_options b = a, c = a;
+        b.coupling_scheme = hillslope_coupling_scheme::source;
+        c.coupling_scheme = hillslope_coupling_scheme::split;
+        check(throws<std::runtime_error>([&] { run_lem_step(cliff, b, flats); }),
+              "Newton failure: an explicit request stops");
+        check(same_bits(run_lem_step(cliff, a, flats).first, run_lem_step(cliff, c, flats).first),
+              "Newton failure: the default takes the step split");
+        lsdtt_lem_options fl = a;
+        fl.enable_hillslope_transport = false;
+        lsdtt_roering_implicit_options ri = a.roering_implicit_opts;
+        ri.D = a.hillslope_diffusivity;
+        ri.U = 0.0f;
+        ri.Sc = a.critical_hillslope_slope;
+        ri.nonlinear = true;
+        ri.boundary_conditions = a.boundary_conditions;
+        ri.n_threads = 1;
+        lsdtt_raster_cpu direct = compute_roering_hillslope_transport_implicit(
+            run_lem_step(cliff, fl, flats).first, {}, a.timestep, ri).elevation;
+        for (std::int64_t f : flats) direct.get_data()[static_cast<std::size_t>(f)] = 0.0f;
+        check(same_bits(run_lem_step(cliff, a, flats).first, direct),
+              "Newton failure: that step is Picard from the uplifted, incised surface");
+
     }
 
     std::cout << "\n" << (g_checks - g_failures) << " / " << g_checks << " checks passed\n";

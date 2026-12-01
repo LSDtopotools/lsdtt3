@@ -4769,7 +4769,7 @@ lsdtt_add_lem_k_cli_test(failure_lem_source_picard
     --stderr-contains "hillslope_force_sor")
 lsdtt_add_lem_k_cli_test(failure_lem_source_bad_scheme
     lem_source_bad_scheme.param.in unused.tif --expect-exit-code 1
-    --stderr-contains "expected one of: split, source")
+    --stderr-contains "expected one of: auto, split, source")
 
 # C9-C13: refused K rasters.
 lsdtt_add_lem_k_cli_test(failure_lem_erodibility_grid_mismatch
