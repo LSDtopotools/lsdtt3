@@ -30,6 +30,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iomanip>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -80,8 +82,21 @@ public:
 
     int unknowns() const { return n_; }
     long long linear_iterations() const { return iterations_; }
+    long long direct_fallbacks() const { return fallbacks_; }
     // Why the last step failed; empty after a successful one.
     const std::string& failure() const { return failure_; }
+
+    // One step with the iterative solver, falling back to the direct one if the
+    // iterative solve fails. For the converged reference only: timing it means nothing.
+    bool step_reference(std::vector<double>& z, double U, double dt, double tol)
+    {
+        const std::vector<double> z0 = z;
+        if (step(z, U, dt, qimp_solver::jacobi, tol)) return true;
+        if (failure_.rfind("a slope", 0) == 0) return false;
+        z = z0;
+        ++fallbacks_;
+        return step(z, U, dt, qimp_solver::direct, 0.0);
+    }
 
     // One step. False if a slope is at or beyond Sc, or the linear solve fails.
     bool step(std::vector<double>& z, double U, double dt, qimp_solver solver, double tol,
@@ -131,15 +146,35 @@ public:
         failure_.clear();
         if (!ok) { failure_ = "a slope is at or beyond Sc"; return false; }
 
-        // An iterative solve is judged by its residual, not by the solver's own
-        // flag, whose meaning has changed between Eigen versions.
-        auto accept = [&](const Eigen::VectorXd& y, const char* name, long iterations) -> bool
+        // An iterative solve is judged by its own residual, never by the solver's flag
+        // or stopping rule, which differ between Eigen versions and machines (BiCGSTAB
+        // can stop after one iteration on a nearly diagonal matrix, short of the
+        // tolerance). Short of the tolerance, the solve continues from where it
+        // stopped, up to three times.
+        auto residual = [&](const Eigen::VectorXd& y)
+        { return (A_ * y - b_).norm() / std::max(b_.norm(), 1e-300); };
+        auto iterate = [&](auto& s, const char* name) -> Eigen::VectorXd
         {
-            const double r = (A_ * y - b_).norm(), scale = b_.norm();
-            if (y.allFinite() && r <= std::max(10.0 * tol, 1e-12) * std::max(scale, 1e-300)) return true;
-            failure_ = std::string(name) + ": relative residual " + std::to_string(r / std::max(scale, 1e-300))
-                     + " after " + std::to_string(iterations) + " iterations";
-            return false;
+            Eigen::VectorXd y = s.solve(b_);
+            long its = static_cast<long>(s.iterations());
+            double r = residual(y);
+            for (int k = 0; k < 3 && !(y.allFinite() && r <= 10.0 * tol); ++k)
+            {
+                y = s.solveWithGuess(b_, y);
+                its += static_cast<long>(s.iterations());
+                r = residual(y);
+            }
+            iterations_ += its;
+            if (!(y.allFinite() && r <= 10.0 * tol))
+            {
+                std::ostringstream m;
+                m << name << ": relative residual " << std::scientific << std::setprecision(3) << r
+                  << " (wanted " << 10.0 * tol << ") after " << its << " iterations, Eigen info "
+                  << static_cast<int>(s.info());
+                failure_ = m.str();
+                y.resize(0);
+            }
+            return y;
         };
         Eigen::VectorXd y;
         if (solver == qimp_solver::direct)
@@ -156,9 +191,8 @@ public:
             s.setTolerance(tol);
             s.setMaxIterations(5000);
             s.compute(A_);
-            y = s.solve(b_);
-            iterations_ += s.iterations();
-            if (!accept(y, "BiCGSTAB (Jacobi)", static_cast<long>(s.iterations()))) return false;
+            y = iterate(s, "BiCGSTAB (Jacobi)");
+            if (y.size() == 0) return false;
         }
         else
         {
@@ -168,9 +202,8 @@ public:
             s.setTolerance(tol);
             s.compute(A_);
             if (s.info() != Eigen::Success) { failure_ = "incomplete LU failed"; return false; }
-            y = s.solve(b_);
-            iterations_ += s.iterations();
-            if (!accept(y, "BiCGSTAB (ILUT)", static_cast<long>(s.iterations()))) return false;
+            y = iterate(s, "BiCGSTAB (ILUT)");
+            if (y.size() == 0) return false;
         }
         if (!y.allFinite()) { failure_ = "the solution is not finite"; return false; }
         if (fixed_new)
@@ -201,6 +234,7 @@ private:
     bool analysed_ = false;
     long long iterations_ = 0;
     std::string failure_;
+    long long fallbacks_ = 0;
 };
 
 } // namespace perron

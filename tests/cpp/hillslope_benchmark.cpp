@@ -151,8 +151,10 @@ outcome ftcs(const fixture& f, const field& start, double U, double T, double cf
 }
 
 // `give_up`: abandon the run when it passes this many seconds.
+// `reference`: a converged answer, not a timing; an iterative step that fails is
+// taken with the direct solver instead, and counted.
 outcome qimp(const fixture& f, const field& start, double U, double T, long long steps,
-             qimp_solver s, double tol, double give_up = 1e30)
+             qimp_solver s, double tol, double give_up = 1e30, bool reference = false)
 {
     outcome out;
     out.z = start;
@@ -161,13 +163,15 @@ outcome qimp(const fixture& f, const field& start, double U, double T, long long
     out.ok = true;
     for (long long k = 0; k < steps && out.ok; ++k)
     {
-        out.ok = q.step(out.z, U, T / static_cast<double>(steps), s, tol);
+        out.ok = reference ? q.step_reference(out.z, U, T / static_cast<double>(steps), tol)
+                           : q.step(out.z, U, T / static_cast<double>(steps), s, tol);
         if (!out.ok) out.why = "step " + std::to_string(k + 1) + " of " + std::to_string(steps) + ": " + q.failure();
         if ((k & 15) == 15 && since(t) > give_up) { out.ok = false; out.why = "gave up after " + std::to_string(since(t)) + " s"; break; }
     }
     out.seconds = since(t);
     out.work = q.linear_iterations();
     out.steps = steps;
+    out.rejected = q.direct_fallbacks();
     return out;
 }
 
@@ -380,7 +384,10 @@ int run_job(const config& cfg)
         bool q_ok = true;
         for (long long s : {q_steps / 2, q_steps, 2 * q_steps})
         {
-            qr.push_back(qimp(f, start, c.U1, T, s, qimp_solver::jacobi, 1e-10, 40.0 * cfg.cap));
+            qr.push_back(qimp(f, start, c.U1, T, s, qimp_solver::jacobi, 1e-10, 40.0 * cfg.cap, true));
+            if (qr.back().rejected > 0)
+                std::cout << "  Q-imp reference, " << s << " steps: " << qr.back().rejected
+                          << " taken with the direct solver" << std::endl;
             q_ok = q_ok && qr.back().ok;
             if (!q_ok) break;
         }
@@ -478,7 +485,7 @@ int run_job(const config& cfg)
         field guess = a.exact;
         for (std::size_t i = 0; i < guess.size(); ++i) if (a.fixed[i]) guess[i] = a.exact[i];
         const outcome r = rkl2(a, guess, U, 2.0e6, 1e-5, 401);
-        const outcome q = qimp(a, guess, U, 2.0e6, 400, qimp_solver::jacobi, 1e-10, 10.0 * cfg.cap);
+        const outcome q = qimp(a, guess, U, 2.0e6, 400, qimp_solver::jacobi, 1e-10, 10.0 * cfg.cap, true);
         gate("steady_U" + str(U), "rkl2_steady_minus_analytical", rms(a, r.z, a.exact) / a.relief, none);
         if (q.ok) gate("steady_U" + str(U), "qimp_steady_minus_analytical", rms(a, q.z, a.exact) / a.relief, none);
         else
