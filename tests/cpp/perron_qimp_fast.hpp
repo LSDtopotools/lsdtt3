@@ -17,7 +17,8 @@
 //   - the matrix rows are computed inline, and in parallel;
 //   - the linear solver can be chosen: direct (SparseLU, with its symbolic analysis
 //     kept between steps), or BiCGSTAB with a Jacobi or an incomplete-LU
-//     preconditioner. Which is fastest depends on the timestep.
+//     preconditioner. Which is fastest depends on the timestep. BiCGSTAB is written
+//     out here so that it behaves the same with every version of Eigen.
 // =============================================================================
 
 #ifndef LSDTT_TESTS_PERRON_QIMP_FAST_HPP
@@ -146,36 +147,9 @@ public:
         failure_.clear();
         if (!ok) { failure_ = "a slope is at or beyond Sc"; return false; }
 
-        // An iterative solve is judged by its own residual, never by the solver's flag
-        // or stopping rule, which differ between Eigen versions and machines (BiCGSTAB
-        // can stop after one iteration on a nearly diagonal matrix, short of the
-        // tolerance). Short of the tolerance, the solve continues from where it
-        // stopped, up to three times.
-        auto residual = [&](const Eigen::VectorXd& y)
-        { return (A_ * y - b_).norm() / std::max(b_.norm(), 1e-300); };
-        auto iterate = [&](auto& s, const char* name) -> Eigen::VectorXd
-        {
-            Eigen::VectorXd y = s.solve(b_);
-            long its = static_cast<long>(s.iterations());
-            double r = residual(y);
-            for (int k = 0; k < 3 && !(y.allFinite() && r <= 10.0 * tol); ++k)
-            {
-                y = s.solveWithGuess(b_, y);
-                its += static_cast<long>(s.iterations());
-                r = residual(y);
-            }
-            iterations_ += its;
-            if (!(y.allFinite() && r <= 10.0 * tol))
-            {
-                std::ostringstream m;
-                m << name << ": relative residual " << std::scientific << std::setprecision(3) << r
-                  << " (wanted " << 10.0 * tol << ") after " << its << " iterations, Eigen info "
-                  << static_cast<int>(s.info());
-                failure_ = m.str();
-                y.resize(0);
-            }
-            return y;
-        };
+        // Iterative solves use the BiCGSTAB below, not Eigen's: Eigen's reports a
+        // breakdown after one iteration on some machines and versions, which made
+        // results depend on where the benchmark ran.
         Eigen::VectorXd y;
         if (solver == qimp_solver::direct)
         {
@@ -187,23 +161,20 @@ public:
         }
         else if (solver == qimp_solver::jacobi)
         {
-            Eigen::BiCGSTAB<matrix> s;
-            s.setTolerance(tol);
-            s.setMaxIterations(5000);
-            s.compute(A_);
-            y = iterate(s, "BiCGSTAB (Jacobi)");
-            if (y.size() == 0) return false;
+            jacobi_.resize(n_);
+            for (int k = 0; k < n_; ++k) jacobi_[k] = 1.0 / A_.coeff(k, k);
+            if (!bicgstab([&](const Eigen::VectorXd& r, Eigen::VectorXd& out) { out = jacobi_.cwiseProduct(r); },
+                          tol, "BiCGSTAB (Jacobi)", y)) return false;
         }
         else
         {
-            Eigen::BiCGSTAB<matrix, Eigen::IncompleteLUT<double>> s;
-            s.preconditioner().setDroptol(1e-3);
-            s.preconditioner().setFillfactor(5);
-            s.setTolerance(tol);
-            s.compute(A_);
-            if (s.info() != Eigen::Success) { failure_ = "incomplete LU failed"; return false; }
-            y = iterate(s, "BiCGSTAB (ILUT)");
-            if (y.size() == 0) return false;
+            Eigen::IncompleteLUT<double> ilu;
+            ilu.setDroptol(1e-3);
+            ilu.setFillfactor(5);
+            ilu.compute(A_);
+            if (ilu.info() != Eigen::Success) { failure_ = "incomplete LU failed"; return false; }
+            if (!bicgstab([&](const Eigen::VectorXd& r, Eigen::VectorXd& out) { out = ilu.solve(r); },
+                          tol, "BiCGSTAB (ILUT)", y)) return false;
         }
         if (!y.allFinite()) { failure_ = "the solution is not finite"; return false; }
         if (fixed_new)
@@ -213,6 +184,64 @@ public:
     }
 
 private:
+    // Right-preconditioned BiCGSTAB (van der Vorst 1992) for A_ y = b_, from y = 0. Stops
+    // when the TRUE relative residual |b - A y| / |b| is at most tol. On a breakdown
+    // (rho or omega vanishing) it restarts from the current iterate, which Eigen's
+    // does not always do.
+    template <class Precondition>
+    bool bicgstab(Precondition&& M, double tol, const char* name, Eigen::VectorXd& y)
+    {
+        const double bn = b_.norm();
+        y = Eigen::VectorXd::Zero(n_);
+        if (bn == 0.0) return true;
+        Eigen::VectorXd r = b_, r0, p, v, s, t, ph, sh;
+        long its = 0;
+        const long max_its = 5000;
+        int restarts = 0;
+        while (its < max_its)
+        {
+            r0 = r;
+            double rho = 1.0, alpha = 1.0, omega = 1.0;
+            v = Eigen::VectorXd::Zero(n_);
+            p = Eigen::VectorXd::Zero(n_);
+            bool breakdown = false;
+            while (its < max_its)
+            {
+                const double rho_new = r0.dot(r);
+                if (std::fabs(rho_new) <= 1e-300 || omega == 0.0) { breakdown = true; break; }
+                p = r + (rho_new / rho) * (alpha / omega) * (p - omega * v);
+                rho = rho_new;
+                M(p, ph);
+                v = A_ * ph;
+                const double r0v = r0.dot(v);
+                if (r0v == 0.0) { breakdown = true; break; }
+                alpha = rho / r0v;
+                s = r - alpha * v;
+                y += alpha * ph;
+                ++its;
+                if (s.norm() <= tol * bn) { r = s; break; }
+                M(s, sh);
+                t = A_ * sh;
+                const double tt = t.squaredNorm();
+                if (tt == 0.0) { r = s; breakdown = true; break; }
+                omega = t.dot(s) / tt;
+                y += omega * sh;
+                r = s - omega * t;
+                if (r.norm() <= tol * bn) break;
+            }
+            r = b_ - A_ * y;                       // the true residual, not the recursive one
+            if (r.norm() <= tol * bn) { iterations_ += its; return true; }
+            if (!breakdown && its >= max_its) break;
+            if (++restarts > 20) break;
+        }
+        iterations_ += its;
+        std::ostringstream m;
+        m << name << ": relative residual " << std::scientific << std::setprecision(3) << r.norm() / bn
+          << " (wanted " << tol << ") after " << its << " iterations and " << restarts << " restarts";
+        failure_ = m.str();
+        return false;
+    }
+
     using matrix = Eigen::SparseMatrix<double, Eigen::RowMajor>;
     // 0 itself; 1, 2 x-, x+; 3, 4 y-, y+; 5 to 8 x-y-, x+y-, x-y+, x+y+.
     int neighbour(int i, int q) const
@@ -234,6 +263,7 @@ private:
     bool analysed_ = false;
     long long iterations_ = 0;
     std::string failure_;
+    Eigen::VectorXd jacobi_;
     long long fallbacks_ = 0;
 };
 
