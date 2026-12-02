@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace perron
@@ -79,6 +80,8 @@ public:
 
     int unknowns() const { return n_; }
     long long linear_iterations() const { return iterations_; }
+    // Why the last step failed; empty after a successful one.
+    const std::string& failure() const { return failure_; }
 
     // One step. False if a slope is at or beyond Sc, or the linear solve fails.
     bool step(std::vector<double>& z, double U, double dt, qimp_solver solver, double tol,
@@ -106,7 +109,7 @@ public:
             const double r = (e[2] - 2.0 * e[0] + e[1]) * ih2, s = (e[4] - 2.0 * e[0] + e[3]) * ih2;
             const double t = (e[8] - e[7] - e[6] + e[5]) * i4;
             const double den = 1.0 - c * (p * p + q * q);
-            if (!(den > 0.0)) { ok = false; continue; }
+            if (!(den > 0.0)) { ok = false; continue; }   // a slope at or beyond Sc
             const double H = 1.0 / den, H2 = H * H, L = r + s;
             const double M = p * p * r + q * q * s + 2.0 * p * q * t;
             const double P = K * (2.0 * c * p * L * H2 + 4.0 * c * (p * r + q * t) * H2 + 8.0 * c * c * p * M * H2 * H);
@@ -125,15 +128,26 @@ public:
                     b_[k] += dt * J[m] * ((*fixed_new)[static_cast<std::size_t>(nb[m])] - z[static_cast<std::size_t>(nb[m])]);
             }
         }
-        if (!ok) return false;
+        failure_.clear();
+        if (!ok) { failure_ = "a slope is at or beyond Sc"; return false; }
 
+        // An iterative solve is judged by its residual, not by the solver's own
+        // flag, whose meaning has changed between Eigen versions.
+        auto accept = [&](const Eigen::VectorXd& y, const char* name, long iterations) -> bool
+        {
+            const double r = (A_ * y - b_).norm(), scale = b_.norm();
+            if (y.allFinite() && r <= std::max(10.0 * tol, 1e-12) * std::max(scale, 1e-300)) return true;
+            failure_ = std::string(name) + ": relative residual " + std::to_string(r / std::max(scale, 1e-300))
+                     + " after " + std::to_string(iterations) + " iterations";
+            return false;
+        };
         Eigen::VectorXd y;
         if (solver == qimp_solver::direct)
         {
             const Eigen::SparseMatrix<double> C = A_;
             if (!analysed_) { lu_.analyzePattern(C); analysed_ = true; }
             lu_.factorize(C);
-            if (lu_.info() != Eigen::Success) return false;
+            if (lu_.info() != Eigen::Success) { failure_ = "sparse LU factorisation failed"; return false; }
             y = lu_.solve(b_);
         }
         else if (solver == qimp_solver::jacobi)
@@ -144,7 +158,7 @@ public:
             s.compute(A_);
             y = s.solve(b_);
             iterations_ += s.iterations();
-            if (s.info() != Eigen::Success) return false;
+            if (!accept(y, "BiCGSTAB (Jacobi)", static_cast<long>(s.iterations()))) return false;
         }
         else
         {
@@ -153,12 +167,12 @@ public:
             s.preconditioner().setFillfactor(5);
             s.setTolerance(tol);
             s.compute(A_);
-            if (s.info() != Eigen::Success) return false;
+            if (s.info() != Eigen::Success) { failure_ = "incomplete LU failed"; return false; }
             y = s.solve(b_);
             iterations_ += s.iterations();
-            if (s.info() != Eigen::Success) return false;
+            if (!accept(y, "BiCGSTAB (ILUT)", static_cast<long>(s.iterations()))) return false;
         }
-        if (!y.allFinite()) return false;
+        if (!y.allFinite()) { failure_ = "the solution is not finite"; return false; }
         if (fixed_new)
             for (std::size_t i = 0; i < z.size(); ++i) if (id_[i] < 0) z[i] = (*fixed_new)[i];
         for (int k = 0; k < n_; ++k) z[static_cast<std::size_t>(cell_[static_cast<std::size_t>(k)])] += y[k];
@@ -186,6 +200,7 @@ private:
     Eigen::SparseLU<Eigen::SparseMatrix<double>> lu_;
     bool analysed_ = false;
     long long iterations_ = 0;
+    std::string failure_;
 };
 
 } // namespace perron

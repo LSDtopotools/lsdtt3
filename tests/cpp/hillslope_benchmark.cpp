@@ -112,6 +112,7 @@ struct outcome
     double seconds = NaN, final_r = NaN;
     long long work = 0;          // flux evaluations, or linear iterations
     long long steps = 0, rejected = 0;
+    std::string why;             // Q-imp: why it stopped
 };
 
 // The solver reads a float raster; its double state is taken from the workspace.
@@ -161,7 +162,8 @@ outcome qimp(const fixture& f, const field& start, double U, double T, long long
     for (long long k = 0; k < steps && out.ok; ++k)
     {
         out.ok = q.step(out.z, U, T / static_cast<double>(steps), s, tol);
-        if ((k & 15) == 15 && since(t) > give_up) { out.ok = false; break; }
+        if (!out.ok) out.why = "step " + std::to_string(k + 1) + " of " + std::to_string(steps) + ": " + q.failure();
+        if ((k & 15) == 15 && since(t) > give_up) { out.ok = false; out.why = "gave up after " + std::to_string(since(t)) + " s"; break; }
     }
     out.seconds = since(t);
     out.work = q.linear_iterations();
@@ -296,6 +298,30 @@ int run_job(const config& cfg)
         for (std::size_t i = 0; i < a.size(); ++i) m = std::max(m, std::fabs(a[i] - r.elevation[i]));
         gate("-", "fast_qimp_step_minus_library_m", m, 1e-9);
     }
+    // Each linear solver must give the same step. If the iterative ones cannot (a
+    // library that behaves differently, for example), every Q-imp number would be
+    // missing, so stop now rather than after hours.
+    {
+        const fixture& g = f;
+        field d = g.exact;
+        for (std::size_t i = 0; i < d.size(); ++i) if (!g.fixed[i]) d[i] *= 0.9;
+        for (const double dt : {100.0, 5000.0})
+        {
+            field z0 = d;
+            qimp_fast q(g.nr, g.nc, g.h, K, SC, g.fixed, g.bc[0] == 'p', 1);
+            const bool ok0 = q.step(z0, 2.0 * U_EFF, dt, qimp_solver::direct, 0.0);
+            for (const auto& [solver, name] : {std::pair<qimp_solver, std::string>{qimp_solver::jacobi, "jacobi"},
+                                                {qimp_solver::ilut, "ilut"}})
+            {
+                field z1 = d;
+                qimp_fast p(g.nr, g.nc, g.h, K, SC, g.fixed, g.bc[0] == 'p', 1);
+                const bool ok1 = p.step(z1, 2.0 * U_EFF, dt, solver, 1e-10);
+                if (!ok0 || !ok1) std::cout << "  Q-imp " << name << " step failed: " << (ok1 ? q.failure() : p.failure()) << std::endl;
+                gate("-", "qimp_" + name + "_step_minus_direct_dt" + str(dt) + "_m", ok0 && ok1 ? rms(g, z0, z1) : NaN, 1e-7);
+            }
+        }
+        if (failed) { std::cerr << "FAIL: the Q-imp linear solvers disagree; stopping\n"; return 1; }
+    }
 
     for (const std::string& name : cfg.cases)
     {
@@ -367,7 +393,7 @@ int run_job(const config& cfg)
         }
         else
         {
-            std::cout << "  Q-imp has no converged answer (a slope reached Sc, or it was too slow)" << std::endl;
+            std::cout << "  Q-imp has no converged answer: " << qr.back().why << std::endl;
             refs << cfg.problem << ',' << n << ',' << name << ",qimp_reference,nan,inf,FAILED_TO_RUN" << std::endl;
         }
 
@@ -412,6 +438,7 @@ int run_job(const config& cfg)
                     const outcome r = j.run();
                     const bool ok = r.ok && finite(r.z);
                     if (rep == 1) { first = r.z; e = ok ? rms(f, r.z, is_q ? q_ref : fine.z) : NaN; }
+                    if (rep == 1 && !ok && !r.why.empty()) std::cout << "  " << arm << ' ' << j.setting << " stopped: " << r.why << std::endl;
                     else if (std::memcmp(first.data(), r.z.data(), first.size() * sizeof(double)) != 0)
                     { std::cerr << "FAIL: " << arm << ' ' << j.setting << " is not repeatable\n"; failed = true; }
                     times.push_back(r.seconds);
@@ -454,7 +481,11 @@ int run_job(const config& cfg)
         const outcome q = qimp(a, guess, U, 2.0e6, 400, qimp_solver::jacobi, 1e-10, 10.0 * cfg.cap);
         gate("steady_U" + str(U), "rkl2_steady_minus_analytical", rms(a, r.z, a.exact) / a.relief, none);
         if (q.ok) gate("steady_U" + str(U), "qimp_steady_minus_analytical", rms(a, q.z, a.exact) / a.relief, none);
-        else refs << cfg.problem << ',' << n << ",steady_U" << U << ",qimp_steady,nan,inf,FAILED_TO_RUN" << std::endl;
+        else
+        {
+            std::cout << "  Q-imp steady state failed: " << q.why << std::endl;
+            refs << cfg.problem << ',' << n << ",steady_U" << U << ",qimp_steady,nan,inf,FAILED_TO_RUN" << std::endl;
+        }
     }
     return failed ? 1 : 0;
 }
