@@ -89,21 +89,28 @@ enum class flux_limiter { van_leer, minmod, mc, superbee, upwind };
     return 0.0;
 }
 
-// phi(b / a) * a, without dividing: finite for every finite a and b, and 0 when
-// a = b = 0. It is the limited form of `a` given its neighbour `b`.
+// phi(b / a) * a, without dividing by a: finite for every finite a and b, and 0
+// when a = b = 0. It is the limited form of `a` given its neighbour `b`.
+//
+// No product a * b is ever formed. Slopes along a reach that is decaying to its
+// base level can differ by hundreds of orders of magnitude (1e-131 next to
+// 1e-194 occurs), and their product underflows into the subnormal range, where
+// van Leer's 2ab / (a + b) came out at nearly 4b: twice its bound, enough to
+// drive a cell below its receiver.
 [[nodiscard]] inline double flux_limited_slope(flux_limiter l, double a, double b) noexcept
 {
     if (l == flux_limiter::upwind) return 0.0;
-    if (l == flux_limiter::van_leer)
-    {
-        const double den = std::fabs(a) + std::fabs(b);
-        return den > 0.0 ? (a * std::fabs(b) + b * std::fabs(a)) / den : 0.0;
-    }
-    if (!(a * b > 0.0)) return 0.0;              // r <= 0: every limiter gives 0
+    if (a == 0.0 || b == 0.0 || (a > 0.0) != (b > 0.0)) return 0.0;   // r <= 0: every limiter gives 0
     const double s = a > 0.0 ? 1.0 : -1.0;
     const double fa = std::fabs(a), fb = std::fabs(b);
     switch (l)
     {
+        case flux_limiter::van_leer:
+        {
+            // 2 fa fb / (fa + fb) = 2 min * (max / (max + min)), with the ratio in [1/2, 1].
+            const double lo = std::min(fa, fb), hi = std::max(fa, fb);
+            return s * 2.0 * lo * (hi / (hi + lo));
+        }
         case flux_limiter::minmod:   return s * std::min(fa, fb);
         case flux_limiter::mc:       return s * std::min({2.0 * fb, 0.5 * (fa + fb), 2.0 * fa});
         case flux_limiter::superbee: return s * std::max(std::min(2.0 * fb, fa), std::min(fb, 2.0 * fa));

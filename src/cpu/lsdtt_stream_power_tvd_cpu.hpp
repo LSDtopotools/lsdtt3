@@ -27,6 +27,7 @@
 
 #include "lsdtt_flowinfo_cpu.hpp"
 #include "lsdtt_raster_cpu.hpp"
+#include "../utils/lsdtt_flux_limiters.hpp"
 
 namespace lsdtt
 {
@@ -63,5 +64,86 @@ lsdtt_fluvial_courant_report compute_d8_fluvial_courant(
     const std::vector<float>& erodibility_field = {},
     bool multiply_stream_power_term_by_w_over_dx = false,
     float channel_width_w = 1.0f);
+
+// -----------------------------------------------------------------------------
+// The explicit TVD scheme (Campforts, Schwanghart & Govers 2017, ESurf 5:47), in
+// the erodibility-weighted chi coordinate.
+//
+// Each incising cell c drains to its D8 receiver d along a link of length L (dx or
+// dx sqrt 2). With kam_c = K_c w a_c^m (as in the implicit kernel),
+//   dchi_d = L kam_c^(-1/n),   sigma_d = (z_c - z_d) / dchi_d,
+// and the stream-power law becomes z_t = U - sigma^n. The implicit kernel's steady
+// state, z_c - z_d = U^(1/n) dchi_d, is linear in chi through junctions, diagonal
+// links and erodibility contacts alike, so under uniform U it is an exact fixed
+// point of this scheme for any limiter and substep.
+//
+// One substep of length h, with every value read from the substep's start:
+//   nu_c    = lambda_c h / dchi_d,     lambda_c = n max(sigma_d, sigma_floor)^(n-1)
+//   s_eff   = flux-limited Lax-Wendroff slope from sigma_dd (receiver's link),
+//             sigma_d and sigma_u (the donor with the largest area, ties to the
+//             smallest flat index), weighted for unequal links
+//             (lsdtt_flux_limiters.hpp)
+//   E_c     = s_eff max(s_eff, sigma_floor)^(n-1)  if s_eff > 0, else 0
+//   z_c    <- z_c + f_c h - E_c h
+// A cell with sigma_d <= 0 does not erode (as in the implicit kernel). A cell
+// without a donor (a channel head) or whose receiver has no incising link (next to
+// an outlet) takes the first-order slope. Cells that do not incise -- outlets,
+// nodata, cells below the incision threshold, and fixed_cells -- move as
+// z_start + f t throughout.
+//
+// The substep is the largest that divides the remaining time into equal parts
+// with, at every incising cell,
+//   n >= 1:  lambda h / dchi <= cfl_safety
+//   n <  1:  2 max(sigma, sigma_floor)^(n-1) h / dchi <= cfl_safety
+// The n < 1 bound keeps the scheme's Harten coefficient (nu / n) g^n, g <= 2,
+// within [0, 1]; the plain Courant bound does not, and lets pits form. For n = 1
+// the substep is fixed for the whole step; otherwise it is chosen again from the
+// state at the start of every substep.
+//
+// sigma_floor = slope_clamp kam_c^(1/n): the slope floor in chi units.
+// All substep values are max reductions and the update is Jacobi, so the result
+// does not depend on the thread count, bit for bit.
+// -----------------------------------------------------------------------------
+
+struct lsdtt_stream_power_tvd_options
+{
+    double       cfl_safety = 0.9;                       // (0, 1]
+    flux_limiter limiter    = flux_limiter::van_leer;
+    int          n_threads  = 0;                         // 0 = OpenMP default
+};
+
+struct lsdtt_stream_power_tvd_result
+{
+    int          n_substeps = 0;
+    double       max_courant_number_at_dt = 0.0;  // max over incising cells of lambda dt / dchi, at the start
+    std::int64_t n_incising_cells = 0;            // the cells the scheme updates
+    std::int64_t n_first_order_cells = 0;         // of those, heads and cells next to an outlet
+    std::int64_t n_no_deposition_clamps = 0;      // cell-substeps where sigma_d > 0 but s_eff <= 0
+};
+
+// Advance `z` (double, flat raster order, the elevations at the start of the step)
+// by dt, in place. `z_start` is the raster the flow was routed on; only its grid,
+// mask and drainage area are used. Nodata cells are left as they are.
+// forcing_rate: m/yr per cell (uplift, or minus the base-level fall rate on fixed
+// pixels); empty means zero everywhere.
+lsdtt_stream_power_tvd_result compute_d8_stream_power_incision_tvd(
+    std::vector<double>&            z,
+    const lsdtt_raster_cpu&         z_start,
+    const lsdtt_flowinfo&           flow,
+    float K,
+    float m,
+    float n,
+    double dt,
+    float incision_threshold_area,
+    bool  divide_area_by_dx,
+    float slope_clamp,
+    int   drainage_area_moving_average_kernel_size_pixels,
+    const std::string&              boundary_conditions,
+    const std::vector<float>&       erodibility_field,
+    bool  multiply_stream_power_term_by_w_over_dx,
+    float channel_width_w,
+    const std::vector<double>&      forcing_rate,
+    const std::vector<std::int64_t>& fixed_cells,
+    const lsdtt_stream_power_tvd_options& options);
 
 } // namespace lsdtt

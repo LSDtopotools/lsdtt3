@@ -25,6 +25,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "lsdtt_flux_limiters.hpp"
@@ -152,6 +153,17 @@ int main()
         }
         check(same, "equals phi(b/a) a for every limiter and finite a != 0");
         check(finite, "finite at 0/0 and s/0, and 0 at 0/0");
+        // Slopes hundreds of orders of magnitude apart: the product would underflow.
+        bool bounded = true;
+        for (const flux_limiter l : ALL)
+            for (const auto& ab : {std::pair<double, double>{8.7e-131, 2.9e-194}, {2.9e-194, 8.7e-131},
+                                   {1e-300, 1e-10}, {-3e-200, -4e-150}})
+            {
+                const double v = flux_limited_slope(l, ab.first, ab.second);
+                const double cap = 2.0 * std::min(std::fabs(ab.first), std::fabs(ab.second));
+                bounded = bounded && std::fabs(v) <= cap * (1.0 + 1e-15) && (v == 0.0 || (v > 0.0) == (ab.first > 0.0));
+            }
+        check(bounded, "no underflow: |limited slope| <= 2 min(|a|, |b|) for slopes 1e-300 ... 1e-10 apart");
         check(lw_limited_slope(0.7, 0.7, 0.7, 0.4, 1.3, flux_limiter::van_leer) == 0.7,
               "on a uniform slope the correction vanishes, whatever the weight");
     }
