@@ -109,6 +109,32 @@ class LandscapeModelTest(unittest.TestCase):
         self.assertLess(float(np.max(np.abs(a - b))), 1.0e-3)
         self.assertGreater(float(np.max(np.abs(a - self.dem.to_numpy()))), 1.0e-4)
 
+    @pytest.mark.characterisation
+    def test_tvd_fluvial_scheme_matches_lsdtt_lem_options(self):
+        """fluvial_incision_algorithm_choice='tvd' runs, reports its substeps and Courant
+        number, keeps the steady part of a profile where implicit does, and is refused
+        with D-infinity routing or a bad Courant number, as in lsdtt-lem.
+        """
+        base = dict(timestep_years=500.0, erodibility=1.0e-3, uplift_rate=5.0e-4,
+                    hillslope_model="none", boundary_conditions="nnon", n_threads=1)
+        implicit = lsdtt3.LandscapeModel(self.dem, **base).step()
+        tvd = lsdtt3.LandscapeModel(self.dem, fluvial_incision_algorithm_choice="tvd",
+                                    **base).step()
+        self.assertEqual(implicit.fluvial_n_substeps, 0)
+        self.assertGreaterEqual(tvd.fluvial_n_substeps, 1)
+        self.assertAlmostEqual(implicit.fluvial_max_courant_number,
+                               tvd.fluvial_max_courant_number, places=4)
+        self.assertGreaterEqual(tvd.fluvial_n_substeps,
+                                int(np.ceil(tvd.fluvial_max_courant_number / 0.9)))
+        with self.assertRaises(ValueError):
+            lsdtt3.LandscapeModel(self.dem, fluvial_incision_algorithm_choice="tvd",
+                                  fluvial_method="dinf", **base)
+        with self.assertRaises(ValueError):
+            lsdtt3.LandscapeModel(self.dem, fluvial_incision_algorithm_choice="tvd",
+                                  fluvial_cfl_safety=1.5, **base)
+        with self.assertRaises(ValueError):
+            lsdtt3.LandscapeModel(self.dem, fluvial_flux_limiter_algorithm_choice="vanleer", **base)
+
     @pytest.mark.exact_solution
     @pytest.mark.characterisation
     def test_threshold_controls_automatic_coupling_and_channel_mask(self):

@@ -213,7 +213,7 @@ int main()
         for (const flux_limiter lim : lims)
         {
             std::vector<double> z = L.z;
-            double centre[2], sd[2];
+            double centre[2] = {0.0, 0.0}, sd[2] = {1.0, 1.0};
             lsdtt_stream_power_tvd_result r{};
             for (int k = 1; k <= 20; ++k)
             {
@@ -358,6 +358,48 @@ int main()
         (void)tvd_call(L, f, z4, 400.0, 1e-4, flux_limiter::van_leer, 0.9, 4);
         (void)tvd_call(L, f, z3, 400.0, 1e-4, flux_limiter::van_leer, 0.9, 3);
         check(z1 == z4 && z1 == z3, "1, 3 and 4 threads give identical bytes");
+    }
+
+    std::cout << "-- W5: run_lem_step with fluvial_incision_algorithm_choice tvd --\n";
+    {
+        const lsdtt_raster_cpu dem = plane();
+        const lsdtt_flowinfo flow = d8(dem);
+        lsdtt_lem_options o;
+        o.erodibility = 1.5e-2f; o.m_exponent = 0.5f; o.n_exponent = 1.0f; o.timestep = 100.0f;
+        o.uplift_rate = 1e-3f; o.enable_uplift = true; o.enable_hillslope_transport = false;
+        o.baselevel_fall_rate = 2e-4f;
+        o.boundary_conditions = BC; o.n_threads = 1;
+        o.fluvial_incision_algorithm_choice = fluvial_incision_algorithm::tvd;
+        o.fluvial_flux_limiter = flux_limiter::minmod;
+        o.fluvial_cfl_safety = 0.8;
+        const auto flats = build_boundary_flats(dem, BC);
+        const auto [z1, stats] = run_lem_step(dem, o, flats);
+
+        // The same step by hand: forcing U everywhere, minus the fall on base level.
+        // The options hold floats; the LEM widens them, as here.
+        std::vector<double> rate(NR * NC, static_cast<double>(1e-3f));
+        for (std::int64_t f : flats) rate[static_cast<std::size_t>(f)] = -static_cast<double>(2e-4f);
+        std::vector<double> z(dem.get_data().begin(), dem.get_data().end());
+        lsdtt_stream_power_tvd_options to;
+        to.cfl_safety = 0.8; to.limiter = flux_limiter::minmod; to.n_threads = 1;
+        const auto r = compute_d8_stream_power_incision_tvd(
+            z, dem, flow, 1.5e-2f, 0.5f, 1.0f, 100.0, 0.0f, true, o.slope_clamp, 1, BC,
+            {}, false, 1.0f, rate, flats, to);
+        bool same = true;
+        for (std::size_t i = 0; i < z.size(); ++i)
+            same = same && z1.get_data()[i] == static_cast<float>(z[i]);
+        check(same, "the LEM step is the kernel with uplift and base-level fall as rates");
+        check(stats.fluvial_n_substeps == r.n_substeps && r.n_substeps == 4
+              && stats.fluvial_max_courant_number == r.max_courant_number_at_dt
+              && stats.fluvial_courant_above_one == r.n_courant_above_one,
+              "the step stats carry " + num(stats.fluvial_n_substeps) + " substeps and C = "
+              + num(stats.fluvial_max_courant_number));
+        lsdtt_lem_options dinf = o;
+        dinf.enable_d8_fluvial_erosion = false;
+        dinf.enable_dinf_fluvial_erosion = true;
+        bool threw = false;
+        try { (void)run_lem_step(dem, dinf, flats); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "tvd with D-infinity routing is refused");
     }
 
     std::cout << "\n" << (g_checks - g_failures) << " / " << g_checks << " checks passed\n";

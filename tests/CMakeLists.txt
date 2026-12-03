@@ -4775,6 +4775,21 @@ lsdtt_add_lem_k_cli_test(failure_lem_source_bad_scheme
 lsdtt_add_lem_k_cli_test(smoke_lem_rkl2_run
     lem_rkl2_run.param.in lemrk_modelled_topography.tif
     --stdout-contains "rkl2")
+# fluvial_incision_algorithm_choice: the explicit TVD fluvial scheme runs, reports its
+# substeps, and is refused with D-infinity routing or bad settings.
+lsdtt_add_lem_k_cli_test(smoke_lem_tvd_run
+    lem_tvd_run.param.in lemtvd_modelled_topography.tif
+    --stdout-contains "Fluvial incision  : tvd (van_leer, cfl_safety 0.9)"
+    --expect-file-contains lemtvd_model_elevation_stats.csv:fluvial_n_substeps)
+lsdtt_add_lem_k_cli_test(failure_lem_tvd_dinf
+    lem_tvd_dinf.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "tvd needs D8 routing")
+lsdtt_add_lem_k_cli_test(failure_lem_tvd_bad_name
+    lem_tvd_bad_name.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "expected implicit or tvd")
+lsdtt_add_lem_k_cli_test(failure_lem_tvd_bad_cfl
+    lem_tvd_bad_cfl.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "fluvial_cfl_safety must be in (0, 1]")
 lsdtt_add_lem_k_cli_test(failure_lem_rkl2_particles
     lem_rkl2_particles.param.in unused.tif --expect-exit-code 1
     --stderr-contains "cannot be used with enable_hillslope_particles")

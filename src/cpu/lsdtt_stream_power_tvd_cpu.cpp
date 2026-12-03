@@ -253,8 +253,25 @@ lsdtt_stream_power_tvd_result compute_d8_stream_power_incision_tvd(
     };
 
     {
+        // The Courant number lambda dt / dchi: rate * dt for n >= 1, (n / 2) rate dt for n < 1.
+        const double to_courant = (n_is_one || nd > 1.0) ? dt : 0.5 * nd * dt;
         const double r0 = step_rate(z);
-        out.max_courant_number_at_dt = (n_is_one || nd > 1.0) ? r0 * dt : 0.5 * nd * r0 * dt;
+        out.max_courant_number_at_dt = r0 * to_courant;
+        std::int64_t above = 0;
+        for (std::size_t k = 0; k < M; ++k)
+        {
+            double r;
+            if (n_is_one) r = 1.0 / dchi[k];
+            else
+            {
+                const double s = sigma_of(z, k);
+                const double floor_k = static_cast<double>(slope_clamp) * kam_pow[k];
+                r = nd > 1.0 ? (s > 0.0 ? nd * std::pow(std::max(s, floor_k), nd - 1.0) / dchi[k] : 0.0)
+                             : 2.0 * std::pow(std::max(s, floor_k), nd - 1.0) / dchi[k];
+            }
+            if (r * to_courant > 1.0) ++above;
+        }
+        out.n_courant_above_one = above;
     }
     if (dt == 0.0) return out;
 

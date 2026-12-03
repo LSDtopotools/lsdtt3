@@ -22,6 +22,7 @@
 #pragma once
 
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -105,6 +106,23 @@ lsdtt_fluvial_courant_report compute_d8_fluvial_courant(
 // does not depend on the thread count, bit for bit.
 // -----------------------------------------------------------------------------
 
+// The fluvial incision scheme of the landscape model (fluvial_incision_algorithm_choice).
+//   implicit  the Braun & Willett (2013) sweep: stable at any timestep, first order
+//   tvd       the explicit scheme below, substepped within the timestep
+enum class fluvial_incision_algorithm { implicit, tvd };
+
+[[nodiscard]] inline fluvial_incision_algorithm parse_fluvial_incision_algorithm(const std::string& name)
+{
+    if (name == "implicit") return fluvial_incision_algorithm::implicit;
+    if (name == "tvd")      return fluvial_incision_algorithm::tvd;
+    throw std::invalid_argument("unknown fluvial_incision_algorithm_choice '" + name +
+                                "': expected implicit or tvd");
+}
+[[nodiscard]] inline const char* name_of(fluvial_incision_algorithm a) noexcept
+{
+    return a == fluvial_incision_algorithm::tvd ? "tvd" : "implicit";
+}
+
 struct lsdtt_stream_power_tvd_options
 {
     double       cfl_safety = 0.9;                       // (0, 1]
@@ -119,6 +137,7 @@ struct lsdtt_stream_power_tvd_result
     std::int64_t n_incising_cells = 0;            // the cells the scheme updates
     std::int64_t n_first_order_cells = 0;         // of those, heads and cells next to an outlet
     std::int64_t n_no_deposition_clamps = 0;      // cell-substeps where sigma_d > 0 but s_eff <= 0
+    std::int64_t n_courant_above_one = 0;         // incising cells with lambda dt / dchi > 1, at the start
 };
 
 // Advance `z` (double, flat raster order, the elevations at the start of the step)
