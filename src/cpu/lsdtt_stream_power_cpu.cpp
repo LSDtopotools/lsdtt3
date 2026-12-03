@@ -152,6 +152,19 @@ void check_erodibility_field_size(const std::vector<float>& field,
 
 } // namespace
 
+std::vector<double> compute_d8_stream_power_drainage_area(
+    const lsdtt_raster_cpu& dem,
+    const lsdtt_flowinfo&   flow,
+    int                     drainage_area_moving_average_kernel_size_pixels,
+    const std::string&      boundary_conditions)
+{
+    // Exactly the area compute_d8_stream_power_incision builds for itself.
+    const lsdtt_raster_meta& meta = dem.get_meta();
+    return smooth_drainage_area(
+        flow.accumulate(), dem.get_mask(), meta.n_rows, meta.n_cols,
+        drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+}
+
 
 // -----------------------------------------------------------------------------
 // compute_d8_stream_power_incision

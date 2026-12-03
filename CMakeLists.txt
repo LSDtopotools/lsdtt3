@@ -545,6 +545,7 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_tidal_skeleton_metrics_cpu.cpp
     src/cpu/lsdtt_landscape_drape_cpu.cpp
     src/cpu/lsdtt_stream_power_cpu.cpp
+    src/cpu/lsdtt_stream_power_tvd_cpu.cpp
     src/cpu/lsdtt_hillslope_transport_cpu.cpp
     src/cpu/lsdtt_hillslope_implicit_cpu.cpp
     src/cpu/lsdtt_lem_cpu.cpp

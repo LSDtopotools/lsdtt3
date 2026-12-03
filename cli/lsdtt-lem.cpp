@@ -3745,7 +3745,8 @@ int main(int argc, char* argv[])
         "max_local_delta_z",
         "mean_erosion_rate", "max_erosion_rate",
         "uplift_rate", "baselevel_fall_rate",
-        "erodibility", "hillslope_diffusivity", "channelization_index"
+        "erodibility", "hillslope_diffusivity", "channelization_index",
+        "fluvial_max_courant_number", "fluvial_fraction_courant_above_one"
     };
     if (erodibility_field_active)
         for (const char* h : {"erodibility_field_min", "erodibility_field_mean",
@@ -3966,7 +3967,12 @@ int main(int argc, char* argv[])
                     static_cast<double>(opts.hillslope_diffusivity),
                     static_cast<double>(diagnostic_U), ci_length_m,
                     static_cast<double>(opts.m_exponent),
-                    static_cast<double>(opts.n_exponent)))
+                    static_cast<double>(opts.n_exponent))),
+                sci(stats.fluvial_max_courant_number),
+                sci(stats.fluvial_incising_cells > 0
+                        ? static_cast<double>(stats.fluvial_courant_above_one)
+                              / static_cast<double>(stats.fluvial_incising_cells)
+                        : 0.0)
             });
             if (erodibility_field_active)
             {

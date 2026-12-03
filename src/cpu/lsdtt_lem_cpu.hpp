@@ -275,6 +275,15 @@ struct lsdtt_lem_step_stats
     // transient pulse of incision is visible: knickpoints show up as a band of high
     // erosion rate migrating up the channel network.
     std::vector<float> erosion_rate;
+
+    // Courant number of the D8 fluvial step, C = c dt / L with c = n K w a^m S^(n-1)
+    // (see lsdtt_stream_power_tvd_cpu.hpp), on the surface the fluvial step saw.
+    // It measures how much the implicit step smears knickpoints: a slope break
+    // spreads to sqrt(dx (1 + C) X) after travelling X. Zero when no D8 fluvial
+    // step ran (D-infinity is not reported yet).
+    double       fluvial_max_courant_number  = 0.0;
+    std::int64_t fluvial_incising_cells      = 0;
+    std::int64_t fluvial_courant_above_one   = 0;
 };
 
 // Run one LEM timestep.

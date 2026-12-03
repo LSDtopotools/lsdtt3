@@ -7851,6 +7851,21 @@ lsdtt_set_tests_properties(unit_lem_uplift PROPERTIES LABELS "lem")
 # Uplift and incision as a rate per cell in the explicit and Newton hillslope
 # solvers and in run_lem_step: exact hills between lowering channels, mass
 # balance, agreement of the two solvers, and the refusals.
+# Flux-limiter primitives for the TVD river-incision scheme (src/utils/lsdtt_flux_limiters.hpp):
+# closed forms, the TVD property and maximum principle on periodic advection with
+# unequal link lengths, negative controls, and second order restored by the weight.
+add_executable(lsdtt-test-flux-limiters cpp/test_flux_limiters.cpp)
+target_link_libraries(lsdtt-test-flux-limiters PRIVATE lsdtt3_cpu)
+add_test(NAME unit_lem_flux_limiters COMMAND lsdtt-test-flux-limiters)
+lsdtt_set_tests_properties(unit_lem_flux_limiters PROPERTIES LABELS "lem")
+
+# Explicit D8 river incision (TVD plan): the fluvial Courant number against an exact
+# tilted-plane answer, reported by run_lem_step without changing the implicit step.
+add_executable(lsdtt-test-stream-power-tvd cpp/test_stream_power_tvd.cpp)
+target_link_libraries(lsdtt-test-stream-power-tvd PRIVATE lsdtt3_cpu)
+add_test(NAME unit_lem_stream_power_tvd COMMAND lsdtt-test-stream-power-tvd)
+lsdtt_set_tests_properties(unit_lem_stream_power_tvd PROPERTIES LABELS "lem")
+
 add_executable(lsdtt-test-hillslope-source-coupling cpp/test_hillslope_source_coupling.cpp)
 target_link_libraries(lsdtt-test-hillslope-source-coupling PRIVATE lsdtt3_cpu)
 add_test(NAME unit_hillslope_source_coupling COMMAND lsdtt-test-hillslope-source-coupling)
@@ -13965,6 +13980,9 @@ set(LSDTT_LEM_ENGINE_TESTS
     unit_lem_forcing_history
     unit_lem_erodibility
     rigorous_lem_erodibility_analytic
+    # explicit D8 river incision (TVD plan)
+    unit_lem_flux_limiters
+    unit_lem_stream_power_tvd
     # landscape equilibration
     unit_landscape_equilibration
     unit_hillslope_length_statistic

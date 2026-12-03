@@ -28,6 +28,7 @@
 #include "lsdtt_lem_parameter_rasters_cpu.hpp"
 #include "lsdtt_raster_flow_preprocessing_cpu.hpp"
 #include "lsdtt_stream_power_cpu.hpp"
+#include "lsdtt_stream_power_tvd_cpu.hpp"
 #include <iostream>
 
 namespace lsdtt
@@ -425,6 +426,7 @@ run_lem_step(
     // -------------------------------------------------------------------------
     // 2. Fluvial incision
     // -------------------------------------------------------------------------
+    lsdtt_fluvial_courant_report fluvial_courant;
     if (opts.enable_d8_fluvial_erosion)
     {
         // Build D8 flow graph (only when needed)
@@ -440,6 +442,13 @@ run_lem_step(
             fi_opts
         );
 
+        fluvial_courant = compute_d8_fluvial_courant(
+            current, flow_d8,
+            opts.erodibility, opts.m_exponent, opts.n_exponent, opts.timestep,
+            opts.incision_threshold_area, opts.divide_area_by_dx, opts.slope_clamp,
+            opts.drainage_area_moving_average_kernel_size_pixels, opts.boundary_conditions,
+            opts.erodibility_field, opts.multiply_stream_power_term_by_w_over_dx,
+            opts.channel_width_w);
         current = compute_d8_stream_power_incision(
             current, flow_d8,
             opts.erodibility,
@@ -778,6 +787,9 @@ run_lem_step(
     // 4. Fixed elevations, then statistics
     // -------------------------------------------------------------------------
     lsdtt_lem_step_stats stats{};
+    stats.fluvial_max_courant_number = fluvial_courant.max_courant_number;
+    stats.fluvial_incising_cells     = fluvial_courant.n_incising_cells;
+    stats.fluvial_courant_above_one  = fluvial_courant.n_courant_above_one;
     // -------------------------------------------------------------------------
     // Restore the fixed-elevation boundaries BEFORE computing statistics.
     //
