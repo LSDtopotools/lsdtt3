@@ -37,6 +37,13 @@
 //   W13 NO FLOAT STAGNATION. The transient carries z^n in double between
 //       sub-steps; with per-step changes below half a float ULP of the elevation
 //       a float carry rounds every update away and the field does not move.
+//       Linear flux law.
+//   W14 NO FLOAT STAGNATION, nonlinear flux law: as W13, with the Jacobian
+//       reassembled at every Newton iteration and slopes well away from linear.
+//   W15 FEASIBILITY IS JUDGED ON FACES, as the flux is. Beside a staircase
+//       boundary a cell-centred slope can exceed Sc while every face is below it;
+//       a line search that tests cell centres rejects valid steps, and the solve
+//       fails at any timestep.
 //
 // Usage: lsdtt-test-hillslope-newton
 // -----------------------------------------------------------------------------
@@ -697,6 +704,134 @@ int main()
         check(gap < 0.1 * moved,
               "10^4 tiny sub-steps reach the same field as one step (gap "
               + std::to_string(gap) + " m vs response " + std::to_string(moved) + " m)");
+    }
+
+    // -----------------------------------------------------------------------
+    // W14: W13 for the nonlinear flux law.
+    // -----------------------------------------------------------------------
+    std::cout << "\n-- W14: tiny sub-steps do not stagnate, nonlinear flux --\n";
+    {
+        auto o = newton_opts();
+        o.nonlinear = true;
+        const auto steady = compute_hillslope_newton(dem, ch, o);
+        check(steady.converged, "the nonlinear steady reference converged");
+
+        // Guard the guard: at gentle slopes this would be W13 again.
+        check(steady.max_slope_ratio > 0.5 && steady.max_slope_ratio < 1.0,
+              "the steady slopes are nonlinear and sub-critical (max |grad z|/Sc = "
+              + std::to_string(steady.max_slope_ratio) + ")");
+
+        // The Roering flux depends on gradients only, so a constant shift is still
+        // steady. See W13 for the elevation, the step and the residual tolerance.
+        std::vector<float> zh = steady.elevation.get_data();
+        for (float& v : zh) v += 1000.0f;
+        const lsdtt_raster_cpu start(std::vector<float>(zh),
+                                     std::vector<uint8_t>(zh.size(), 1), make_meta(NR, NC));
+        o.residual_tol = 1e-8;
+        const float T = 10.0f;
+
+        lsdtt_hillslope_newton_transient_options t;
+        t.newton = o; t.iters_hi = 1000000;
+
+        // Control: the shifted field really is steady before U changes.
+        t.dt_init = t.dt_min = t.dt_max = 1.0f;
+        const auto hold = compute_hillslope_newton_transient(start, ch, T, t);
+        const double drift = linf(hold.elevation, start);
+
+        t.newton.U = 2.0f * o.U;
+        const auto coarse = compute_hillslope_newton_transient(start, ch, T, t);
+        check(hold.converged && coarse.converged, "the 10-step runs converged");
+
+        // 4e-6 m of extra uplift per step, against a half ULP of ~3e-5 m.
+        t.dt_init = t.dt_min = t.dt_max = 0.01f;
+        lsdtt_hillslope_newton_workspace ws;
+        const auto fine = compute_hillslope_newton_transient(start, ch, T, t, &ws);
+        check(fine.converged && fine.n_substeps == 1000,
+              "the 1000-step run converged: " + fine.message);
+
+        const double moved = linf(coarse.elevation, start);
+        const double gap   = linf(fine.elevation, coarse.elevation);
+        std::cout << "     substeps=" << fine.n_substeps << "  newton iters="
+                  << fine.total_newton_iters << "  drift at steady=" << drift
+                  << " m  Linf(coarse - start)=" << moved
+                  << " m  Linf(fine - coarse)=" << gap << " m\n";
+        check(drift < 0.1 * moved, "the unforced field drifts far less than the response");
+        check(moved > 0.002, "the response is resolvable in float ("
+              + std::to_string(moved) + " m)");
+        check(gap < 0.1 * moved, "1000 tiny sub-steps reach the same field as 10 steps (gap "
+              + std::to_string(gap) + " m vs response " + std::to_string(moved) + " m)");
+    }
+
+    // -----------------------------------------------------------------------
+    // W15: near-critical disc with a staircase boundary.
+    // -----------------------------------------------------------------------
+    std::cout << "\n-- W15: near-critical disc, feasibility on faces --\n";
+    {
+        constexpr int N = 40;
+        const double radius = 99.0, h = 2.0 * radius / (N - 1), Sc = 1.25;
+        lsdtt_raster_meta m;
+        m.n_rows = N; m.n_cols = N; m.cell_size = h;
+        std::vector<std::uint8_t> fixed(N * N, 0);
+        for (int r = 0; r < N; ++r)
+            for (int c = 0; c < N; ++c)
+                fixed[static_cast<std::size_t>(r) * N + c] =
+                    std::hypot(c * h - radius, r * h - radius) >= radius ? 1 : 0;
+        const lsdtt_raster_cpu flat(std::vector<float>(N * N, 0.0f),
+                                    std::vector<std::uint8_t>(N * N, 1), m);
+
+        lsdtt_hillslope_newton_options o;
+        o.D = 0.0035f; o.Sc = static_cast<float>(Sc); o.nonlinear = true;
+        o.boundary_conditions = "nnnn"; o.residual_tol = 1e-10;
+        o.max_iterations = 100; o.n_threads = 1;
+
+        lsdtt_hillslope_newton_transient_options t;
+        t.newton = o;
+
+        // Largest face slope ratio, written out here independently of the solver,
+        // and the largest cell-centred one.
+        auto ratios = [&](const lsdtt_raster_cpu& dem_)
+        {
+            const std::vector<float>& z = dem_.get_data();
+            auto at = [&](int r, int c) { return static_cast<double>(
+                z[static_cast<std::size_t>(r) * N + c]); };
+            double face = 0.0, centre = 0.0;
+            for (int r = 1; r + 1 < N; ++r)
+                for (int c = 1; c + 1 < N; ++c)
+                {
+                    const bool fp = fixed[static_cast<std::size_t>(r) * N + c];
+                    if (!fp)
+                        centre = std::max(centre, std::hypot(at(r, c + 1) - at(r, c - 1),
+                                                             at(r + 1, c) - at(r - 1, c)) / (2 * h * Sc));
+                    if (c + 2 < N && !(fp && fixed[static_cast<std::size_t>(r) * N + c + 1]))
+                        face = std::max(face, std::hypot((at(r, c + 1) - at(r, c)) / h,
+                            (at(r + 1, c) - at(r - 1, c) + at(r + 1, c + 1) - at(r - 1, c + 1)) / (4 * h)) / Sc);
+                    if (r + 2 < N && !(fp && fixed[static_cast<std::size_t>(r + 1) * N + c]))
+                        face = std::max(face, std::hypot((at(r + 1, c) - at(r, c)) / h,
+                            (at(r, c + 1) - at(r, c - 1) + at(r + 1, c + 1) - at(r + 1, c - 1)) / (4 * h)) / Sc);
+                }
+            return std::pair<double, double>(face, centre);
+        };
+
+        // Approach a gentle state, then raise U to one whose faces stay below Sc.
+        t.newton.U = 5.8e-4f; t.dt_init = t.dt_min = t.dt_max = 1000.0f;
+        t.iters_hi = 1000000; t.max_rejects = 0;
+        const auto start = compute_hillslope_newton_transient(flat, fixed, 60000.0f, t);
+        check(start.converged, "the gentler spin-up converged: " + start.message);
+
+        t.newton.U = 1.45e-3f;
+        for (float dt : {1000.0f, 100.0f})
+        {
+            t.dt_init = t.dt_min = t.dt_max = dt;
+            const auto r = compute_hillslope_newton_transient(start.elevation, fixed, 20000.0f, t);
+            const auto q = ratios(r.elevation);
+            std::cout << "     dt=" << dt << ": max face r=" << q.first
+                      << ", max cell-centred r=" << q.second << "\n";
+            check(r.converged, "fixed steps of " + std::to_string(dt) + " yr complete: " + r.message);
+            check(q.first < 1.0, "every face is below Sc");
+            check(q.second > 1.0, "a cell-centred slope exceeds Sc, so the test bites");
+            check(std::fabs(r.max_slope_ratio - q.first) < 1e-4,
+                  "the reported max_slope_ratio is the largest FACE ratio");
+        }
     }
 
     std::cout << "\n=====================================================\n"

@@ -1,4 +1,4 @@
-// cellular_hillslope_nonlocal_benchmark.cpp
+// explicit_fv_hillslope_nonlocal_benchmark.cpp
 // Interleaved local/nonlocal overhead benchmark on a supplied E2 surface.
 
 #include <algorithm>
@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "../../src/core/lsdtt_data_loader.hpp"
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_raster_cpu.hpp"
 
 namespace
@@ -37,7 +37,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2 || argc > 4)
     {
-        std::cerr << "usage: cellular-hillslope-nonlocal-benchmark DEM [repeats] [threads]\n";
+        std::cerr << "usage: explicit-fv-hillslope-nonlocal-benchmark DEM [repeats] [threads]\n";
         return 2;
     }
     const int repeats = argc > 2 ? std::max(3, std::stoi(argv[2])) : 9;
@@ -54,14 +54,14 @@ int main(int argc, char** argv)
         {"nonlocal_a70_h4", 0.5, 0.7, 4},
         {"nonlocal_a85_h4", 0.5, 0.85, 4}
     };
-    std::vector<std::unique_ptr<lsdtt::lsdtt_hillslope_cellular_workspace>> workspaces;
-    std::vector<lsdtt::lsdtt_hillslope_cellular_result> results(configs.size());
+    std::vector<std::unique_ptr<lsdtt::lsdtt_hillslope_explicit_fv_workspace>> workspaces;
+    std::vector<lsdtt::lsdtt_hillslope_explicit_fv_result> results(configs.size());
     std::vector<std::vector<double>> timings(configs.size());
     std::vector<double> fingerprints(configs.size(), 0.0);
 
     auto options_for = [&](const config& c)
     {
-        lsdtt::lsdtt_hillslope_cellular_options o;
+        lsdtt::lsdtt_hillslope_explicit_fv_options o;
         o.D = 0.0334694388; o.Sc = 0.8; o.r_match = 0.85;
         o.cfl_safety = 0.8; o.boundary_conditions = "opop";
         o.n_threads = threads; o.nonlocal_fraction = c.fraction;
@@ -74,8 +74,8 @@ int main(int argc, char** argv)
     for (std::size_t i = 0; i < configs.size(); ++i)
     {
         workspaces.push_back(
-            std::make_unique<lsdtt::lsdtt_hillslope_cellular_workspace>());
-        results[i] = lsdtt::compute_hillslope_cellular_transport(
+            std::make_unique<lsdtt::lsdtt_hillslope_explicit_fv_workspace>());
+        results[i] = lsdtt::compute_hillslope_explicit_fv_transport(
             dem, {}, 500.0, options_for(configs[i]), workspaces[i].get());
         if (!results[i].completed) return 1;
         fingerprints[i] = fingerprint(results[i].elevation);
@@ -87,7 +87,7 @@ int main(int argc, char** argv)
             const std::size_t i = (offset + static_cast<std::size_t>(repeat))
                                 % configs.size();
             const auto start = clock_type::now();
-            results[i] = lsdtt::compute_hillslope_cellular_transport(
+            results[i] = lsdtt::compute_hillslope_explicit_fv_transport(
                 dem, {}, 500.0, options_for(configs[i]), workspaces[i].get());
             timings[i].push_back(std::chrono::duration<double, std::milli>(
                 clock_type::now() - start).count());

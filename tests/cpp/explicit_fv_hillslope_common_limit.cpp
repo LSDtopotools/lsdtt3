@@ -1,4 +1,4 @@
-// cellular_hillslope_common_limit.cpp
+// explicit_fv_hillslope_common_limit.cpp
 //
 // P3 common-limit study on a long, narrow, near-critical strip. Both methods
 // solve the exact Roering branch; no large OCN or explicit Roering reference.
@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_newton_cpu.hpp"
 #include "../../src/cpu/lsdtt_raster_synthetic_surfaces_cpu.hpp"
 
@@ -122,7 +122,7 @@ int main()
     bool first = true;
     for (double safety : {0.8, 0.4, 0.2, 0.1})
     {
-        lsdtt::lsdtt_hillslope_cellular_options o;
+        lsdtt::lsdtt_hillslope_explicit_fv_options o;
         o.D = D;
         o.U = U;
         o.Sc = Sc;
@@ -130,25 +130,25 @@ int main()
         o.cfl_safety = safety;
         o.boundary_conditions = "popo";
         o.n_threads = 1;
-        lsdtt::lsdtt_hillslope_cellular_workspace ws;
+        lsdtt::lsdtt_hillslope_explicit_fv_workspace ws;
         const auto start = clock_type::now();
-        const auto result = lsdtt::compute_hillslope_cellular_transport(
+        const auto result = lsdtt::compute_hillslope_explicit_fv_transport(
             strip.dem, channels, total_time, o, &ws);
         const double ms = elapsed_ms(start);
         if (!result.completed || result.initial_max_slope_ratio >= 0.85)
         {
-            std::cerr << "cellular run failed or left exact Roering branch\n";
+            std::cerr << "explicit finite-volume run failed or left exact Roering branch\n";
             return 1;
         }
         double linf = 0.0, rms = 0.0;
         difference(result.elevation, reference, linf, rms);
-        std::cout << "cellular," << safety << ',' << result.n_substeps << ','
+        std::cout << "explicit finite-volume," << safety << ',' << result.n_substeps << ','
                   << ms << ',' << linf << ',' << rms << '\n';
         // Raster outputs are float: once integration error drops below one ULP,
         // successive refinements may quantize to the same Linf value.
         if (!first && linf > previous_linf + 1e-7)
         {
-            std::cerr << "cellular Linf increased beyond float resolution under refinement\n";
+            std::cerr << "explicit finite-volume Linf increased beyond float resolution under refinement\n";
             return 1;
         }
         previous_linf = linf;
@@ -157,7 +157,7 @@ int main()
 
     if (previous_linf >= 1e-3)
     {
-        std::cerr << "fine cellular result misses 1 mm common-limit gate\n";
+        std::cerr << "fine explicit finite-volume result misses 1 mm common-limit gate\n";
         return 1;
     }
     return 0;

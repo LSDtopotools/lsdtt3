@@ -1,7 +1,7 @@
-// cellular_hillslope_step_benchmark.cpp
+// explicit_fv_hillslope_step_benchmark.cpp
 //
 // In-process one-step benchmark on a user-supplied E2 surface. Compares the
-// experimental global cellular oracle only with Newton-Roering.
+// experimental global explicit finite-volume oracle only with Newton-Roering.
 
 #include <algorithm>
 #include <chrono>
@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "../../src/core/lsdtt_data_loader.hpp"
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_hillslope_newton_cpu.hpp"
 #include "../../src/cpu/lsdtt_raster_cpu.hpp"
 
@@ -51,7 +51,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2 || argc > 10)
     {
-        std::cerr << "usage: cellular-hillslope-step-benchmark DEM [D] [Sc] [dt] [threads] [cfl_safety] [newton_dt_max] [nonlocal_fraction] [nonlocal_max_hops]\n";
+        std::cerr << "usage: explicit-fv-hillslope-step-benchmark DEM [D] [Sc] [dt] [threads] [cfl_safety] [newton_dt_max] [nonlocal_fraction] [nonlocal_max_hops]\n";
         return 2;
     }
 
@@ -74,7 +74,7 @@ int main(int argc, char** argv)
     lsdtt::lsdtt_raster_cpu dem(loader);
     const std::vector<std::uint8_t> no_channels;
 
-    lsdtt::lsdtt_hillslope_cellular_options co;
+    lsdtt::lsdtt_hillslope_explicit_fv_options co;
     co.D = D;
     co.Sc = Sc;
     co.r_match = 0.85;
@@ -83,20 +83,20 @@ int main(int argc, char** argv)
     co.n_threads = threads;
     co.nonlocal_fraction = nonlocal_fraction;
     co.nonlocal_max_hops = nonlocal_max_hops;
-    lsdtt::lsdtt_hillslope_cellular_workspace cws;
+    lsdtt::lsdtt_hillslope_explicit_fv_workspace cws;
 
-    const auto cellular_start = clock_type::now();
-    const auto cellular = lsdtt::compute_hillslope_cellular_transport(
+    const auto explicit_fv_start = clock_type::now();
+    const auto explicit_fv = lsdtt::compute_hillslope_explicit_fv_transport(
         dem, no_channels, dt, co, &cws);
-    const double cellular_ms = elapsed_ms(cellular_start);
+    const double explicit_fv_ms = elapsed_ms(explicit_fv_start);
 
-    lsdtt::lsdtt_hillslope_cellular_result multirate;
+    lsdtt::lsdtt_hillslope_explicit_fv_result multirate;
     double multirate_ms = -1.0;
     if (nonlocal_fraction == 0.0)
     {
-        lsdtt::lsdtt_hillslope_cellular_workspace mws;
+        lsdtt::lsdtt_hillslope_explicit_fv_workspace mws;
         const auto multirate_start = clock_type::now();
-        multirate = lsdtt::compute_hillslope_cellular_transport_multirate(
+        multirate = lsdtt::compute_hillslope_explicit_fv_transport_multirate(
             dem, no_channels, dt, co, &mws);
         multirate_ms = elapsed_ms(multirate_start);
     }
@@ -123,12 +123,12 @@ int main(int argc, char** argv)
     double linf = 0.0, rms = 0.0;
     double multirate_linf = 0.0, multirate_rms = 0.0;
     double multirate_global_linf = 0.0, multirate_global_rms = 0.0;
-    differences(cellular.elevation, newton.elevation, linf, rms);
+    differences(explicit_fv.elevation, newton.elevation, linf, rms);
     if (nonlocal_fraction == 0.0)
     {
         differences(multirate.elevation, newton.elevation,
                     multirate_linf, multirate_rms);
-        differences(multirate.elevation, cellular.elevation,
+        differences(multirate.elevation, explicit_fv.elevation,
                     multirate_global_linf, multirate_global_rms);
     }
 
@@ -141,42 +141,42 @@ int main(int argc, char** argv)
               << "newton_dt_max," << newton_dt_max << '\n'
               << "nonlocal_fraction," << nonlocal_fraction << '\n'
               << "nonlocal_max_hops," << nonlocal_max_hops << '\n'
-              << "cellular_completed," << (cellular.completed ? 1 : 0) << '\n'
-              << "cellular_ms," << cellular_ms << '\n'
-              << "cellular_substeps," << cellular.n_substeps << '\n'
-              << "cellular_face_evaluations," << cellular.n_face_evaluations << '\n'
-              << "nonlocal_face_events," << cellular.nonlocal_face_events << '\n'
-              << "nonlocal_routed_volume," << cellular.nonlocal_routed_volume << '\n'
-              << "nonlocal_export_volume," << cellular.nonlocal_export_volume << '\n'
-              << "nonlocal_mean_hops," << cellular.nonlocal_mean_hops << '\n'
+              << "explicit_fv_completed," << (explicit_fv.completed ? 1 : 0) << '\n'
+              << "explicit_fv_ms," << explicit_fv_ms << '\n'
+              << "explicit_fv_substeps," << explicit_fv.n_substeps << '\n'
+              << "explicit_fv_face_evaluations," << explicit_fv.n_face_evaluations << '\n'
+              << "nonlocal_face_events," << explicit_fv.nonlocal_face_events << '\n'
+              << "nonlocal_routed_volume," << explicit_fv.nonlocal_routed_volume << '\n'
+              << "nonlocal_export_volume," << explicit_fv.nonlocal_export_volume << '\n'
+              << "nonlocal_mean_hops," << explicit_fv.nonlocal_mean_hops << '\n'
               << "multirate_completed," << (multirate.completed ? 1 : 0) << '\n'
               << "multirate_ms," << multirate_ms << '\n'
               << "multirate_max_level," << multirate.max_multirate_level << '\n'
               << "multirate_face_events," << multirate.n_face_events << '\n'
               << "multirate_bin_violations," << multirate.stability_bin_violations << '\n'
-              << "initial_max_slope_ratio," << cellular.initial_max_slope_ratio << '\n'
-              << "initial_faces_r70," << cellular.initial_faces_r70 << '\n'
-              << "initial_faces_r80," << cellular.initial_faces_r80 << '\n'
-              << "initial_faces_r85," << cellular.initial_faces_r85 << '\n'
+              << "initial_max_slope_ratio," << explicit_fv.initial_max_slope_ratio << '\n'
+              << "initial_faces_r70," << explicit_fv.initial_faces_r70 << '\n'
+              << "initial_faces_r80," << explicit_fv.initial_faces_r80 << '\n'
+              << "initial_faces_r85," << explicit_fv.initial_faces_r85 << '\n'
               << "newton_converged," << (newton.converged ? 1 : 0) << '\n'
               << "newton_ms," << newton_ms << '\n'
               << "newton_substeps," << newton.n_substeps << '\n'
               << "newton_iterations," << newton.total_newton_iters << '\n'
-              << "speedup_newton_over_cellular," << newton_ms / cellular_ms << '\n'
+              << "speedup_newton_over_explicit_fv," << newton_ms / explicit_fv_ms << '\n'
               << "speedup_newton_over_multirate,"
               << (multirate_ms > 0.0 ? newton_ms / multirate_ms : -1.0) << '\n'
               << "event_reduction_global_over_multirate,"
               << (multirate.n_face_events > 0
-                    ? static_cast<double>(cellular.n_face_evaluations)
+                    ? static_cast<double>(explicit_fv.n_face_evaluations)
                         / static_cast<double>(multirate.n_face_events)
                     : -1.0) << '\n'
-              << "linf_cellular_minus_newton_m," << linf << '\n'
-              << "rms_cellular_minus_newton_m," << rms << '\n'
+              << "linf_explicit_fv_minus_newton_m," << linf << '\n'
+              << "rms_explicit_fv_minus_newton_m," << rms << '\n'
               << "linf_multirate_minus_newton_m," << multirate_linf << '\n'
               << "rms_multirate_minus_newton_m," << multirate_rms << '\n'
               << "linf_multirate_minus_global_m," << multirate_global_linf << '\n'
               << "rms_multirate_minus_global_m," << multirate_global_rms << '\n';
-    return cellular.completed
+    return explicit_fv.completed
         && (nonlocal_fraction != 0.0 || multirate.completed)
         && newton.converged ? 0 : 1;
 }

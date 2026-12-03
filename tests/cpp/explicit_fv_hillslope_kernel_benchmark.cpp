@@ -1,6 +1,6 @@
-// cellular_hillslope_kernel_benchmark.cpp
+// explicit_fv_hillslope_kernel_benchmark.cpp
 //
-// Repeated thread-scaling benchmark for the global cellular kernel only.
+// Repeated thread-scaling benchmark for the global explicit finite-volume kernel only.
 
 #include <algorithm>
 #include <chrono>
@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "../../src/core/lsdtt_data_loader.hpp"
-#include "../../src/cpu/lsdtt_hillslope_cellular_cpu.hpp"
+#include "../../src/cpu/lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../../src/cpu/lsdtt_raster_cpu.hpp"
 
 namespace
@@ -32,7 +32,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2 || argc > 7)
     {
-        std::cerr << "usage: cellular-hillslope-kernel-benchmark DEM [D] [Sc] [dt] [cfl_safety] [repeats]\n";
+        std::cerr << "usage: explicit-fv-hillslope-kernel-benchmark DEM [D] [Sc] [dt] [cfl_safety] [repeats]\n";
         return 2;
     }
     const double D = argc > 2 ? std::stod(argv[2]) : 0.0334694388;
@@ -50,27 +50,27 @@ int main(int argc, char** argv)
     double reference_fingerprint = 0.0;
     for (int threads : {1, 2, 4, 8, 16})
     {
-        lsdtt::lsdtt_hillslope_cellular_options options;
+        lsdtt::lsdtt_hillslope_explicit_fv_options options;
         options.D = D;
         options.Sc = Sc;
         options.r_match = 0.85;
         options.cfl_safety = safety;
         options.boundary_conditions = "opop";
         options.n_threads = threads;
-        lsdtt::lsdtt_hillslope_cellular_workspace workspace;
+        lsdtt::lsdtt_hillslope_explicit_fv_workspace workspace;
 
         // Warm allocation and instruction/data paths before timing.
-        const auto warm = lsdtt::compute_hillslope_cellular_transport(
+        const auto warm = lsdtt::compute_hillslope_explicit_fv_transport(
             dem, {}, dt, options, &workspace);
         if (!warm.completed) return 1;
 
         std::vector<double> times;
         times.reserve(static_cast<std::size_t>(repeats));
-        lsdtt::lsdtt_hillslope_cellular_result result;
+        lsdtt::lsdtt_hillslope_explicit_fv_result result;
         for (int repeat = 0; repeat < repeats; ++repeat)
         {
             const auto start = clock_type::now();
-            result = lsdtt::compute_hillslope_cellular_transport(
+            result = lsdtt::compute_hillslope_explicit_fv_transport(
                 dem, {}, dt, options, &workspace);
             times.push_back(std::chrono::duration<double, std::milli>(
                 clock_type::now() - start).count());

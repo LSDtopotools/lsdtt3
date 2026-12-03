@@ -61,17 +61,53 @@ class LandscapeModelTest(unittest.TestCase):
         )
 
     @pytest.mark.exact_solution
-    def test_cellular_model_reports_resolved_coupling(self):
-        """A cellular hillslope model reports hillslope model 'cellular' and coupling
+    def test_explicit_fv_model_reports_resolved_coupling(self):
+        """An explicit finite-volume hillslope model reports hillslope model 'roering_explicit_fv' and coupling
         regime 'coupled', and accepts set_forcing.
         """
         model = lsdtt3.LandscapeModel(
             self.dem, timestep_years=1.0, fluvial_method="none", uplift_rate=0.0,
-            hillslope_model="cellular", boundary_conditions="nnnn",
+            hillslope_model="roering_explicit_fv", boundary_conditions="nnnn",
         )
-        self.assertEqual(model.hillslope_model, "cellular")
+        self.assertEqual(model.hillslope_model, "roering_explicit_fv")
         self.assertEqual(model.coupling_regime, "coupled")
         model.set_forcing(1.0e-4, baselevel_fall_rate=2.0e-4)
+
+    @pytest.mark.characterisation
+    def test_hillslope_model_defaults_match_lsdtt_lem(self):
+        """The defaults follow lsdtt-lem: auto is linear_implicit with the source
+        coupling scheme, nonlinear_hillslopes selects roering_explicit_fv, a model
+        named after a law keeps it, and rkl2 is refused where lsdtt-lem refuses it.
+        """
+        base = dict(timestep_years=10.0, fluvial_method="none", uplift_rate=1.0e-4,
+                    boundary_conditions="nnon", n_threads=1)
+        model = lsdtt3.LandscapeModel(self.dem, **base)
+        self.assertEqual(model.hillslope_model, "linear_implicit")
+        self.assertEqual(model.hillslope_coupling_scheme, "source")
+        nonlinear = lsdtt3.LandscapeModel(self.dem, nonlinear_hillslopes=True, **base)
+        self.assertEqual(nonlinear.hillslope_model, "roering_explicit_fv")
+        self.assertEqual(
+            lsdtt3.LandscapeModel(self.dem, hillslope_model="roering_implicit", **base).hillslope_model,
+            "roering_implicit")
+        self.assertEqual(
+            lsdtt3.LandscapeModel(self.dem, hillslope_model="none", **base).hillslope_model, "none")
+        with self.assertRaises(ValueError):
+            lsdtt3.LandscapeModel(self.dem, hillslope_model="roering_implicit",
+                                  explicit_fv_integrator="rkl2", **base)
+        with self.assertRaises(ValueError):
+            lsdtt3.LandscapeModel(self.dem, hillslope_model="cidre",
+                                  hillslope_coupling_scheme="source", **base)
+        with self.assertRaises(ValueError):
+            lsdtt3.LandscapeModel(self.dem, explicit_fv_integrator="rk4", **base)
+        # rkl2 and ftcs integrate the same law, so they agree closely on a smooth hill.
+        ftcs = lsdtt3.LandscapeModel(self.dem, nonlinear_hillslopes=True,
+                                     explicit_fv_integrator="ftcs", **base)
+        rkl2 = lsdtt3.LandscapeModel(self.dem, nonlinear_hillslopes=True,
+                                     explicit_fv_integrator="rkl2", **base)
+        a = ftcs.run(3).elevation.to_numpy()
+        b = rkl2.run(3).elevation.to_numpy()
+        self.assertLess(float(np.max(np.abs(a - b))), 1.0e-3)
+        self.assertGreater(float(np.max(np.abs(a - self.dem.to_numpy()))), 1.0e-4)
 
     @pytest.mark.exact_solution
     @pytest.mark.characterisation

@@ -5,4 +5,4 @@ write_path: __WRITE_PATH__
 write_fname: badcellparticles
 enable_hillslope_transport: true
 hillslope_model: roering_implicit
-enable_cellular_particles: true
+enable_hillslope_particles: true

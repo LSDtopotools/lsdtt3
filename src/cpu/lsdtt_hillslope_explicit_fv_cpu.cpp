@@ -1,4 +1,4 @@
-// lsdtt_hillslope_cellular_cpu.cpp
+// lsdtt_hillslope_explicit_fv_cpu.cpp
 //
 // Part of lsdtt3 -- https://github.com/LSDtopotools/lsdtt3
 //
@@ -7,7 +7,7 @@
 // Released under the GNU Affero General Public Licence v3 or later (AGPL-3.0-or-later)
 // See LICENSE file or https://www.gnu.org/licenses/agpl-3.0.html
 
-#include "lsdtt_hillslope_cellular_cpu.hpp"
+#include "lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "../utils/lsdtt_grid_neighbours.hpp"
 #include "../utils/lsdtt_random.hpp"
 #include "../utils/lsdtt_thread_utils.hpp"
@@ -22,6 +22,7 @@
 #include <omp.h>
 #endif
 
+#include "lsdtt_hillslope_explicit_fv_kernel_cpu.hpp"
 #include "lsdtt_hillslope_operator_cpu.hpp"
 
 namespace lsdtt
@@ -29,37 +30,9 @@ namespace lsdtt
 namespace
 {
 
-double mobility(double r, double r_match)
-{
-    if (r <= r_match) return 1.0 / (1.0 - r * r);
-    const double d = 1.0 - r_match * r_match;
-    const double m = 1.0 / d;
-    const double mp = 2.0 * r_match / (d * d);
-    return m + mp * (r - r_match);
-}
-
-double flux_tangent(double r, double r_match)
-{
-    if (r <= r_match)
-    {
-        const double d = 1.0 - r * r;
-        return (1.0 + r * r) / (d * d);
-    }
-    const double d = 1.0 - r_match * r_match;
-    const double mp = 2.0 * r_match / (d * d);
-    return mobility(r, r_match) + r * mp;
-}
-
-struct face_scan
-{
-    long active = 0;
-    long r70 = 0;
-    long r80 = 0;
-    long r85 = 0;
-    long r100 = 0;
-    double max_r = 0.0;
-    double max_tangent = 1.0;
-};
+using explicit_fv::face_scan;
+using explicit_fv::flux_tangent;
+using explicit_fv::mobility;
 
 using random::splitmix64;   // src/utils/lsdtt_random.hpp
 
@@ -124,50 +97,230 @@ lsdtt_hillslope_particle_tracker seed_sparse_hillslope_particles(
     return out;
 }
 
-lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
+const char* name_of(explicit_fv_integrator i) noexcept
+{
+    switch (i)
+    {
+        case explicit_fv_integrator::ftcs:      return "ftcs";
+        case explicit_fv_integrator::rkl2:      return "rkl2";
+        case explicit_fv_integrator::automatic: return "auto";
+    }
+    return "unknown";
+}
+
+explicit_fv_integrator parse_explicit_fv_integrator(const std::string& name)
+{
+    if (name == "ftcs") return explicit_fv_integrator::ftcs;
+    if (name == "rkl2") return explicit_fv_integrator::rkl2;
+    if (name == "auto") return explicit_fv_integrator::automatic;
+    throw std::invalid_argument("unrecognised explicit finite-volume integrator '" + name
+                                + "' - expected one of: ftcs, rkl2, auto");
+}
+
+namespace
+{
+
+// -----------------------------------------------------------------------------
+// Second-order Runge-Kutta-Legendre super-time-stepping (Meyer, Balsara & Aslam
+// 2014, J. Comput. Phys. 257). A superstep of s stages (s odd) is stable up to
+//
+//     tau = dt_expl (s^2 + s - 2) / 4,    dt_expl = h^2 / (4 D T)
+//
+// with T the largest flux tangent, so s rate evaluations cover about s/4 times the
+// interval that s forward-Euler substeps would.
+//
+// T is known only at the start of a superstep, so the limit is tested again with the
+// T of every stage, and a superstep that outgrows it is abandoned and halved. The
+// test must cover the stages: where slopes steepen during a superstep the middle
+// stages can be unstable, and the continued flux law lets them grow without bound.
+//
+// Stability does not bound the ERROR: one superstep can cover longer than the
+// terrain's own response time. Each is therefore also tested against
+// rkl2_error_tol with the estimate
+//
+//     e = (12 (y0 - y1) + 6 tau (L0 + L1)) / 15
+//
+// of Sommeijer, Shampine & Verwer (1998, J. Comput. Appl. Math. 88), which needs only
+// the states and rates at the two ends. It is O(tau^3), as the error of a
+// second-order superstep is. The next superstep is at most twice the last. A fixed cell moves at its (constant) source rate, which
+// the stage recurrence integrates exactly.
+//
+// ws.elevation holds the state on entry and exit, and ws.q_* its fluxes on entry.
+// Returns the time left over, which is non-zero only if max_substeps is reached.
+// -----------------------------------------------------------------------------
+double advance_rkl2(const explicit_fv::kernel& kernel,
+                    lsdtt_hillslope_explicit_fv_workspace& ws,
+                    const face_scan& initial, double dt_total, double h,
+                    const lsdtt_hillslope_explicit_fv_options& options,
+                    lsdtt_hillslope_explicit_fv_result& result)
+{
+    const std::size_t n = ws.elevation.size();
+    const long long nll = static_cast<long long>(n);
+    const int n_threads = resolve_thread_count(options.n_threads);
+#ifndef _OPENMP
+    (void)n_threads;
+#endif
+    const int max_stages = options.rkl2_max_stages - (options.rkl2_max_stages % 2 == 0);
+    auto factor = [](int s) { return (static_cast<double>(s) * s + s - 2.0) / 4.0; };
+    auto b = [](int j) { return j < 2 ? 1.0 / 3.0
+                                      : (static_cast<double>(j) * j + j - 2.0) / (2.0 * j * (j + 1.0)); };
+    auto limit = [&](double tangent) { return h * h / (4.0 * options.D * tangent); };
+
+    ws.rate_start.resize(n);
+    ws.rate_stage.resize(n);
+    ws.stage_old.resize(n);
+    std::vector<double>& y0 = ws.elevation;         // state at the start of the superstep
+    std::vector<double>& older = ws.stage_old;      // Y_{j-2}, then overwritten by Y_j
+    std::vector<double>& newer = ws.elevation_new;  // Y_{j-1}
+    std::vector<double>& L0 = ws.rate_start;
+    std::vector<double>& L = ws.rate_stage;
+
+    auto evaluate = [&](const std::vector<double>& z, std::vector<double>& out) -> double
+    {
+        const face_scan f = kernel.fluxes(z.data(), ws.q_east.data(), ws.q_south.data(), false);
+        kernel.rate(ws.q_east.data(), ws.q_south.data(), out.data());
+        ++result.n_rate_evaluations;
+        result.n_face_evaluations += initial.active;
+        return f.max_tangent;
+    };
+
+    kernel.rate(ws.q_east.data(), ws.q_south.data(), L0.data());
+    ++result.n_rate_evaluations;
+    result.n_face_evaluations += initial.active;
+    double tangent = initial.max_tangent;
+    double remaining = dt_total;
+    const double tol = options.rkl2_error_tol;
+    double growth_limit = std::numeric_limits<double>::infinity();
+
+    while (remaining > 0.0 && result.n_substeps + result.n_rejected_supersteps
+                                  < options.max_substeps)
+    {
+        const double reach = options.cfl_safety * limit(tangent);
+        const double tau = std::min({remaining, reach * factor(max_stages), growth_limit});
+        if (!(tau > 0.0) || !std::isfinite(tau)) break;
+        int s = 3;
+        while (s < max_stages && reach * factor(s) < tau) s += 2;
+
+        const double w1 = 4.0 / (static_cast<double>(s) * s + s - 2.0);
+        const double mu1 = tau * w1 / 3.0;
+#ifdef _OPENMP
+        #pragma omp parallel for simd schedule(static) num_threads(n_threads)
+#endif
+        for (long long i = 0; i < nll; ++i)
+        {
+            older[i] = y0[i];
+            newer[i] = y0[i] + mu1 * L0[i];
+        }
+        bool stable = true;
+        for (int j = 2; j <= s && stable; ++j)
+        {
+            const double mu = (2.0 * j - 1.0) / j * b(j) / b(j - 1);
+            const double nu = -(j - 1.0) / j * b(j) / b(j - 2);
+            const double mt = mu * w1 * tau;
+            const double gt = -(1.0 - b(j - 1)) * mt;
+            const double c0 = 1.0 - mu - nu;
+            const double stage_tangent = kernel.stage_pass(
+                newer.data(), older.data(), y0.data(), L0.data(), {mu, nu, c0, mt, gt});
+            ++result.n_rate_evaluations;
+            result.n_face_evaluations += initial.active;
+            stable = tau <= limit(stage_tangent) * factor(s);
+            older.swap(newer);
+        }
+
+        double end_tangent = 0.0;
+        if (stable)
+        {
+            end_tangent = evaluate(newer, L);
+            stable = tau <= limit(end_tangent) * factor(s);
+        }
+
+        const std::vector<double>& src = kernel.source();
+        const std::vector<double>& solved = kernel.solved();
+        double exported = 0.0, error = 0.0;
+        if (stable)
+        {
+#ifdef _OPENMP
+            #pragma omp parallel for simd schedule(static) num_threads(n_threads) reduction(+:exported) reduction(max:error)
+#endif
+            for (long long i = 0; i < nll; ++i)
+            {
+                exported += solved[i] * (y0[i] + src[i] * tau - newer[i]);
+                const double e = std::fabs(12.0 * (y0[i] - newer[i]) + 6.0 * tau * (L0[i] + L[i]));
+                error = e > error ? e : error;
+            }
+            error /= 15.0;
+        }
+        const bool accurate = !(tol > 0.0) || error <= tol;
+        const double wanted = (tol > 0.0 && error > 0.0) ? 0.8 * std::cbrt(tol / error) : 2.0;
+        if (!stable || !std::isfinite(exported) || !accurate)
+        {
+            ++result.n_rejected_supersteps;
+            if (stable && std::isfinite(exported)) ++result.n_rejected_for_error;
+            growth_limit = tau * (accurate ? 0.5 : std::max(0.1, std::min(0.8, wanted)));
+            continue;                               // y0, L0 and tangent are unchanged
+        }
+        result.net_dirichlet_export_volume += exported * h * h;
+
+        y0.swap(newer);
+        L0.swap(L);
+        tangent = end_tangent;
+        growth_limit = tau * std::max(0.5, std::min(2.0, wanted));
+        result.max_error_estimate = std::max(result.max_error_estimate, error);
+        ++result.n_substeps;
+        result.max_stages = std::max(result.max_stages, s);
+        result.min_substep = std::min(result.min_substep, tau);
+        result.max_substep = std::max(result.max_substep, tau);
+        remaining = tau >= remaining * (1.0 - 1e-12) ? 0.0 : remaining - tau;
+    }
+    return remaining;
+}
+
+} // namespace
+
+lsdtt_hillslope_explicit_fv_result compute_hillslope_explicit_fv_transport(
     const lsdtt_raster_cpu& dem,
     const std::vector<std::uint8_t>& is_channel,
     double dt_total,
-    const lsdtt_hillslope_cellular_options& options,
-    lsdtt_hillslope_cellular_workspace* workspace,
+    const lsdtt_hillslope_explicit_fv_options& options,
+    lsdtt_hillslope_explicit_fv_workspace* workspace,
     lsdtt_hillslope_particle_tracker* tracker)
 {
     if (!(options.D > 0.0) || !std::isfinite(options.D))
-        throw std::invalid_argument("cellular hillslope D must be finite and > 0");
+        throw std::invalid_argument("explicit finite-volume hillslope D must be finite and > 0");
     if (!std::isfinite(options.U))
-        throw std::invalid_argument("cellular hillslope U must be finite");
+        throw std::invalid_argument("explicit finite-volume hillslope U must be finite");
     if (!(options.Sc > 0.0) || !std::isfinite(options.Sc))
-        throw std::invalid_argument("cellular hillslope Sc must be finite and > 0");
+        throw std::invalid_argument("explicit finite-volume hillslope Sc must be finite and > 0");
     if (!(options.r_match > 0.0 && options.r_match < 1.0))
-        throw std::invalid_argument("cellular hillslope r_match must be in (0, 1)");
+        throw std::invalid_argument("explicit finite-volume hillslope r_match must be in (0, 1)");
     if (!(options.cfl_safety > 0.0 && options.cfl_safety <= 1.0))
-        throw std::invalid_argument("cellular hillslope cfl_safety must be in (0, 1]");
+        throw std::invalid_argument("explicit finite-volume hillslope cfl_safety must be in (0, 1]");
     if (!(options.nonlocal_fraction >= 0.0 && options.nonlocal_fraction <= 1.0))
-        throw std::invalid_argument("cellular hillslope nonlocal_fraction must be in [0, 1]");
+        throw std::invalid_argument("explicit finite-volume hillslope nonlocal_fraction must be in [0, 1]");
     if (!(options.nonlocal_activation_ratio >= 0.0
           && options.nonlocal_activation_ratio < 1.0))
-        throw std::invalid_argument("cellular hillslope nonlocal activation must be in [0, 1)");
+        throw std::invalid_argument("explicit finite-volume hillslope nonlocal activation must be in [0, 1)");
     if (!(options.nonlocal_deposition_probability > 0.0
           && options.nonlocal_deposition_probability <= 1.0))
-        throw std::invalid_argument("cellular hillslope deposition probability must be in (0, 1]");
+        throw std::invalid_argument("explicit finite-volume hillslope deposition probability must be in (0, 1]");
     if (options.nonlocal_fraction > 0.0 && options.nonlocal_max_hops < 2)
-        throw std::invalid_argument("cellular hillslope nonlocal_max_hops must be >= 2");
+        throw std::invalid_argument("explicit finite-volume hillslope nonlocal_max_hops must be >= 2");
     if (!(dt_total >= 0.0) || !std::isfinite(dt_total))
-        throw std::invalid_argument("cellular hillslope dt_total must be finite and >= 0");
+        throw std::invalid_argument("explicit finite-volume hillslope dt_total must be finite and >= 0");
     if (options.max_substeps <= 0)
-        throw std::invalid_argument("cellular hillslope max_substeps must be > 0");
+        throw std::invalid_argument("explicit finite-volume hillslope max_substeps must be > 0");
     if (tracker)
     {
         const std::size_t np = tracker->size();
         if (tracker->cell.size() != np || tracker->weight.size() != np
             || tracker->source_id.size() != np || tracker->age.size() != np
             || tracker->distance_cells.size() != np || tracker->status.size() != np)
-            throw std::invalid_argument("cellular particle tracker array size mismatch");
+            throw std::invalid_argument("explicit finite-volume particle tracker array size mismatch");
         if (!(tracker->mixing_depth > 0.0) || !std::isfinite(tracker->mixing_depth))
-            throw std::invalid_argument("cellular particle mixing depth must be finite and > 0");
+            throw std::invalid_argument("explicit finite-volume particle mixing depth must be finite and > 0");
         for (std::int64_t cell : tracker->cell)
             if (cell < 0 || static_cast<std::size_t>(cell) >= dem.get_data().size())
-                throw std::invalid_argument("cellular particle cell index out of range");
+                throw std::invalid_argument("explicit finite-volume particle cell index out of range");
     }
 
     const lsdtt_raster_meta& meta = dem.get_meta();
@@ -175,13 +328,37 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
     const int nc = meta.n_cols;
     const std::size_t n = static_cast<std::size_t>(nr) * nc;
     if (!is_channel.empty() && is_channel.size() != n)
-        throw std::invalid_argument("cellular hillslope channel mask size mismatch");
+        throw std::invalid_argument("explicit finite-volume hillslope channel mask size mismatch");
+    if (options.integrator != explicit_fv_integrator::ftcs)
+    {
+        if (!(options.rkl2_error_tol >= 0.0) || !std::isfinite(options.rkl2_error_tol))
+            throw std::invalid_argument("explicit finite-volume rkl2_error_tol must be finite and >= 0");
+        if (options.rkl2_max_stages < 3)
+            throw std::invalid_argument("explicit finite-volume rkl2_max_stages must be >= 3");
+        if (options.integrator == explicit_fv_integrator::rkl2
+            && (options.nonlocal_fraction > 0.0 || tracker))
+            throw std::invalid_argument("explicit finite-volume rkl2 is not available with "
+                                        "nonlocal transport or particle tracking");
+    }
+    const double* const rate = options.source_rate.empty()
+        ? nullptr : options.source_rate.data();
+    if (rate)
+    {
+        if (options.source_rate.size() != n)
+            throw std::invalid_argument("explicit finite-volume hillslope source_rate size mismatch");
+        for (std::size_t i = 0; i < n; ++i)
+            if (dem.get_mask()[i] && !std::isfinite(rate[i]))
+                throw std::invalid_argument("explicit finite-volume hillslope source_rate must be finite");
+        if (options.nonlocal_fraction > 0.0 || tracker)
+            throw std::invalid_argument("explicit finite-volume hillslope source_rate is not available with "
+                                        "nonlocal transport or particle tracking");
+    }
 
     const lsdtt_hillslope_domain dom = lsdtt_hillslope_domain::make(
         nr, nc, options.boundary_conditions, dem.get_mask());
     if ((dom.bc_n == 'p') != (dom.bc_s == 'p')
         || (dom.bc_e == 'p') != (dom.bc_w == 'p'))
-        throw std::invalid_argument("cellular hillslope periodic boundaries must be paired");
+        throw std::invalid_argument("explicit finite-volume hillslope periodic boundaries must be paired");
 
     // The thread count goes on the parallel loops (num_threads clauses); the
     // process-wide OpenMP setting is left alone (decision D4).
@@ -190,8 +367,8 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
     (void)n_omp_threads;
 #endif
 
-    lsdtt_hillslope_cellular_workspace local;
-    lsdtt_hillslope_cellular_workspace& ws = workspace ? *workspace : local;
+    lsdtt_hillslope_explicit_fv_workspace local;
+    lsdtt_hillslope_explicit_fv_workspace& ws = workspace ? *workspace : local;
     ws.elevation.resize(n);
 #ifdef _OPENMP
     #pragma omp parallel for schedule(static) num_threads(n_omp_threads)
@@ -219,7 +396,21 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
     const bool periodic_ew = dom.bc_e == 'p' && dom.bc_w == 'p';
     const bool periodic_ns = dom.bc_n == 'p' && dom.bc_s == 'p';
 
-    auto compute_faces = [&](bool write_flux, bool collect_diagnostics) -> face_scan
+    std::vector<std::uint8_t> fixed_cells(n);
+    for (int r = 0; r < nr; ++r)
+        for (int c = 0; c < nc; ++c)
+        {
+            const std::size_t i = dom.index(r, c);
+            fixed_cells[i] = fixed(i, r, c) ? 1u : 0u;
+        }
+    const explicit_fv::kernel kernel(
+        dom, meta.cell_size, options.D, options.Sc, options.r_match, options.U, rate,
+        std::move(fixed_cells), n_omp_threads);
+    std::fill(ws.q_east.begin(), ws.q_east.end(), 0.0);
+    std::fill(ws.q_south.begin(), ws.q_south.end(), 0.0);
+
+    // Nonlocal transport splits the flux of each face, which the kernel does not do.
+    auto compute_faces_nonlocal = [&](bool write_flux, bool collect_diagnostics) -> face_scan
     {
         long active = 0, r70 = 0, r80 = 0, r85 = 0, r100 = 0;
         double max_r = 0.0, max_tangent = 1.0;
@@ -345,11 +536,26 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
         return {active, r70, r80, r85, r100, max_r, max_tangent};
     };
 
-    lsdtt_hillslope_cellular_result result;
+    auto compute_faces = [&](bool write_flux, bool collect_diagnostics) -> face_scan
+    {
+        return nonlocal_enabled
+            ? compute_faces_nonlocal(write_flux, collect_diagnostics)
+            : kernel.fluxes(ws.elevation.data(), ws.q_east.data(), ws.q_south.data(),
+                            collect_diagnostics);
+    };
+
+    lsdtt_hillslope_explicit_fv_result result;
     result.min_substep = dt_total > 0.0
         ? std::numeric_limits<double>::infinity() : 0.0;
 
     const face_scan initial = compute_faces(dt_total > 0.0, true);
+    // automatic: FTCS while it needs no more than three substeps (an RKL2 superstep
+    // costs at least three evaluations), judged at the start of the interval.
+    const double initial_stable_dt = options.cfl_safety * meta.cell_size * meta.cell_size
+                                   / (4.0 * options.D * initial.max_tangent);
+    const bool use_rkl2 = options.integrator == explicit_fv_integrator::rkl2
+        || (options.integrator == explicit_fv_integrator::automatic
+            && !nonlocal_enabled && !tracker && dt_total > 3.0 * initial_stable_dt);
     result.initial_active_faces = initial.active;
     result.initial_faces_r70 = initial.r70;
     result.initial_faces_r80 = initial.r80;
@@ -359,9 +565,17 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
 
     double remaining = dt_total;
     face_scan scan = initial;
-    while (remaining > 0.0 && result.n_substeps < options.max_substeps)
+
+    if (use_rkl2 && remaining > 0.0)
+    {
+        result.used_rkl2 = true;
+        remaining = advance_rkl2(kernel, ws, initial, dt_total, meta.cell_size, options, result);
+    }
+
+    while (remaining > 0.0 && !use_rkl2 && result.n_substeps < options.max_substeps)
     {
         if (result.n_substeps > 0) scan = compute_faces(true, false);
+        ++result.n_rate_evaluations;
         result.n_face_evaluations += initial.active;
 
         const double stable_dt = options.cfl_safety * meta.cell_size * meta.cell_size
@@ -371,33 +585,9 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
         result.min_substep = std::min(result.min_substep, dt);
         result.max_substep = std::max(result.max_substep, dt);
 
-        double exported_height_sum = 0.0;
-#ifdef _OPENMP
-        #pragma omp parallel for schedule(static) num_threads(n_omp_threads) reduction(+:exported_height_sum)
-#endif
-        for (long long flat = 0; flat < static_cast<long long>(n); ++flat)
-        {
-            const std::size_t i = static_cast<std::size_t>(flat);
-            const int r = static_cast<int>(flat / nc);
-            const int c = static_cast<int>(flat % nc);
-            ws.elevation_new[i] = ws.elevation[i];
-            if (fixed(i, r, c)) continue;
-
-            const double qe = ws.q_east[i];
-            const double qs = ws.q_south[i];
-            const double qw = c > 0
-                ? ws.q_east[i - 1]
-                : (periodic_ew ? ws.q_east[static_cast<std::size_t>(r) * nc + nc - 1] : 0.0);
-            const double qn = r > 0
-                ? ws.q_south[i - static_cast<std::size_t>(nc)]
-                : (periodic_ns ? ws.q_south[static_cast<std::size_t>(nr - 1) * nc + c] : 0.0);
-            ws.elevation_new[i] += dt * (options.U + (qw - qe + qn - qs) / meta.cell_size);
-            // Sum the small per-cell balance rather than subtracting two large
-            // whole-domain elevation sums. The latter loses precision even
-            // though every internal face is exactly equal and opposite.
-            exported_height_sum += ws.elevation[i] + options.U * dt
-                                 - ws.elevation_new[i];
-        }
+        double exported_height_sum = kernel.step(
+            ws.elevation.data(), ws.q_east.data(), ws.q_south.data(), dt,
+            ws.elevation_new.data());
 
         // Route only the split excess flux nonlocally. Routing reads the old
         // substep field and applies transfers to elevation_new in stable flat
@@ -733,42 +923,44 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport(
     return result;
 }
 
-lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport_multirate(
+lsdtt_hillslope_explicit_fv_result compute_hillslope_explicit_fv_transport_multirate(
     const lsdtt_raster_cpu& dem,
     const std::vector<std::uint8_t>& is_channel,
     double dt_total,
-    const lsdtt_hillslope_cellular_options& options,
-    lsdtt_hillslope_cellular_workspace* workspace)
+    const lsdtt_hillslope_explicit_fv_options& options,
+    lsdtt_hillslope_explicit_fv_workspace* workspace)
 {
     if (!(options.D > 0.0) || !std::isfinite(options.D))
-        throw std::invalid_argument("cellular multirate D must be finite and > 0");
+        throw std::invalid_argument("explicit finite-volume multirate D must be finite and > 0");
+    if (!options.source_rate.empty())
+        throw std::invalid_argument("explicit finite-volume multirate does not support source_rate");
     if (options.U != 0.0)
-        throw std::invalid_argument("cellular multirate requires U=0; uplift is a separate LEM process");
+        throw std::invalid_argument("explicit finite-volume multirate requires U=0; uplift is a separate LEM process");
     if (options.nonlocal_fraction != 0.0)
-        throw std::invalid_argument("cellular multirate does not support nonlocal transport");
+        throw std::invalid_argument("explicit finite-volume multirate does not support nonlocal transport");
     if (!(options.Sc > 0.0) || !std::isfinite(options.Sc))
-        throw std::invalid_argument("cellular multirate Sc must be finite and > 0");
+        throw std::invalid_argument("explicit finite-volume multirate Sc must be finite and > 0");
     if (!(options.r_match > 0.0 && options.r_match < 1.0))
-        throw std::invalid_argument("cellular multirate r_match must be in (0, 1)");
+        throw std::invalid_argument("explicit finite-volume multirate r_match must be in (0, 1)");
     if (!(options.cfl_safety > 0.0 && options.cfl_safety <= 1.0))
-        throw std::invalid_argument("cellular multirate cfl_safety must be in (0, 1]");
+        throw std::invalid_argument("explicit finite-volume multirate cfl_safety must be in (0, 1]");
     if (!(dt_total >= 0.0) || !std::isfinite(dt_total))
-        throw std::invalid_argument("cellular multirate dt_total must be finite and >= 0");
+        throw std::invalid_argument("explicit finite-volume multirate dt_total must be finite and >= 0");
     if (options.max_multirate_level < 0 || options.max_multirate_level > 20)
-        throw std::invalid_argument("cellular multirate level must be in [0, 20]");
+        throw std::invalid_argument("explicit finite-volume multirate level must be in [0, 20]");
 
     const lsdtt_raster_meta& meta = dem.get_meta();
     const int nr = meta.n_rows;
     const int nc = meta.n_cols;
     const std::size_t n = static_cast<std::size_t>(nr) * nc;
     if (!is_channel.empty() && is_channel.size() != n)
-        throw std::invalid_argument("cellular multirate channel mask size mismatch");
+        throw std::invalid_argument("explicit finite-volume multirate channel mask size mismatch");
 
     const lsdtt_hillslope_domain dom = lsdtt_hillslope_domain::make(
         nr, nc, options.boundary_conditions, dem.get_mask());
     if ((dom.bc_n == 'p') != (dom.bc_s == 'p')
         || (dom.bc_e == 'p') != (dom.bc_w == 'p'))
-        throw std::invalid_argument("cellular multirate periodic boundaries must be paired");
+        throw std::invalid_argument("explicit finite-volume multirate periodic boundaries must be paired");
 
     // The thread count goes on the parallel loops (num_threads clauses); the
     // process-wide OpenMP setting is left alone (decision D4).
@@ -777,8 +969,8 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport_multirate(
     (void)n_omp_threads;
 #endif
 
-    lsdtt_hillslope_cellular_workspace local;
-    lsdtt_hillslope_cellular_workspace& ws = workspace ? *workspace : local;
+    lsdtt_hillslope_explicit_fv_workspace local;
+    lsdtt_hillslope_explicit_fv_workspace& ws = workspace ? *workspace : local;
     ws.elevation.assign(dem.get_data().begin(), dem.get_data().end());
     ws.edge_a.clear();
     ws.edge_b.clear();
@@ -839,7 +1031,7 @@ lsdtt_hillslope_cellular_result compute_hillslope_cellular_transport_multirate(
     const std::size_t ne = ws.edge_a.size();
     ws.edge_level.resize(ne, 0u);
     ws.edge_transfer.resize(ne, 0.0);
-    lsdtt_hillslope_cellular_result result;
+    lsdtt_hillslope_explicit_fv_result result;
     result.initial_active_faces = static_cast<long>(ne);
     if (dt_total == 0.0)
     {

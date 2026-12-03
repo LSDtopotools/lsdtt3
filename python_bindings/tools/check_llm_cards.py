@@ -242,7 +242,7 @@ def main() -> int:
 
     landscape = lsdtt3.helper_for_llm("landscape")
     assert "coupling_regime='automatic'|'coupled'|'channels_as_boundaries'" in landscape
-    assert "hillslope_model='none'|'linear'|'roering'|'roering_implicit'|'cidre'|'adi'|'cellular'" in landscape
+    assert "hillslope_model='auto'|'none'|'linear_implicit'|'roering_explicit_fv'|'roering_implicit'|'adi'|'cidre'|'linear'|'roering'" in landscape
     assert "L.step(compute_erosion_rate=False)" in landscape
     assert "L.run(n_steps,compute_erosion_rate=False)" in landscape
     assert "dt_years" not in landscape

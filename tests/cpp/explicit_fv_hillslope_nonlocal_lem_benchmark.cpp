@@ -1,4 +1,4 @@
-// cellular_hillslope_nonlocal_lem_benchmark.cpp
+// explicit_fv_hillslope_nonlocal_lem_benchmark.cpp
 // Repeated ten-step coupled-LEM overhead benchmark for P5.
 
 #include <algorithm>
@@ -47,7 +47,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2 || argc > 3)
     {
-        std::cerr << "usage: cellular-hillslope-nonlocal-lem-benchmark DEM [repeats]\n";
+        std::cerr << "usage: explicit-fv-hillslope-nonlocal-lem-benchmark DEM [repeats]\n";
         return 2;
     }
     const int repeats = argc > 2 ? std::max(3, std::stoi(argv[2])) : 5;
@@ -81,12 +81,12 @@ int main(int argc, char** argv)
         o.coupling_regime = lsdtt::hillslope_coupling_regime::coupled;
         o.hillslope_diffusivity = 0.0334694388f;
         o.critical_hillslope_slope = 0.8f;
-        o.hillslope_transport_model = "cellular";
-        o.cellular_r_match = 0.85; o.cellular_cfl_safety = 0.8;
-        o.cellular_nonlocal_fraction = c.fraction;
-        o.cellular_nonlocal_activation_ratio = 0.8;
-        o.cellular_nonlocal_deposition_probability = 0.5;
-        o.cellular_nonlocal_max_hops = c.hops;
+        o.hillslope_transport_model = "roering_explicit_fv";
+        o.explicit_fv_r_match = 0.85; o.explicit_fv_cfl_safety = 0.8;
+        o.explicit_fv_nonlocal_fraction = c.fraction;
+        o.explicit_fv_nonlocal_activation_ratio = 0.8;
+        o.explicit_fv_nonlocal_deposition_probability = 0.5;
+        o.explicit_fv_nonlocal_max_hops = c.hops;
         o.uplift_rate = 4e-4f;
         o.enable_d8_fluvial_erosion = false;
         o.enable_dinf_fluvial_erosion = true;
@@ -105,7 +105,7 @@ int main(int argc, char** argv)
             auto current = initial;
             auto options = options_for(configs[i]);
             lsdtt::lsdtt_hillslope_newton_workspace nws;
-            lsdtt::lsdtt_hillslope_cellular_workspace cws;
+            lsdtt::lsdtt_hillslope_explicit_fv_workspace cws;
             const auto start = clock_type::now();
             for (int step = 0; step < 10; ++step)
                 current = lsdtt::run_lem_step(

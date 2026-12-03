@@ -1,6 +1,6 @@
-// test_cellular_hillslope_constitutive.cpp
+// test_explicit_fv_hillslope_constitutive.cpp
 //
-// Phase P1 of the cellular hillslope transport work: test the proposed
+// Phase P1 of the explicit finite-volume hillslope transport work: test the proposed
 // soft-critical mobility without implementing a raster transport solver, and
 // turn its tangent modulus into an explicit whole-grid pass-cost envelope.
 
@@ -135,7 +135,7 @@ void write_cost_table(const std::filesystem::path& path,
 
 int main(int argc, char** argv)
 {
-    std::cout << "\n=== Soft-critical cellular constitutive law ===\n";
+    std::cout << "\n=== Soft-critical explicit finite-volume constitutive law ===\n";
 
     for (double rm : {0.80, 0.85, 0.90})
     {
@@ -232,8 +232,8 @@ int main(int argc, char** argv)
     const std::filesystem::path output_dir = argc > 1
         ? std::filesystem::path(argv[1]) : std::filesystem::path(".");
     std::filesystem::create_directories(output_dir);
-    write_law_table(output_dir / "cellular_hillslope_constitutive.csv");
-    write_cost_table(output_dir / "cellular_hillslope_cost_envelope.csv", cases);
+    write_law_table(output_dir / "explicit_fv_hillslope_constitutive.csv");
+    write_cost_table(output_dir / "explicit_fv_hillslope_cost_envelope.csv", cases);
     std::cout << "\nTables written to " << output_dir.string() << "\n";
     std::cout << (g_checks - g_failures) << " / " << g_checks
               << " checks passed\n";
