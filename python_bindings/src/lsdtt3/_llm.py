@@ -236,7 +236,8 @@ node_state: 0=outside/nodata,1=active,2=flux-only ghost,3=outlet; ghosts route p
 ! hydraulic routing is on z+h; stationary workflow fills h, not bed elevation.
 """,
     "landscape": """@landscape landscape evolution and hillslopes (sediment routing and landslides: topic sediment)
-L=LandscapeModel(dem:R,incision_threshold_specific_area=0,fluvial_method='d8'|'dinf'|'none',hillslope_model='none'|'linear'|'roering'|'roering_implicit'|'cidre'|'adi'|'roering_explicit_fv',coupling_regime='automatic'|'coupled'|'channels_as_boundaries',...)
+L=LandscapeModel(dem:R,incision_threshold_specific_area=0,fluvial_method='d8'|'dinf'|'none',hillslope_model='auto'|'none'|'linear_implicit'|'roering_explicit_fv'|'roering_implicit'|'adi'|'cidre'|'linear'|'roering',nonlinear_hillslopes=False,coupling_regime='automatic'|'coupled'|'channels_as_boundaries',explicit_fv_integrator='auto'|'ftcs'|'rkl2',hillslope_coupling_scheme='auto'|'split'|'source',...)
+auto=linear_implicit, or roering_explicit_fv (rkl2) if nonlinear_hillslopes; roering_* always nonlinear, linear_implicit/adi always linear (lsdtt-lem names)
 L.step(compute_erosion_rate=False)->LandscapeStepResult; L.run(n_steps,compute_erosion_rate=False)->LandscapeStepResult; L.set_forcing(uplift_rate,baselevel_fall_rate=0); L.elevation->R; L.time_years
 erodibility>0 (K=0 raises; use fluvial_method='none'); erodibility_field=R|ndarray(n_rows,n_cols) absolute K>0 on the DEM grid; L.set_erodibility_field(R|ndarray|None) next step; L.erodibility_field->R|None
 hillslope_transport_implicit(dem:R,channels:R,duration_years,diffusivity=0.001,uplift_rate=0,critical_slope=0.8,nonlinear=True,...)->HillslopeTransportResult (channels: 0/1 mask of fixed pixels)

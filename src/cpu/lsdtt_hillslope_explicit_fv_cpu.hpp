@@ -10,9 +10,10 @@
 // =============================================================================
 // lsdtt_hillslope_explicit_fv_cpu.hpp
 //
-// Experimental conservative face-transfer hillslope solver. This is the global
-// deterministic correctness oracle for explicit finite-volume hillslope transport;
-// it is not exposed through the LEM or CLI.
+// Conservative face-transfer hillslope solver for hillslope_model:
+// roering_explicit_fv in lsdtt-lem and LandscapeModel. It advances the fluxes with
+// forward Euler (ftcs) or Runge-Kutta-Legendre super-time-stepping (rkl2), and can
+// add bounded nonlocal transport and sparse Lagrangian particle tracing.
 // =============================================================================
 
 #ifndef LSDTT_HILLSLOPE_EXPLICIT_FV_CPU_HPP

@@ -484,7 +484,7 @@ int main()
             prev = e;
         }
         check(follows, "tolerances 1e-2 ... 1e-5 m give" + errors);
-        check(options().rkl2_error_tol == 1e-3 && lsdtt_lem_options().explicit_fv_rkl2_error_tol == 1e-3,
+        check(options().rkl2_error_tol == 1e-3 && lsdtt_lem_options().explicit_fv_rkl2_error_tolerance_metres == 1e-3,
               "1 mm is the default");
         // The estimate is third order in the superstep: it must fall eightfold.
         {
@@ -531,7 +531,7 @@ int main()
         check(!same_bits(f, k) && linf(f, k) < 0.01, "rkl2 is not ftcs, and close to it (" + num(linf(f, k)) + " m)");
         check(!same_bits(k, k9), "the stage limit reaches the solver");
         check(same_bits(a, k), "auto is rkl2 on this stiff step");
-        o.explicit_fv_rkl2_error_tol = 1e-5;
+        o.explicit_fv_rkl2_error_tolerance_metres = 1e-5;
         check(!same_bits(step(explicit_fv_integrator::rkl2, 25), k), "the tolerance reaches the solver");
     }
 

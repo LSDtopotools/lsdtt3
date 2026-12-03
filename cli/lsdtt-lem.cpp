@@ -385,14 +385,19 @@ int main(int argc, char* argv[])
 
     bool_default_map["enable_hillslope_transport"] = false;
     help_map["enable_hillslope_transport"] = {"bool","false",
-        "Enable Cidre hillslope diffusion.",
-        "",
+        "Enable hillslope transport.",
+        "The flux law is chosen by enable_nonlinear_hillslopes and the solver by hillslope_model; "
+        "by default linear diffusion solved by backward Euler.",
         "Process switches", "switch", ""};
 
     bool_default_map["enable_nonlinear_hillslopes"] = false;
     help_map["enable_nonlinear_hillslopes"] = {"bool","false",
-        "Use nonlinear transport (Roering 1999 or Carretier et al. 2016 depending on hillslope_model).",
-        "Requires enable_hillslope_transport.",
+        "Use the nonlinear (Roering et al. 1999) hillslope flux law instead of linear diffusion.",
+        "Requires enable_hillslope_transport. With hillslope_model: auto it picks the solver: "
+        "linear_implicit when false, roering_explicit_fv (rkl2 integrator) when true. It also sets "
+        "the law for cidre. Models named after a law ignore it: roering_implicit and "
+        "roering_explicit_fv are always nonlinear, linear_implicit and adi always linear. In a "
+        "steady-state solve it is read only for cidre; linear and roering set the flag themselves.",
         "Process switches", "switch", ""};
 
     bool_default_map["critical_slope_clamp_only"] = false;
@@ -537,17 +542,22 @@ int main(int argc, char* argv[])
         "the LINEAR optimum and diverges.",
         "Process switches", "switch", ""};
 
-    string_default_map["hillslope_model"] = "cidre";
-    help_map["hillslope_model"] = {"string","cidre",
-        "Hillslope transport model: roering_explicit_fv, roering_implicit, cidre, or adi.",
-        "roering_explicit_fv: conservative soft-critical face transfers with optional bounded "
+    string_default_map["hillslope_model"] = "auto";
+    help_map["hillslope_model"] = {"string","auto",
+        "Hillslope transport model: auto, linear_implicit, roering_explicit_fv, roering_implicit, "
+        "adi, or cidre.",
+        "auto: linear_implicit, or roering_explicit_fv when enable_nonlinear_hillslopes is true. "
+        "linear_implicit: linear diffusion D*grad^2z by backward Euler (Newton, which for a "
+        "linear law is one solve per step, with the factorisation reused at a fixed timestep). "
+        "roering_explicit_fv: Roering (1999) nonlinear law by conservative soft-critical face "
+        "transfers, integrated by explicit_fv_integrator (default auto, which uses rkl2), with "
+        "optional bounded "
         "nonlocal transport and sparse Lagrangian tracing; permits finite-lived "
         "slopes above Sc and is the recommended fast nonlinear transient model. "
         "roering_implicit: unconditionally-stable implicit solver for the Roering (1999) "
-        "nonlinear law. Steady-state runs use Newton; transient runs use backward Euler "
-        "with adaptive sub-stepping. Channels are Dirichlet sinks from the area threshold "
-        "or channel_mask_fname; needs a non-empty channel set or the step is skipped. "
-        "Set enable_nonlinear_hillslopes false for linear diffusion. "
+        "nonlinear law, always nonlinear. Steady-state runs use Newton; transient runs use "
+        "backward Euler with adaptive sub-stepping. Channels are Dirichlet sinks from the area "
+        "threshold or channel_mask_fname. "
         "cidre: Carretier et al. (2016) finite-volume forward sweep using D-inf routing; "
         "explicit, so CFL-limited, but stable as slopes approach Sc via slope-restoration. "
         "Works with an emergent channel network (incision_threshold_specific_area = 0); "
@@ -570,23 +580,24 @@ int main(int argc, char* argv[])
         // renderer can nest it. A condition on that parameter's value belongs
         // in the guidance text above, not here.
         "Explicit finite-volume hillslopes", "param", "hillslope_model"};
-    float_default_map["explicit_fv_cfl_safety"] = 0.8f;
-    help_map["explicit_fv_cfl_safety"] = {"float","0.8",
+    float_default_map["explicit_fv_cfl_safety"] = 0.9f;
+    help_map["explicit_fv_cfl_safety"] = {"float","0.9",
         "Stability safety factor in (0,1].",
         "Only used when hillslope_model is roering_explicit_fv.",
         "Explicit finite-volume hillslopes", "param", "hillslope_model"};
-    string_default_map["explicit_fv_integrator"] = "ftcs";
-    help_map["explicit_fv_integrator"] = {"string","ftcs",
+    string_default_map["explicit_fv_integrator"] = "auto";
+    help_map["explicit_fv_integrator"] = {"string","auto",
         "Time integrator of the explicit finite-volume hillslopes: ftcs, rkl2 or auto.",
         "ftcs: forward Euler, subcycled at its stability limit. rkl2: second-order "
         "Runge-Kutta-Legendre super-time-stepping (Meyer et al. 2014) with error control; faster "
         "where ftcs would need many substeps (fine grids, slopes near critical_hillslope_slope). "
-        "auto: ftcs if it needs at most three substeps, otherwise rkl2. rkl2 is not available "
-        "with nonlocal transport or particles. Only used when hillslope_model is "
+        "auto (default): rkl2, except ftcs when ftcs needs at most three substeps (the same "
+        "cost as the smallest rkl2 superstep) and with nonlocal transport or particles, where "
+        "rkl2 is not available. Only used when hillslope_model is "
         "roering_explicit_fv.",
         "Explicit finite-volume hillslopes", "param", "hillslope_model"};
-    float_default_map["explicit_fv_rkl2_error_tol"] = 1e-3f;
-    help_map["explicit_fv_rkl2_error_tol"] = {"float","1e-3",
+    float_default_map["explicit_fv_rkl2_error_tolerance_metres"] = 1e-3f;
+    help_map["explicit_fv_rkl2_error_tolerance_metres"] = {"float","1e-3",
         "Largest estimated error of one rkl2 superstep, at any cell (m). 0 = no error control.",
         "Without it only stability limits the superstep, and a long timestep on rough terrain can "
         "be stable and wrong.",
@@ -640,69 +651,73 @@ int main(int argc, char* argv[])
         "Empty seeds a new population.",
         "Hillslope particle tracing", "file", "enable_hillslope_particles"};
 
-    // --- roering_implicit solver knobs (used only when hillslope_model = roering_implicit) ---
+    // --- backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit) ---
     float_default_map["hillslope_implicit_relaxation_omega"] = 0.7f;
     help_map["hillslope_implicit_relaxation_omega"] = {"float","0.7",
-        "Damped-Picard relaxation factor omega (0<omega<=1) for roering_implicit.",
+        "Damped-Picard relaxation factor omega (0<omega<=1) for roering_implicit. Picard path only.",
         "Values below 1 stabilise the nonlinear iteration near Sc; the controller "
         "auto-tunes it down further on divergence. Ignored by other hillslope models.",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     float_default_map["hillslope_implicit_picard_tolerance_metres"] = 1e-4f;
     help_map["hillslope_implicit_picard_tolerance_metres"] = {"float","1e-4",
-        "Convergence tolerance max|delta_z| for the Picard iteration (roering_implicit).",
+        "Convergence tolerance max|delta_z| for the Picard iteration (roering_implicit). Picard path only.",
         "",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     int_default_map["hillslope_implicit_picard_max_iter"] = 50;
     help_map["hillslope_implicit_picard_max_iter"] = {"int","50",
-        "Maximum Picard iterations per sub-step (roering_implicit).",
+        "Maximum Picard iterations per sub-step (roering_implicit). Picard path only.",
         "",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     float_default_map["hillslope_implicit_slope_ratio_cap"] = 0.99f;
     help_map["hillslope_implicit_slope_ratio_cap"] = {"float","0.99",
-        "Regularised slope-ratio cap r_max (<1) bounding D_eff near Sc (roering_implicit).",
+        "Regularised slope-ratio cap r_max (<1) bounding D_eff near Sc (roering_implicit). Picard path only.",
         "",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     int_default_map["hillslope_implicit_solver_choice"] = 0;
     help_map["hillslope_implicit_solver_choice"] = {"int","0",
-        "Linear solver for roering_implicit: 0 = SimplicialLDLT, 1 = CG+IncompleteCholesky.",
-        "LDLT is robust for moderate grids; CG+IC scales better on very large grids.",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "Linear solver for the Picard path of roering_implicit: 0 = SimplicialLDLT, 1 = CG+IncompleteCholesky.",
+        "Picard path only. The default Newton solve chooses its own linear solver (SparseLU, switching to "
+        "BiCGSTAB with ILUT for large systems) and ignores this. LDLT is robust for moderate grids; "
+        "CG+IC scales better on very large grids.",
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     int_default_map["hillslope_implicit_time_integrator"] = 0;
     help_map["hillslope_implicit_time_integrator"] = {"int","0",
-        "Time integrator for roering_implicit: 0 = backward Euler, 1 = TR-BDF2 (2nd order).",
+        "Time integrator for roering_implicit: 0 = backward Euler, 1 = TR-BDF2 (2nd order). Picard path only.",
         "TR-BDF2 is L-stable and time-accurate with embedded PI error control; use it for "
         "time-accurate transients rather than just the approach to steady state.",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     float_default_map["hillslope_implicit_error_tolerance_metres"] = 0.0f;
     help_map["hillslope_implicit_error_tolerance_metres"] = {"float","0",
         "TR-BDF2 embedded-error tolerance (elevation units) for the PI step controller "
-        "(0 = auto = a small fraction of the relief). Only used when time_integrator = 1.",
+        "(0 = auto = a small fraction of the relief). Only used when time_integrator = 1. Picard path only.",
         "",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     float_default_map["hillslope_implicit_dt_init"] = 0.0f;
     help_map["hillslope_implicit_dt_init"] = {"float","0",
         "Initial adaptive sub-step for roering_implicit (0 = auto = the LEM timestep).",
         "",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     float_default_map["hillslope_implicit_dt_min"] = 0.0f;
     help_map["hillslope_implicit_dt_min"] = {"float","0",
-        "Floor on the adaptive sub-step for roering_implicit (0 = auto).",
+        "Floor on the adaptive sub-step for roering_implicit (0 = auto). Picard path only; the Newton "
+        "stepper uses 1e-9 of the step.",
         "",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     float_default_map["hillslope_implicit_dt_max"] = 0.0f;
     help_map["hillslope_implicit_dt_max"] = {"float","0",
-        "Cap on the adaptive sub-step for roering_implicit (0 = the LEM timestep).",
+        "Cap on the adaptive sub-step for roering_implicit (0 = the LEM timestep). Picard path only; "
+        "the Newton stepper caps at the LEM timestep.",
         "",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     string_default_map["channel_mask_fname"] = "";
     help_map["channel_mask_fname"] = {"string","",
@@ -712,7 +727,7 @@ int main(int argc, char* argv[])
         "by input_raster_placement, like erodibility_fname. Empty (default) = derive channels "
         "from incision_threshold_specific_area. Useful for prescribed-channel / hillslope-strip "
         "runs.",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     bool_default_map["hold_channel_mask_fixed"] = false;
     help_map["hold_channel_mask_fixed"] = {"bool","false",
@@ -721,7 +736,7 @@ int main(int argc, char* argv[])
         "pixels as fixed-elevation cells, so uplift does not lift the channel network "
         "away from the hillslopes relaxing toward it. Use for hillslopes-only runs on a "
         "frozen network; leave false for coupled runs where the channels must incise.",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     bool_default_map["write_channel_mask_raster"] = false;
     help_map["write_channel_mask_raster"] = {"bool","false",
@@ -733,7 +748,7 @@ int main(int argc, char* argv[])
         "supplied, else the pixels whose D-infinity drainage area reaches "
         "incision_threshold_specific_area (or channel_mask_threshold_specific_area). Feed it back in as "
         "channel_mask_fname to freeze a fluvially-evolved network for a hillslopes-only run.",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "switch", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "switch", ""};
 
     bool_default_map["write_erosion_rate_raster"] = false;
     help_map["write_erosion_rate_raster"] = {"bool","false",
@@ -743,7 +758,7 @@ int main(int argc, char* argv[])
         "for the final step. This is the field in which a transient pulse of incision is "
         "visible: knickpoints appear as a band of high erosion rate migrating up the "
         "channel network. Deposition appears as negative values.",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "switch", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "switch", ""};
 
     float_default_map["channel_mask_threshold_specific_area"] = 0.0f;
     help_map["channel_mask_threshold_specific_area"] = {"float","0",
@@ -754,13 +769,13 @@ int main(int argc, char* argv[])
         "erode fluvially everywhere (incision_threshold_specific_area: 0) while still writing a "
         "channel network defined at a positive threshold. The run header resolves the "
         "threshold into specific area, map area, and contributing pixels.",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "param", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "param", ""};
 
     bool_default_map["enable_uplift"] = true;
     help_map["enable_uplift"] = {"bool","true",
         "Apply uniform tectonic uplift.",
         "",
-        "roering_implicit solver knobs (used only when hillslope_model = roering_implicit)", "switch", ""};
+        "backward-Euler solver knobs (used only when hillslope_model = roering_implicit or linear_implicit)", "switch", ""};
 
     // --- Process parameters ---
     float_default_map["uplift_rate"] = 1e-4f;
@@ -976,7 +991,7 @@ int main(int argc, char* argv[])
         "where the nonlinear flux law has no solution; source avoids that and is more accurate "
         "with hillslope_model: roering_explicit_fv. Works with both hillslope_channel_coupling regimes. "
         "source needs enable_hillslope_transport, and hillslope_model roering_explicit_fv (without nonlocal "
-        "transport or particles) or roering_implicit (without hillslope_force_sor).",
+        "transport or particles), roering_implicit or linear_implicit (without hillslope_force_sor).",
         "Process parameters", "param", "enable_hillslope_transport"};
 
     string_default_map["hillslope_channel_coupling"] = "auto";
@@ -1130,7 +1145,8 @@ int main(int argc, char* argv[])
     bool_default_map["run_hillslope_steady_state"] = false;
     help_map["run_hillslope_steady_state"] = {"bool","false",
         "Solve for hillslope steady-state elevations after fluvial steady-state.",
-        "Solver is selected by hillslope_ss_model: linear, roering, or cidre. "
+        "Solver is selected by hillslope_ss_model. Newton is the default solve; SOR is used when "
+        "hillslope_force_sor is true or Newton fails. "
         "Requires run_steady_state: true and incision_threshold_specific_area > 0. "
         "Channel pixels at or above the resolved threshold become Dirichlet BCs.",
         "Hillslope steady-state", "switch", ""};
@@ -1138,21 +1154,23 @@ int main(int argc, char* argv[])
     float_default_map["hillslope_ss_tolerance"] = 1e-4f;
     help_map["hillslope_ss_tolerance"] = {"float","1e-4",
         "Convergence criterion for hillslope steady-state: max|delta_z| over hillslope pixels.",
-        "",
+        "Used by the SOR solver only. Newton converges on its residual (1e-12 m/yr, not settable here).",
         "Hillslope steady-state", "param", "run_hillslope_steady_state"};
 
     int_default_map["hillslope_ss_max_iterations"] = 10000;
     help_map["hillslope_ss_max_iterations"] = {"int","10000",
-        "Maximum SOR iterations for hillslope steady-state solver.",
-        "",
+        "Maximum iterations for the hillslope steady-state solver.",
+        "SOR sweeps. Newton is limited to the smaller of this value and 50 outer iterations.",
         "Hillslope steady-state", "param", "run_hillslope_steady_state"};
 
     string_default_map["hillslope_ss_model"] = "roering";
     help_map["hillslope_ss_model"] = {"string","roering",
         "Hillslope steady-state solver: linear, roering, cidre, or critical_slope.",
-        "linear: Red-Black SOR solving D*grad^2z = -U (standard Laplacian diffusion). "
-        "roering: Red-Black SOR solving D*grad*[gradz/(1-(|gradz|/Sc)^2)] = -U (nonlinear). "
-        "Both SOR solvers converge in O(N) iterations with auto-tuned omega. "
+        "linear: D*grad^2z = -U (standard Laplacian diffusion), solved by Newton. "
+        "roering: D*grad*[gradz/(1-(|gradz|/Sc)^2)] = -U (nonlinear), solved by Newton. "
+        "linear and roering set the nonlinear flag themselves; enable_nonlinear_hillslopes is "
+        "read only for cidre. Red-Black SOR is used instead when hillslope_force_sor is true or "
+        "Newton fails, and then hillslope_sor_omega applies. "
         "critical_slope: imposes Sc by upslope integration from the channels -- not an "
         "elliptic solve, so it never finds a divide position, it inherits one; "
         "only available with run_hillslope_on_loaded_dem. "
@@ -1182,7 +1200,7 @@ int main(int argc, char* argv[])
 
     float_default_map["hillslope_sor_omega"] = 0.0f;
     help_map["hillslope_sor_omega"] = {"float","0",
-        "SOR relaxation factor omega for hillslope steady-state (0 = auto).",
+        "SOR relaxation factor omega for hillslope steady-state (0 = auto). Used only when SOR runs.",
         "Values in (1, 2) accelerate convergence. 0 = auto-estimate from grid size "
         "(capped at 1.95). Typical manual values: 1.5 (safe) to 1.9 (fast). "
         "Reduce toward 1.3 if the nonlinear solver diverges.",
@@ -1409,6 +1427,10 @@ int main(int argc, char* argv[])
     opts.slope_clamp                     = ff["slope_clamp"];
     opts.hillslope_diffusivity           = ff["hillslope_diffusivity"];
     opts.enable_nonlinear_hillslopes     = bf["enable_nonlinear_hillslopes"];
+    // `auto` is resolved here, once, and written back so that everything below
+    // (validation, the run record, the summary) sees the model that runs.
+    sf["hillslope_model"] = lsdtt::resolve_hillslope_transport_model(
+        lsdtt::to_lower_ascii(sf["hillslope_model"]), bf["enable_nonlinear_hillslopes"]);
     opts.hillslope_transport_model       = sf["hillslope_model"];
     opts.critical_hillslope_slope        = ff["critical_hillslope_slope"];
     opts.deposit_on_hillslope_baselevels = true;
@@ -1562,9 +1584,9 @@ int main(int argc, char* argv[])
         const char* why = nullptr;
         if (!opts.enable_hillslope_transport)
             why = "needs enable_hillslope_transport: true";
-        else if (hm != "roering_explicit_fv" && hm != "roering_implicit")
-            why = "needs hillslope_model: roering_explicit_fv or roering_implicit";
-        else if (hm == "roering_implicit" && bf["hillslope_force_sor"])
+        else if (hm != "roering_explicit_fv" && !lsdtt::is_backward_euler_hillslope_model(hm))
+            why = "needs hillslope_model: roering_explicit_fv, roering_implicit or linear_implicit";
+        else if (lsdtt::is_backward_euler_hillslope_model(hm) && bf["hillslope_force_sor"])
             why = "cannot be used with hillslope_force_sor: true";
         else if (hm == "roering_explicit_fv" && bf["enable_hillslope_particles"])
             why = "cannot be used with enable_hillslope_particles: true";
@@ -1590,12 +1612,13 @@ int main(int argc, char* argv[])
         return 1;
     }
     opts.explicit_fv_rkl2_max_stages = ifs["explicit_fv_rkl2_max_stages"];
-    opts.explicit_fv_rkl2_error_tol =
-        static_cast<double>(ff["explicit_fv_rkl2_error_tol"]);
-    if (opts.explicit_fv_rkl2_max_stages < 3 || !(opts.explicit_fv_rkl2_error_tol >= 0.0))
+    opts.explicit_fv_rkl2_error_tolerance_metres =
+        static_cast<double>(ff["explicit_fv_rkl2_error_tolerance_metres"]);
+    if (opts.explicit_fv_rkl2_max_stages < 3
+        || !(opts.explicit_fv_rkl2_error_tolerance_metres >= 0.0))
     {
         std::cerr << "FATAL: explicit_fv_rkl2_max_stages must be >= 3 and "
-                     "explicit_fv_rkl2_error_tol >= 0.\n";
+                     "explicit_fv_rkl2_error_tolerance_metres >= 0.\n";
         return 1;
     }
     if (opts.explicit_fv_time_integrator == lsdtt::explicit_fv_integrator::rkl2)
@@ -1615,7 +1638,8 @@ int main(int argc, char* argv[])
     }
 
     const std::vector<std::string> valid_hillslope_models = {
-        "roering_explicit_fv", "roering_implicit", "cidre", "adi", "linear", "roering"};
+        "roering_explicit_fv", "roering_implicit", "linear_implicit", "cidre", "adi",
+        "linear", "roering"};
     if (std::find(valid_hillslope_models.begin(), valid_hillslope_models.end(),
                   opts.hillslope_transport_model) == valid_hillslope_models.end())
     {

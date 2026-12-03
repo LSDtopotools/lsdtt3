@@ -107,6 +107,18 @@ struct lsdtt_lem_options;
 
 // What opts.coupling_scheme resolves to: split or source, never automatic. An
 // explicit request is returned unchanged, even where run_lem_step will refuse it.
+// The hillslope model `auto` names: linear_implicit for the linear flux law, and
+// roering_explicit_fv (whose integrator defaults to rkl2 where it is available) for
+// the nonlinear one. Any other name is returned unchanged.
+std::string resolve_hillslope_transport_model(const std::string& model,
+                                              bool enable_nonlinear_hillslopes);
+
+// True for the models that run the backward-Euler (Newton, Picard fallback) solver.
+inline bool is_backward_euler_hillslope_model(const std::string& model)
+{
+    return model == "roering_implicit" || model == "linear_implicit";
+}
+
 [[nodiscard]] hillslope_coupling_scheme resolve_hillslope_coupling_scheme(
     const lsdtt_lem_options& opts, bool has_particle_tracker = false);
 
@@ -163,10 +175,19 @@ struct lsdtt_lem_options
     bool  enable_nonlinear_hillslopes     = false;
     float critical_hillslope_slope        = 0.6f;
     bool  deposit_on_hillslope_baselevels = true;
-    // "linear" = explicit FD D*grad^2z,  "roering" = explicit FD Roering 1999,  "cidre" = Carretier 2016
+    // "linear_implicit" = backward-Euler LINEAR diffusion, D*grad^2z (the default)
+    // "roering_implicit" = backward-Euler Roering (1999) NONLINEAR law; always
+    //            nonlinear, whatever enable_nonlinear_hillslopes says
+    // "roering_explicit_fv" = Roering law by conservative soft-critical face
+    //            transfers (see explicit_fv_integrator for its time integration);
+    //            always nonlinear
     // "adi" = alternating directions implicit for linear hillslope diffusion only
-    // "roering_implicit" = unconditionally-stable backward-Euler Roering solver
-    std::string hillslope_transport_model = "cidre";
+    // "cidre" = Carretier 2016 finite-volume forward sweep on D-infinity routing;
+    //            linear or nonlinear by enable_nonlinear_hillslopes
+    // "linear" = explicit FD D*grad^2z,  "roering" = explicit FD Roering 1999 (both
+    //            retained for testing; not in the lsdtt-lem hillslope_model help list)
+    // "auto" is NOT accepted here: resolve it with resolve_hillslope_transport_model.
+    std::string hillslope_transport_model = "linear_implicit";
 
     // Knobs for the "roering_implicit" model (Picard / adaptive / linear-solver
     // settings).  D, U (forced to 0 - uplift is applied separately below), Sc,
@@ -179,16 +200,16 @@ struct lsdtt_lem_options
     // Picard remains the automatic fallback when Newton fails or Eigen is absent.
     bool hillslope_force_picard = false;
 
-    // Internal experimental explicit finite-volume path. Ignored by every other model.
+    // Explicit finite-volume path (hillslope_model roering_explicit_fv). Ignored by every other model.
     double explicit_fv_r_match = 0.99;
-    double explicit_fv_cfl_safety = 0.8;
+    double explicit_fv_cfl_safety = 0.9;
     double explicit_fv_nonlocal_fraction = 0.0;
     double explicit_fv_nonlocal_activation_ratio = 0.8;
     double explicit_fv_nonlocal_deposition_probability = 0.5;
     int explicit_fv_nonlocal_max_hops = 4;
-    explicit_fv_integrator explicit_fv_time_integrator = explicit_fv_integrator::ftcs;
+    explicit_fv_integrator explicit_fv_time_integrator = explicit_fv_integrator::automatic;
     int explicit_fv_rkl2_max_stages = 81;
-    double explicit_fv_rkl2_error_tol = 1e-3;
+    double explicit_fv_rkl2_error_tolerance_metres = 1e-3;
 
     // Optional explicit channel (Dirichlet) mask for the hillslope step: cell != 0
     // marks a fixed-elevation channel pixel.  Empty (default) = derive is_channel

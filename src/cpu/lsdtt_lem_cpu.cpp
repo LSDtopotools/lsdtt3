@@ -64,6 +64,13 @@ hillslope_coupling_scheme parse_hillslope_coupling_scheme(const std::string& nam
                              "' - expected one of: auto, split, source");
 }
 
+std::string resolve_hillslope_transport_model(const std::string& model,
+                                              bool enable_nonlinear_hillslopes)
+{
+    if (model != "auto") return model;
+    return enable_nonlinear_hillslopes ? "roering_explicit_fv" : "linear_implicit";
+}
+
 hillslope_coupling_scheme resolve_hillslope_coupling_scheme(
     const lsdtt_lem_options& opts, bool has_particle_tracker)
 {
@@ -73,7 +80,7 @@ hillslope_coupling_scheme resolve_hillslope_coupling_scheme(
     if (opts.hillslope_transport_model == "roering_explicit_fv")
         can = !(opts.explicit_fv_nonlocal_fraction > 0.0) && !has_particle_tracker;
 #ifdef LSDTT_HAS_EIGEN
-    if (opts.hillslope_transport_model == "roering_implicit")
+    if (is_backward_euler_hillslope_model(opts.hillslope_transport_model))
         can = !opts.hillslope_force_picard;
 #endif
     return can ? hillslope_coupling_scheme::source : hillslope_coupling_scheme::split;
@@ -347,6 +354,10 @@ run_lem_step(
             throw std::invalid_argument(std::string("run_lem_step: ") + e.what());
         }
     }
+    if (opts.enable_hillslope_transport && opts.hillslope_transport_model == "auto")
+        throw std::invalid_argument(
+            "run_lem_step: hillslope_transport_model 'auto' must be resolved first "
+            "(resolve_hillslope_transport_model)");
     const bool source_coupling = opts.enable_hillslope_transport &&
         resolve_hillslope_coupling_scheme(opts, particle_tracker != nullptr)
             == hillslope_coupling_scheme::source;
@@ -356,10 +367,10 @@ run_lem_step(
     {
         const std::string& hm = opts.hillslope_transport_model;
         if (!(hm == "roering_explicit_fv" ||
-              (hm == "roering_implicit" && !opts.hillslope_force_picard)))
+              (is_backward_euler_hillslope_model(hm) && !opts.hillslope_force_picard)))
             throw std::invalid_argument(
                 "run_lem_step: the source coupling scheme needs the hillslope model "
-                "explicit finite-volume, or roering_implicit with Newton (got " + hm +
+                "roering_explicit_fv, or roering_implicit / linear_implicit with Newton (got " + hm +
                 (opts.hillslope_force_picard ? " with Picard forced)" : ")"));
     }
     // Rock uplift of one pixel over the step (m).
@@ -516,10 +527,22 @@ run_lem_step(
             // threshold, and empty in the coupled regime. Every model below must
             // take its channels from here, so that the channel elevations left by
             // the fluvial step are what the hillslopes relax toward.
+            //
+            // The pixels in boundary_flats (the rows and columns on 'o' and 'b'
+            // edges) are base level and are fixed in EVERY hillslope step, split or
+            // source coupled: step 1 has already put them at the level the step
+            // leaves them. The solvers themselves only treat 'o' edges as fixed, so
+            // without this a 'b' edge acted as a no-flux wall during a split
+            // hillslope step and was then snapped back afterwards.
             auto build_is_channel = [&]() -> std::vector<uint8_t>
             {
-                return build_channel_mask(
+                std::vector<uint8_t> fixed = build_channel_mask(
                     flow_hillslope ? &*flow_hillslope : nullptr, meta, opts);
+                if (fixed.size() != n_cells) fixed.assign(n_cells, 0u);
+                for (const std::int64_t flat : boundary_flats)
+                    if (flat >= 0 && static_cast<std::size_t>(flat) < n_cells)
+                        fixed[static_cast<std::size_t>(flat)] = 1u;
+                return fixed;
             };
 
             // Source coupling: what uplift and incision have done to each cell, as
@@ -569,7 +592,7 @@ run_lem_step(
                 explicit_fv_options.source_rate = std::move(source_rate);
                 explicit_fv_options.integrator = opts.explicit_fv_time_integrator;
                 explicit_fv_options.rkl2_max_stages = opts.explicit_fv_rkl2_max_stages;
-                explicit_fv_options.rkl2_error_tol = opts.explicit_fv_rkl2_error_tol;
+                explicit_fv_options.rkl2_error_tol = opts.explicit_fv_rkl2_error_tolerance_metres;
                 explicit_fv_options.D = opts.hillslope_diffusivity;
                 explicit_fv_options.U = 0.0;
                 explicit_fv_options.Sc = opts.critical_hillslope_slope;
@@ -591,7 +614,7 @@ run_lem_step(
                         explicit_fv_options, explicit_fv_ws, particle_tracker);
                 if (!explicit_fv.completed)
                     throw std::runtime_error(
-                        "experimental explicit finite-volume hillslope step failed: "
+                        "explicit finite-volume hillslope step failed: "
                         + explicit_fv.message);
                 current = explicit_fv.elevation;
             }
@@ -615,9 +638,10 @@ run_lem_step(
                     opts.n_threads
                 );
             }
-            else if (opts.hillslope_transport_model == "roering_implicit")
+            else if (is_backward_euler_hillslope_model(opts.hillslope_transport_model))
             {
-                // Unconditionally-stable backward-Euler Roering solver (Sec8).
+                // Unconditionally-stable backward-Euler solver (Sec8): the Roering
+                // law for roering_implicit, linear diffusion for linear_implicit.
                 const std::vector<uint8_t> is_channel =
                     source_coupling ? source_fixed : build_is_channel();
 
@@ -646,7 +670,9 @@ run_lem_step(
                     ri.D  = opts.hillslope_diffusivity;
                     ri.U  = 0.0f;                       // uplift applied in step 1
                     ri.Sc = opts.critical_hillslope_slope;
-                    ri.nonlinear = opts.enable_nonlinear_hillslopes;
+                    // The law is fixed by the model name, not by
+                    // enable_nonlinear_hillslopes: roering_implicit is the Roering law.
+                    ri.nonlinear = (opts.hillslope_transport_model == "roering_implicit");
                     ri.boundary_conditions = opts.boundary_conditions;
                     ri.n_threads = opts.n_threads;
 
@@ -658,8 +684,9 @@ run_lem_step(
                     // Newton differentiates alpha and converges in an iteration
                     // count that does not grow with the grid. Picard is kept as the
                     // automatic fallback -- it is the only option in an Eigen-free
-                    // build, and a step Newton cannot take is worth retrying with a
-                    // damped method rather than failing the run.
+                    // build, and a step Newton cannot take is worth retrying with
+                    // Picard (damped only if hillslope_implicit_relaxation < 1)
+                    // rather than failing the run.
                     bool done = false;
                     std::vector<uint8_t> picard_channels = is_channel;
                     if (!opts.hillslope_force_picard)

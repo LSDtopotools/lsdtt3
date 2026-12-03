@@ -143,7 +143,10 @@ int main()
     const std::vector<std::int64_t> fixed = build_boundary_flats(dem0, BC);
 
     const std::vector<std::string> models = {
-        "adi", "cidre", "linear", "roering", "roering_implicit", "roering_explicit_fv"};
+        "adi", "cidre", "linear", "roering", "linear_implicit", "roering_explicit_fv"};
+    // linear_implicit, not roering_implicit: these surfaces start beyond Sc, and
+    // the run is linear (enable_nonlinear_hillslopes false). roering_implicit used
+    // to run linear here because of that flag; it is now always the Roering law.
 
     std::cout << "\n-- C0: the fixture discriminates (adi with NO channel set) --\n";
     {

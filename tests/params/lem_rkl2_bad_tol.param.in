@@ -19,4 +19,4 @@ random_seed: 3
 erodibility: 1e-4
 hillslope_diffusivity: 0.01
 write_fname: lemrkt
-explicit_fv_rkl2_error_tol: -1
+explicit_fv_rkl2_error_tolerance_metres: -1

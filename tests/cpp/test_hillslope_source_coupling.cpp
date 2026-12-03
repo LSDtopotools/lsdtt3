@@ -498,6 +498,89 @@ int main()
 
     }
 
+    std::cout << "-- C11: model defaults, and the law each model name runs --\n";
+    {
+        const lsdtt_lem_options o;
+        check(o.hillslope_transport_model == "linear_implicit", "linear_implicit is the default model");
+        check(o.explicit_fv_time_integrator == explicit_fv_integrator::automatic
+              && o.explicit_fv_cfl_safety == 0.9, "explicit finite volume: auto (rkl2) and safety 0.9 by default");
+        check(resolve_hillslope_transport_model("auto", false) == "linear_implicit"
+              && resolve_hillslope_transport_model("auto", true) == "roering_explicit_fv"
+              && resolve_hillslope_transport_model("cidre", true) == "cidre",
+              "auto: linear_implicit, or roering_explicit_fv for the nonlinear law");
+        lsdtt_lem_options a;
+        a.hillslope_transport_model = "linear_implicit";
+        check(resolve_hillslope_coupling_scheme(a, false) == hillslope_coupling_scheme::source,
+              "linear_implicit takes the source scheme");
+        a.hillslope_transport_model = "auto";
+        a.enable_hillslope_transport = true;
+        check(throws<std::invalid_argument>([&] { run_lem_step(flat(1.0f), a, {}); }),
+              "run_lem_step refuses an unresolved auto");
+
+        // A hill near Sc, so the two laws differ clearly.
+        std::vector<float> v(21 * 21);
+        for (int r = 0; r < 21; ++r)
+            for (int c = 0; c < 21; ++c)
+                v[static_cast<std::size_t>(r) * 21 + c] = static_cast<float>(
+                    3.5 * std::min({r, c, 20 - r, 20 - c}) + 0.1 * std::sin(1.9 * r + c));
+        const lsdtt_raster_cpu dem = raster(21, 21, 5.0, v);
+        const auto flats = build_boundary_flats(dem, "oooo");
+        auto step = [&](const std::string& m, bool nonlinear_flag)
+        {
+            lsdtt_lem_options b;
+            b.enable_hillslope_transport = true;
+            b.enable_nonlinear_hillslopes = nonlinear_flag;
+            b.critical_hillslope_slope = 0.8f;
+            b.hillslope_diffusivity = 0.01f;
+            b.hillslope_transport_model = m;
+            b.timestep = 200.0f;
+            b.n_threads = 1;
+            return run_lem_step(dem, b, flats).first;
+        };
+        const auto ri_off = step("roering_implicit", false), ri_on = step("roering_implicit", true);
+        const auto li_off = step("linear_implicit", false), li_on = step("linear_implicit", true);
+        check(same_bits(ri_off, ri_on), "roering_implicit is nonlinear whatever enable_nonlinear_hillslopes says");
+        check(same_bits(li_off, li_on), "linear_implicit is linear whatever enable_nonlinear_hillslopes says");
+        check(linf(ri_on, li_on) > 1e-3, "the two laws differ (" + num(linf(ri_on, li_on)) + " m)");
+    }
+
+    std::cout << "-- C12: base-level edges are fixed in every hillslope step --\n";
+    {
+        // A 'b' (base-level) edge and an 'o' edge hold the same pixels at the same
+        // level. With no incision and no channel set, a split hillslope step must
+        // treat them alike: before, the solvers held only 'o' edges, so a 'b' edge
+        // was a no-flux wall during the step and was snapped back afterwards.
+        constexpr int R = 24, C = 16;
+        std::vector<float> v(R * C);
+        for (int r = 0; r < R; ++r)
+            for (int c = 0; c < C; ++c)
+                v[static_cast<std::size_t>(r) * C + c] = static_cast<float>(
+                    2.0 * std::min(r, R - 1 - r) + 0.2 * std::sin(0.9 * r + 1.3 * c));
+        const lsdtt_raster_cpu dem = raster(R, C, 5.0, v);
+        for (const std::string m : {"linear_implicit", "roering_implicit", "roering_explicit_fv", "adi"})
+        {
+            auto step = [&](const std::string& bc)
+            {
+                lsdtt_lem_options b;
+                b.enable_hillslope_transport = true;
+                b.critical_hillslope_slope = 0.8f;
+                b.hillslope_diffusivity = 0.01f;
+                b.hillslope_transport_model = m;
+                b.coupling_scheme = hillslope_coupling_scheme::split;
+                b.coupling_regime = hillslope_coupling_regime::coupled;
+                b.enable_d8_fluvial_erosion = false;
+                b.boundary_conditions = bc;
+                b.timestep = 500.0f;
+                b.n_threads = 1;
+                return run_lem_step(dem, b, build_boundary_flats(dem, bc)).first;
+            };
+            const auto zb = step("bpbp"), zo = step("opop");
+            check(linf(zb, zo) < 1e-5, m + ": 'b' and 'o' edges give the same split step ("
+                  + num(linf(zb, zo)) + " m)");
+            check(linf(zb, dem) > 1e-4, m + ": and the step moved the surface");
+        }
+    }
+
     std::cout << "\n" << (g_checks - g_failures) << " / " << g_checks << " checks passed\n";
     return g_failures == 0 ? 0 : 1;
 }

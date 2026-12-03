@@ -34,8 +34,10 @@ a `disc`. The **cases** are:
 | `T` | flat | uplift U | 250 kyr |
 | `S` | steady at U | uplift 2U | 25 kyr |
 | `R` | steady at U plus 0.1 m of noise | uplift 2U | 25 kyr |
-| `N95` | steady at 0.4 U' | uplift U', whose steady state reaches 0.95 S_c at the edge | 10 kyr |
+| `N95` | steady at 0.4 U | uplift U, chosen so that its steady state has steepest slope 0.95 S_c | 10 kyr |
 | `N97` | the same, for 0.97 S_c | | 5 kyr |
+
+For `N95` and `N97`, U is the uplift whose steady state has steepest slope 0.95 or 0.97 S_c at the fixed edge, found from the flux law. Each run starts steady at 0.4 U and then runs with uplift U for the interval shown. The run does not hold that slope exactly: on the 150-cell disc the steepest slope at the end of the run was 0.957 S_c (`N95`) and 0.981 S_c (`N97`).
 
 **How error is measured.** The two methods discretise space differently, so they converge to different
 answers. Each is scored on its *time* error, against its own converged answer. How far each one's steady state is from
@@ -45,9 +47,7 @@ the analytical one is reported separately, in the references table.
 extrapolated to zero step (grids up to 100) and with fully implicit Newton extrapolated to zero step (grids up to 50).
 A failed check makes the job exit with an error.
 
-**What limits the run time.** No timed run is longer than `--cap` (60 s), and an arm stops once a run takes
-30 times as long as RKL2's most accurate one. An error that an arm had not reached by then is
-`not_reached`: RKL2 is at least about 15 to 30 times faster there.
+**What limits the run time.** No timed run is longer than `--cap` (60 s). After each RKL2 setting the driver sets a limit of 30 times that run's time, and an arm stops once one of its runs takes more than half that limit, that is more than about 15 times the time RKL2 took at the same setting. An error that an arm had not reached when it stopped is `not_reached`, and no ratio is given for it at that error.
 
 ### What it does not cover
 

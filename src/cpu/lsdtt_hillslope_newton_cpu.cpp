@@ -660,7 +660,7 @@ lsdtt_hillslope_newton_result newton_solve(
             result.message = "line search failed to reduce the residual at Newton "
                              "iteration " + std::to_string(it)
                            + "; the field is likely at or beyond Sc. Fall back to "
-                             "damped Picard, or reduce dt.";
+                             "Picard, or reduce dt.";
             break;
         }
 

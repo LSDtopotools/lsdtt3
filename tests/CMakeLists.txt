@@ -4763,7 +4763,7 @@ lsdtt_add_lem_k_cli_test(smoke_lem_source_newton
     --stdout-contains "Coupling scheme   : source")
 lsdtt_add_lem_k_cli_test(failure_lem_source_cidre
     lem_source_cidre.param.in unused.tif --expect-exit-code 1
-    --stderr-contains "needs hillslope_model: roering_explicit_fv or roering_implicit")
+    --stderr-contains "needs hillslope_model: roering_explicit_fv, roering_implicit or linear_implicit")
 lsdtt_add_lem_k_cli_test(failure_lem_source_picard
     lem_source_picard.param.in unused.tif --expect-exit-code 1
     --stderr-contains "hillslope_force_sor")
@@ -4783,7 +4783,7 @@ lsdtt_add_lem_k_cli_test(failure_lem_rkl2_bad_name
     --stderr-contains "expected one of: ftcs, rkl2, auto")
 lsdtt_add_lem_k_cli_test(failure_lem_rkl2_bad_tol
     lem_rkl2_bad_tol.param.in unused.tif --expect-exit-code 1
-    --stderr-contains "explicit_fv_rkl2_error_tol")
+    --stderr-contains "explicit_fv_rkl2_error_tolerance_metres")
 
 # C9-C13: refused K rasters.
 lsdtt_add_lem_k_cli_test(failure_lem_erodibility_grid_mismatch
