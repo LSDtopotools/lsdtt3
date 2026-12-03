@@ -7880,6 +7880,11 @@ add_executable(lsdtt-test-stream-power-tvd cpp/test_stream_power_tvd.cpp)
 target_link_libraries(lsdtt-test-stream-power-tvd PRIVATE lsdtt3_cpu)
 add_test(NAME unit_lem_stream_power_tvd COMMAND lsdtt-test-stream-power-tvd)
 lsdtt_set_tests_properties(unit_lem_stream_power_tvd PROPERTIES LABELS "lem")
+# The network suite: junctions (tie-break, a knickpoint splitting at an asymmetric
+# junction), slope patches under pulsed uplift against the exact solution (tvd,
+# upwind and implicit), a shock (n = 1.5) and a fan (n = 0.7), thread invariance.
+add_test(NAME rigorous_lem_stream_power_tvd_network COMMAND lsdtt-test-stream-power-tvd --suite network)
+lsdtt_set_tests_properties(rigorous_lem_stream_power_tvd_network PROPERTIES LABELS "lem")
 
 add_executable(lsdtt-test-hillslope-source-coupling cpp/test_hillslope_source_coupling.cpp)
 target_link_libraries(lsdtt-test-hillslope-source-coupling PRIVATE lsdtt3_cpu)
@@ -13998,6 +14003,7 @@ set(LSDTT_LEM_ENGINE_TESTS
     # explicit D8 river incision (TVD plan)
     unit_lem_flux_limiters
     unit_lem_stream_power_tvd
+    rigorous_lem_stream_power_tvd_network
     # landscape equilibration
     unit_landscape_equilibration
     unit_hillslope_length_statistic
