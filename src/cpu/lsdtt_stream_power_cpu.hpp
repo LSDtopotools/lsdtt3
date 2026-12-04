@@ -95,7 +95,12 @@ lsdtt_raster_cpu compute_d8_stream_power_incision(
     const std::string& boundary_conditions = "",
     const std::vector<float>& erodibility_field = {},
     bool multiply_stream_power_term_by_w_over_dx = false,
-    float channel_width_w = 1.0f
+    float channel_width_w = 1.0f,
+    // Optional: the drainage area from compute_d8_stream_power_drainage_area for
+    // this flow, kernel size and boundary conditions, so a caller that needs it
+    // too builds it once. Null (default): the kernel builds its own. The result
+    // is the same either way.
+    const std::vector<double>* drainage_area = nullptr
 );
 
 // Returns a new elevation raster after one implicit stream-power timestep of

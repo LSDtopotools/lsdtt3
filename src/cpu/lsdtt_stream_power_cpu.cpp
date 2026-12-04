@@ -183,7 +183,8 @@ lsdtt_raster_cpu compute_d8_stream_power_incision(
     const std::string& boundary_conditions,
     const std::vector<float>& erodibility_field,
     bool multiply_stream_power_term_by_w_over_dx,
-    float channel_width_w)
+    float channel_width_w,
+    const std::vector<double>* drainage_area)
 {
     const lsdtt_raster_meta& meta       = dem.get_meta();
     check_erodibility_field_size(erodibility_field, meta, "compute_d8_stream_power_incision");
@@ -204,11 +205,22 @@ lsdtt_raster_cpu compute_d8_stream_power_incision(
     std::vector<float>       z(dem.get_data());
     const std::vector<float>& z_old = dem.get_data();
 
-    // Drainage area via D8 accumulation
-    std::vector<double> area_d = flow.accumulate();
-    area_d = smooth_drainage_area(
-        area_d, dem.get_mask(), meta.n_rows, meta.n_cols,
-        drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+    // Drainage area via D8 accumulation, unless the caller supplies the same area
+    // (compute_d8_stream_power_drainage_area) so it is built once per step.
+    std::vector<double> area_own;
+    if (drainage_area)
+    {
+        if (drainage_area->size() != static_cast<std::size_t>(n_cells))
+            throw std::invalid_argument("compute_d8_stream_power_incision: drainage_area size mismatch");
+    }
+    else
+    {
+        area_own = flow.accumulate();
+        area_own = smooth_drainage_area(
+            area_own, dem.get_mask(), meta.n_rows, meta.n_cols,
+            drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+    }
+    const std::vector<double>& area_d = drainage_area ? *drainage_area : area_own;
 
     // Topological order is headwater->outlet; we need outlet->headwater,
     // so iterate in reverse.

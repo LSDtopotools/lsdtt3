@@ -12,9 +12,16 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <string>
 
 #include "../utils/lsdtt_grid_neighbours.hpp"
+#include "../utils/lsdtt_thread_utils.hpp"
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "lsdtt_stream_power_cpu.hpp"
 
 namespace lsdtt
@@ -34,7 +41,9 @@ lsdtt_fluvial_courant_report compute_d8_fluvial_courant(
     const std::string& boundary_conditions,
     const std::vector<float>& erodibility_field,
     bool multiply_stream_power_term_by_w_over_dx,
-    float channel_width_w)
+    float channel_width_w,
+    const std::vector<double>* drainage_area,
+    int n_threads_requested)
 {
     const lsdtt_raster_meta& meta = dem.get_meta();
     const std::int64_t n_cells = static_cast<std::int64_t>(meta.n_rows) * meta.n_cols;
@@ -52,11 +61,25 @@ lsdtt_fluvial_courant_report compute_d8_fluvial_courant(
     const double width_factor = multiply_stream_power_term_by_w_over_dx
         ? static_cast<double>(channel_width_w) / dx : 1.0;
     const bool n_is_one = std::abs(n - 1.0f) < 1e-6f;
-    const std::vector<double> area_d = compute_d8_stream_power_drainage_area(
-        dem, flow, drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+    std::vector<double> area_own;
+    if (drainage_area)
+    {
+        if (drainage_area->size() != static_cast<std::size_t>(n_cells))
+            throw std::invalid_argument("compute_d8_fluvial_courant: drainage_area size mismatch");
+    }
+    else
+        area_own = compute_d8_stream_power_drainage_area(
+            dem, flow, drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+    const std::vector<double>& area_d = drainage_area ? *drainage_area : area_own;
     const std::vector<float>& z = dem.get_data();
 
-    lsdtt_fluvial_courant_report out;
+    // A max and two counts: the same result for any thread count.
+    double c_max = 0.0;
+    std::int64_t n_incising = 0, n_above = 0;
+    const int n_threads = resolve_thread_count(n_threads_requested);
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) reduction(max:c_max) reduction(+:n_incising,n_above) num_threads(n_threads)
+#endif
     for (std::int64_t flat = 0; flat < n_cells; ++flat)
     {
         if (flow.is_outlet_unchecked(flat) || !flow.is_valid_cell(flat)) continue;
@@ -78,10 +101,14 @@ lsdtt_fluvial_courant_report compute_d8_fluvial_courant(
             c *= n * std::pow(S, static_cast<double>(n) - 1.0);
         }
         const double C = c * dt / L;
-        ++out.n_incising_cells;
-        if (C > 1.0) ++out.n_courant_above_one;
-        if (C > out.max_courant_number) out.max_courant_number = C;
+        ++n_incising;
+        if (C > 1.0) ++n_above;
+        if (C > c_max) c_max = C;
     }
+    lsdtt_fluvial_courant_report out;
+    out.max_courant_number = c_max;
+    out.n_incising_cells = n_incising;
+    out.n_courant_above_one = n_above;
     return out;
 }
 
@@ -91,11 +118,7 @@ lsdtt_fluvial_courant_report compute_d8_fluvial_courant(
 // The explicit TVD scheme in the chi coordinate (see the header).
 // =============================================================================
 
-#include "../utils/lsdtt_thread_utils.hpp"
 
-#ifdef _OPENMP
-#include <omp.h>
-#endif
 
 namespace lsdtt
 {
@@ -118,7 +141,8 @@ lsdtt_stream_power_tvd_result compute_d8_stream_power_incision_tvd(
     float channel_width_w,
     const std::vector<double>&      forcing_rate,
     const std::vector<std::int64_t>& fixed_cells,
-    const lsdtt_stream_power_tvd_options& options)
+    const lsdtt_stream_power_tvd_options& options,
+    const std::vector<double>* drainage_area)
 {
     const lsdtt_raster_meta& meta = z_start.get_meta();
     const std::int64_t n_cells = static_cast<std::int64_t>(meta.n_rows) * meta.n_cols;
@@ -153,18 +177,30 @@ lsdtt_stream_power_tvd_result compute_d8_stream_power_incision_tvd(
         ? static_cast<double>(channel_width_w) / dx : 1.0;
     const double nd = n;
     const bool n_is_one = std::abs(n - 1.0f) < 1e-6f;
-    const std::vector<double> area_d = compute_d8_stream_power_drainage_area(
-        z_start, flow, drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+    std::vector<double> area_own;
+    if (drainage_area)
+    {
+        if (drainage_area->size() != N)
+            throw std::invalid_argument("compute_d8_stream_power_incision_tvd: drainage_area size mismatch");
+    }
+    else
+        area_own = compute_d8_stream_power_drainage_area(
+            z_start, flow, drainage_area_moving_average_kernel_size_pixels, boundary_conditions);
+    const std::vector<double>& area_d = drainage_area ? *drainage_area : area_own;
+
+    const int n_threads = resolve_thread_count(options.n_threads);
 
     std::vector<std::uint8_t> is_fixed(N, 0u);
     for (const std::int64_t f : fixed_cells)
         if (f >= 0 && f < n_cells) is_fixed[static_cast<std::size_t>(f)] = 1u;
 
     // Incising cells, in flat order (so every derived ordering is deterministic).
-    std::vector<std::int64_t> cell_of;            // compact -> flat
-    std::vector<std::int64_t> compact(N, -1);     // flat -> compact
-    std::vector<double> area_of;                  // for the donor choice
-    std::vector<double> dchi, kam_pow;            // dchi_d, and kam^(1/n) (sigma = S kam^(1/n))
+    // Built in parallel: mark, number by a running count, then fill. The result is
+    // the same as a serial pass in flat order, for any thread count.
+    std::vector<std::uint8_t> incises(N, 0u);
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) num_threads(n_threads)
+#endif
     for (std::int64_t flat = 0; flat < n_cells; ++flat)
     {
         const std::size_t i = static_cast<std::size_t>(flat);
@@ -175,51 +211,101 @@ lsdtt_stream_power_tvd_result compute_d8_stream_power_incision_tvd(
         if (divide_area_by_dx) area /= dx;
         if (incision_threshold_area > 0.0f && area < static_cast<double>(incision_threshold_area))
             continue;
+        incises[i] = 1u;
+    }
+    // The work arrays are allocated WITHOUT zero-filling (every element is written
+    // below, by the threads that later read it). Zero-filling them on one thread
+    // was a quarter of the setup on 2e6 cells.
+    std::unique_ptr<std::int64_t[]> compact_buf(new std::int64_t[N]);   // flat -> compact, -1 if not incising
+    std::int64_t* const compact = compact_buf.get();
+    std::size_t M = 0;
+    for (std::size_t i = 0; i < N; ++i)
+        compact[i] = incises[i] ? static_cast<std::int64_t>(M++) : -1;
+
+    std::unique_ptr<std::int64_t[]> cell_of_buf(new std::int64_t[M]), d_of_buf(new std::int64_t[M]);
+    std::unique_ptr<double[]> area_of_buf(new double[M]), dchi_buf(new double[M]), kam_pow_buf(new double[M]);
+    std::int64_t* const cell_of = cell_of_buf.get();      // compact -> flat
+    std::int64_t* const d_of = d_of_buf.get();            // receiver (flat)
+    double* const area_of = area_of_buf.get();            // for the donor choice
+    double* const dchi = dchi_buf.get();                  // dchi_d
+    double* const kam_pow = kam_pow_buf.get();            // kam^(1/n): sigma = S kam^(1/n)
+    int bad_kam = 0;
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) reduction(max:bad_kam) num_threads(n_threads)
+#endif
+    for (std::int64_t flat = 0; flat < n_cells; ++flat)
+    {
+        const std::size_t i = static_cast<std::size_t>(flat);
+        if (!incises[i]) continue;
+        const std::size_t k = static_cast<std::size_t>(compact[i]);
+        double area = area_d[i];
+        if (divide_area_by_dx) area /= dx;
         const double L = (flow.receiver_dir_of_unchecked(flat) & 1u) ? dx_diag : dx;
         const double K_i = erodibility_field.empty() ? K : erodibility_field[i];
         const double kam = K_i * width_factor * std::pow(area, static_cast<double>(m));
-        if (!(kam > 0.0) || !std::isfinite(kam))
-            throw std::invalid_argument("compute_d8_stream_power_incision_tvd: K w a^m must be finite "
-                                        "and positive on every incising cell");
-        compact[i] = static_cast<std::int64_t>(cell_of.size());
-        cell_of.push_back(flat);
-        area_of.push_back(area);
+        if (!(kam > 0.0) || !std::isfinite(kam)) { bad_kam = 1; continue; }
         const double kp = n_is_one ? kam : std::pow(kam, 1.0 / nd);
-        kam_pow.push_back(kp);
-        dchi.push_back(L / kp);
+        cell_of[k] = flat;
+        area_of[k] = area;
+        kam_pow[k] = kp;
+        dchi[k] = L / kp;
+        d_of[k] = flow.receiver_of_unchecked(flat);
     }
-    const std::size_t M = cell_of.size();
+    if (bad_kam)
+        throw std::invalid_argument("compute_d8_stream_power_incision_tvd: K w a^m must be finite "
+                                    "and positive on every incising cell");
 
-    // Stencil: d (receiver, flat), dd (receiver's receiver, flat, only when d
-    // incises), u (the donor with the largest area, ties to the smallest flat).
-    std::vector<std::int64_t> d_of(M), dd_of(M, -1);
-    std::vector<std::int64_t> u_of(M, -1);         // compact index of the donor
-    std::vector<double> dchi_dd(M, 0.0);
-    for (std::size_t k = 0; k < M; ++k)
+    // Stencil: dd (receiver's receiver, only when the receiver incises), and u, the
+    // donor with the largest area, ties to the smallest flat index. A D8 donor is
+    // one of the 8 neighbours whose receiver is this cell; the neighbours are
+    // taken with wrapping on both axes so periodic edges are covered (a wrapped
+    // cell that is not a donor fails the receiver test).
+    std::unique_ptr<std::int64_t[]> dd_of_buf(new std::int64_t[M]), u_of_buf(new std::int64_t[M]);
+    std::unique_ptr<double[]> dchi_dd_buf(new double[M]);
+    std::int64_t* const dd_of = dd_of_buf.get();          // -1 if the receiver does not incise
+    std::int64_t* const u_of = u_of_buf.get();            // compact index of the donor, -1 if none
+    double* const dchi_dd = dchi_dd_buf.get();
+    const int nr = meta.n_rows, nc = meta.n_cols;
+    std::int64_t n_first_order = 0;
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) reduction(+:n_first_order) num_threads(n_threads)
+#endif
+    for (std::int64_t kk = 0; kk < static_cast<std::int64_t>(M); ++kk)
     {
+        const std::size_t k = static_cast<std::size_t>(kk);
         const std::int64_t flat = cell_of[k];
-        const std::int64_t d = flow.receiver_of_unchecked(flat);
-        d_of[k] = d;
-        const std::int64_t kd = compact[static_cast<std::size_t>(d)];
+        const std::int64_t kd = compact[static_cast<std::size_t>(d_of[k])];
+        dd_of[k] = -1;
+        dchi_dd[k] = 0.0;
         if (kd >= 0)
         {
-            dd_of[k] = flow.receiver_of_unchecked(d);
+            dd_of[k] = flow.receiver_of_unchecked(d_of[k]);
             dchi_dd[k] = dchi[static_cast<std::size_t>(kd)];
-            // Donor candidate for d: this cell. Flat order makes ties go to the
-            // smallest flat index.
-            std::int64_t& best = u_of[static_cast<std::size_t>(kd)];
-            if (best < 0 || area_of[k] > area_of[static_cast<std::size_t>(best)])
-                best = static_cast<std::int64_t>(k);
         }
+        const int r = static_cast<int>(flat / nc), c = static_cast<int>(flat % nc);
+        std::int64_t best = -1, best_flat = 0;
+        for (int dr = -1; dr <= 1; ++dr)
+            for (int dc = -1; dc <= 1; ++dc)
+            {
+                if (dr == 0 && dc == 0) continue;
+                const std::int64_t nb = static_cast<std::int64_t>((r + dr + nr) % nr) * nc + (c + dc + nc) % nc;
+                if (nb == flat) continue;
+                const std::int64_t kn = compact[static_cast<std::size_t>(nb)];
+                if (kn < 0 || d_of[static_cast<std::size_t>(kn)] != flat) continue;
+                const double a = area_of[static_cast<std::size_t>(kn)];
+                if (best < 0 || a > area_of[static_cast<std::size_t>(best)]
+                    || (a == area_of[static_cast<std::size_t>(best)] && nb < best_flat))
+                { best = kn; best_flat = nb; }
+            }
+        u_of[k] = best;
+        if (best < 0 || dd_of[k] < 0) ++n_first_order;
     }
 
     lsdtt_stream_power_tvd_result out;
     out.n_incising_cells = static_cast<std::int64_t>(M);
-    for (std::size_t k = 0; k < M; ++k)
-        if (u_of[k] < 0 || dd_of[k] < 0) ++out.n_first_order_cells;
+    out.n_first_order_cells = n_first_order;
 
     const double* const f = forcing_rate.empty() ? nullptr : forcing_rate.data();
-    const int n_threads = resolve_thread_count(options.n_threads);
 
     // sigma_floor for cell k is slope_clamp * kam_pow[k].
     auto sigma_of = [&](const std::vector<double>& zz, std::size_t k) -> double
@@ -282,14 +368,28 @@ lsdtt_stream_power_tvd_result compute_d8_stream_power_incision_tvd(
     // every quantity in the update is a normal double.
     const double tiny = std::numeric_limits<double>::min() / std::numeric_limits<double>::epsilon();
 
+    // Substeps needed to cover `span` at `rate`. A count beyond max_substeps cannot
+    // be run (and would overflow an int): stop with a message instead.
+    constexpr double max_substeps = 1e7;
+    auto substeps_for = [&](double span, double rate) -> int
+    {
+        if (!(rate > 0.0)) return 1;
+        const double k = std::ceil(span * rate / options.cfl_safety - 1e-12);
+        if (!(k <= max_substeps))
+            throw std::runtime_error(
+                "compute_d8_stream_power_incision_tvd: this step needs " + std::to_string(k)
+                + " substeps (largest Courant number " + std::to_string(span * rate)
+                + "), more than the limit of 1e7. The substep is set by stability, so the "
+                "number of substeps per year of simulated time does not depend on the "
+                "timestep. For n < 1 it grows without bound as incising reaches flatten: "
+                "raise slope_clamp, or look for near-flat incising reaches.");
+        return std::max(1, static_cast<int>(k));
+    };
+
     std::vector<double> znew = z;
     double t = 0.0;
     int n_sub_fixed = 0;
-    if (n_is_one)
-    {
-        const double rate = step_rate(z);
-        n_sub_fixed = std::max(1, static_cast<int>(std::ceil(dt * rate / options.cfl_safety - 1e-12)));
-    }
+    if (n_is_one) n_sub_fixed = substeps_for(dt, step_rate(z));
     const flux_limiter lim = options.limiter;
     std::int64_t clamps = 0;
     while (t < dt)
@@ -298,10 +398,7 @@ lsdtt_stream_power_tvd_result compute_d8_stream_power_incision_tvd(
         if (n_is_one) h = dt / n_sub_fixed;
         else
         {
-            const double rate = step_rate(z);
-            const int k_left = rate > 0.0
-                ? std::max(1, static_cast<int>(std::ceil((dt - t) * rate / options.cfl_safety - 1e-12)))
-                : 1;
+            const int k_left = substeps_for(dt - t, step_rate(z));
             h = (dt - t) / k_left;
         }
         const bool last = (n_is_one && out.n_substeps + 1 == n_sub_fixed) || (!n_is_one && t + h >= dt * (1.0 - 1e-15));

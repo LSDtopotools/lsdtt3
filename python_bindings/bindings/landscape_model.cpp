@@ -297,8 +297,9 @@ public:
             throw std::invalid_argument("fluvial_cfl_safety must be in (0, 1]");
         options_.fluvial_cfl_safety = fluvial_cfl_safety;
         if (options_.fluvial_incision_algorithm_choice == lsdtt::fluvial_incision_algorithm::tvd
-            && fluvial_method != "d8")
-            throw std::invalid_argument("fluvial_incision_algorithm_choice 'tvd' needs fluvial_method 'd8'");
+            && fluvial_method == "dinf")
+            throw std::invalid_argument("fluvial_incision_algorithm_choice 'tvd' needs fluvial_method 'd8' "
+                                        "(D-infinity splits each knickpoint over two receivers)");
         options_.enable_dinf_fluvial_erosion = fluvial_method == "dinf";
         options_.enable_hillslope_transport = model != "none";
         options_.coupling_scheme = lsdtt::parse_hillslope_coupling_scheme(hillslope_coupling_scheme);

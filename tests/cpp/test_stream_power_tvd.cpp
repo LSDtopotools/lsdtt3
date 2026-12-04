@@ -698,6 +698,12 @@ int main(int argc, char** argv)
         try { std::vector<double> z = L.z; (void)tvd_call(L, f, z, 100.0, 0.0, flux_limiter::van_leer, 1.5); }
         catch (const std::invalid_argument&) { threw = true; }
         check(threw, "cfl_safety 1.5 is refused");
+        // A step that would need more than 1e7 substeps stops with a message
+        // instead of overflowing the substep count.
+        bool too_many = false;
+        try { std::vector<double> z = L.z; (void)tvd_call(L, f, z, 1e13, 0.0, flux_limiter::van_leer); }
+        catch (const std::runtime_error& e) { too_many = std::string(e.what()).find("substeps") != std::string::npos; }
+        check(too_many, "a step needing more than 1e7 substeps is refused, with a message");
         std::vector<double> z1 = L.z, z4 = L.z, z3 = L.z;
         (void)tvd_call(L, f, z1, 400.0, 1e-4, flux_limiter::van_leer, 0.9, 1);
         (void)tvd_call(L, f, z4, 400.0, 1e-4, flux_limiter::van_leer, 0.9, 4);

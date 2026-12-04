@@ -69,7 +69,7 @@ after travelling a distance `X`. For constant `c` this is exact: the tests measu
 
 - **It works in an erodibility-weighted chi coordinate.** Each link's length is `dchi = L (K w a^m)^(-1/n)`, so the incision law becomes `z_t = U - sigma^n` with `sigma = dz/dchi`. The implicit scheme's steady state is a straight line in this coordinate through junctions, diagonal links and erodibility contacts, so under uniform uplift it is an **exact fixed point** of the TVD scheme, and the limiter does nothing on reaches that are not changing.
 - **Unequal links are weighted.** D8 paths change between cardinal and diagonal links; without a weight the scheme is first order on such paths. With it, the measured order is 2.
-- **The substep comes from the scheme's own stability bound.** For `n >= 1` this is the Courant number `n sigma^(n-1) h / dchi <= fluvial_cfl_safety`. For `n < 1` that bound lets cells drop below their receivers, so a stricter one is used. Each LEM step is split into equal substeps.
+- **The substep comes from the scheme's own stability bound.** For `n >= 1` this is the Courant number `n sigma^(n-1) h / dchi <= fluvial_cfl_safety`. For `n < 1` that bound lets cells drop below their receivers, so a stricter one is used. For `n = 1` each LEM step is split into equal substeps; for `n ≠ 1` the substep is chosen again from the surface at the start of each one, because the wave speed depends on slope. For `n < 1` the speed grows as slopes flatten, so gentle reaches can need many substeps (hundreds per step in tests at `C` about 100).
 - **Uplift and base-level fall enter at the same time level as the erosion**, in every substep. Applying them before the substeps would lower the steady state by `U` times the substep.
 - **D8 only.** D-infinity splits each knickpoint over two receivers, which no limiter can keep sharp, so `tvd` with `enable_dinf_fluvial_erosion` is refused.
 
@@ -88,7 +88,7 @@ What the tests measure (`unit_lem_stream_power_tvd`, `rigorous_lem_stream_power_
 
 The `tvd` width is not bounded: it keeps growing, more slowly than the implicit scheme's. Knickpoint arrival is first-order accurate in `dx` wherever `K a^m` varies along the channel, for either scheme, because the steady state both share uses each cell's own drainage area.
 
-**Cost.** On a 2000 × 1000 grid at 3 m (synthetic surface, `lsdtt-lem` defaults, `n = 1`, 100 yr step, maximum `C` 2.5), one step took 0.18 s with the implicit sweep and 0.37 s with `tvd` on one thread (0.20 s on four), laptop (Intel i5-1145G7, WSL2). The laptop's speed is limited by its temperature, so treat these as indicative. At that Courant number `tvd` took 3 substeps, and most of its time went on setting up the step (drainage area, link lengths, donors) rather than on the substeps.
+**Cost.** On a 2000 × 1000 grid at 3 m (synthetic surface, `lsdtt-lem` defaults, `n = 1`, 100 yr step, maximum `C` 2.5, 3 substeps), one `tvd` step took 0.15–0.16 s on four threads, of which about 0.10 s was setting up the step (drainage area, link lengths, donors) and about 0.017 s each substep; the implicit sweep took about 0.2 s on the same surface. These are laptop timings (Intel i5-1145G7, WSL2), and the laptop's speed is limited by its temperature (repeat runs differed by up to 30 %), so treat them as indicative. At larger Courant numbers the substeps dominate: their number grows in proportion to `C`.
 
 ---
 

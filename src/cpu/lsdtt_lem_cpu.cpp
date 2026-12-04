@@ -443,6 +443,11 @@ run_lem_step(
             fi_opts
         );
 
+        // The drainage area depends only on the routing, so it is built once here
+        // and shared by the Courant report and whichever fluvial kernel runs.
+        const std::vector<double> d8_area = compute_d8_stream_power_drainage_area(
+            dem, flow_d8, opts.drainage_area_moving_average_kernel_size_pixels,
+            opts.boundary_conditions);
         if (opts.fluvial_incision_algorithm_choice == fluvial_incision_algorithm::tvd)
         {
             // Explicit TVD: it starts from the surface BEFORE uplift (`dem`) and takes
@@ -472,7 +477,7 @@ run_lem_step(
                 opts.incision_threshold_area, opts.divide_area_by_dx, opts.slope_clamp,
                 opts.drainage_area_moving_average_kernel_size_pixels, opts.boundary_conditions,
                 opts.erodibility_field, opts.multiply_stream_power_term_by_w_over_dx,
-                opts.channel_width_w, rate, boundary_flats, to);
+                opts.channel_width_w, rate, boundary_flats, to, &d8_area);
             std::vector<float>& zc = current.get_data();
             for (std::size_t i = 0; i < n_cells; ++i)
                 if (vm[i]) zc[i] = static_cast<float>(zt[i]);
@@ -489,7 +494,7 @@ run_lem_step(
             opts.incision_threshold_area, opts.divide_area_by_dx, opts.slope_clamp,
             opts.drainage_area_moving_average_kernel_size_pixels, opts.boundary_conditions,
             opts.erodibility_field, opts.multiply_stream_power_term_by_w_over_dx,
-            opts.channel_width_w);
+            opts.channel_width_w, &d8_area, opts.n_threads);
         current = compute_d8_stream_power_incision(
             current, flow_d8,
             opts.erodibility,
@@ -503,7 +508,8 @@ run_lem_step(
             opts.boundary_conditions,
             opts.erodibility_field,
             opts.multiply_stream_power_term_by_w_over_dx,
-            opts.channel_width_w
+            opts.channel_width_w,
+            &d8_area
         );
         }
     }

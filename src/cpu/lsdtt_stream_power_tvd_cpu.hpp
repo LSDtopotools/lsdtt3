@@ -64,7 +64,9 @@ lsdtt_fluvial_courant_report compute_d8_fluvial_courant(
     const std::string& boundary_conditions = "",
     const std::vector<float>& erodibility_field = {},
     bool multiply_stream_power_term_by_w_over_dx = false,
-    float channel_width_w = 1.0f);
+    float channel_width_w = 1.0f,
+    const std::vector<double>* drainage_area = nullptr,    // as for the D8 kernel
+    int n_threads = 0);                                     // 0 = OpenMP default
 
 // -----------------------------------------------------------------------------
 // The explicit TVD scheme (Campforts, Schwanghart & Govers 2017, ESurf 5:47), in
@@ -163,6 +165,7 @@ lsdtt_stream_power_tvd_result compute_d8_stream_power_incision_tvd(
     float channel_width_w,
     const std::vector<double>&      forcing_rate,
     const std::vector<std::int64_t>& fixed_cells,
-    const lsdtt_stream_power_tvd_options& options);
+    const lsdtt_stream_power_tvd_options& options,
+    const std::vector<double>* drainage_area = nullptr);   // as for the D8 kernel
 
 } // namespace lsdtt
