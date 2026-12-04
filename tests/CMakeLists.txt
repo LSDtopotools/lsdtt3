@@ -10100,6 +10100,188 @@ foreach(_holder_fail_spec IN ITEMS
     )
 endforeach()
 
+# Pointwise Hölder exponent, second-difference estimator (plan WP A4), and the
+# below-floor (planar / flat) bookkeeping of both estimators. Every mode also
+# checks each cell against a brute-force second-difference reference written in
+# the driver (usable-scale and below-floor masks exactly, alpha within the
+# float-rounding bound derived in the driver header).
+#   plane       z = ax + by: D = 0, alpha nodata, planar flag at every cell with
+#               >= 4 scales inside the grid; oscillation flags none (and flags a
+#               constant surface)
+#   parabola    x^2 and x^2 + y^2: alpha = 2 at every cell (oscillation printed beside)
+#   cusp        |x - x0|^h, h = 0.3/0.5/0.7: alpha = h at x0, closed form off it
+#   ridge       -y^2 + g x, g up to 1024: alpha = 2 on the crest for every g
+#   hillslope   C - x^2/64: alpha = 2; planar hillslope of the same relief: planar flag
+#   fbm         fBm (beta = 2H + 2, pppp), 20 seeds: mean median alpha within a measured band (FFTW; 77 without)
+#   threads     1 / 3 / 4 threads bitwise identical (oooo, pppp, popo, nodata, planar block)
+#   nodata      nodata never in a usable stencil; nodata in -> out; unchanged cells bitwise unchanged
+#   affine      z + c bitwise unchanged, k z within the float-sum bound
+#   fit_paths   precomputed weights vs general fit: one float ulp on full masks
+#   below_floor_oscillation
+#               oscillation flat flags vs a brute-force window reference; alpha and
+#               r^2 bitwise unchanged by requesting the mask (both estimators)
+add_executable(lsdtt-test-spectral-analysis-holder-second-difference
+               cpp/test_spectral_analysis_holder_second_difference.cpp)
+target_link_libraries(lsdtt-test-spectral-analysis-holder-second-difference PRIVATE lsdtt3_cpu)
+foreach(_holder_sd_mode IN ITEMS plane parabola cusp ridge hillslope fbm threads
+                                 nodata affine fit_paths below_floor_oscillation)
+    add_test(NAME unit_spectral_analysis_holder_second_difference_${_holder_sd_mode}
+             COMMAND lsdtt-test-spectral-analysis-holder-second-difference ${_holder_sd_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_holder_second_difference_${_holder_sd_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+lsdtt_set_tests_properties(unit_spectral_analysis_holder_second_difference_fbm
+    PROPERTIES SKIP_RETURN_CODE 77)
+
+# The CLI with holder_estimator_algorithm_choice: second_difference on the
+# stream-burning fixture DEM (200 x 200, no nodata, oooo). Same edge rule as
+# the oscillation smoke test (the stencil reaches delta along both axes): 36864
+# cells with alpha, 28224 with all 8 scales. The fixture is a diamond-square
+# surface with no planar patch, so the planar count is 0 and the byte planar
+# mask is 0 at all 40000 cells (100 % valid; 255 is its nodata).
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_second_difference
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_second_difference.param.in
+    holdersd_holder_exponent.tif
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --expect holdersd_holder_fit_r2.tif
+    --expect holdersd_holder_planar_mask.tif
+    --stdout-contains "--- Holder exponent (second_difference estimator) ---"
+    --stdout-contains "Window radii (pixels)   : 1,2,3,4,5,7,11,16"
+    --stdout-contains "Cells given alpha       : 36864  (28224 with all scales usable)"
+    --stdout-contains "Cells below the floor   : 0  (planar: D <= floor at too many scales)"
+    --expect-file-contains "holdersd_run_summary.json:\"holder_estimator_algorithm_choice\": \"second_difference\""
+    --expect-raster-size holdersd_holder_exponent.tif:200x200
+    --expect-raster-size holdersd_holder_fit_r2.tif:200x200
+    --expect-raster-size holdersd_holder_planar_mask.tif:200x200
+    --expect-valid-percent holdersd_holder_exponent.tif:92.16
+    --expect-valid-percent holdersd_holder_fit_r2.tif:92.16
+    --expect-valid-percent holdersd_holder_planar_mask.tif:100
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_second_difference PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# An unknown estimator is refused before the DEM is read.
+add_lsdtt_cli_smoke_test(
+    failure_spectral_analysis_holder_bad_estimator
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_bad_estimator.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: holder_estimator_algorithm_choice must be one of: oscillation, second_difference (got \"wavelet\")"
+    --expect-absent holderbad_holder_exponent.tif
+)
+
+# Spectral slope -> Hurst exponent H = (beta - 2)/2 and fractal dimension
+# D_f = 3 - H, and the optional wavelength-band spectral-slope fit
+# (lsdtt_raster_spectral_cpu.*, plan WP A5).
+#   formulas    H and D_f bitwise equal to their expressions, not clamped
+#   exact       PSD = C f^-beta exactly: beta to 1e-12, r^2 = 1, n_bins = the
+#               bins in the band (edges inclusive), < 3 bins -> NaN + n_bins
+#   validation  min >= max, non-positive, non-finite refused with messages
+#   fbm         fBm (beta = 2H + 2), 20 seeds, band 4-64 m: mean fitted beta
+#               within a measured band, increasing with H (FFTW; 77 without)
+#   threads     band fit bitwise identical at 1 / 4 threads and with another
+#               background (it reads only the observed binned PSD) (FFTW; 77 without)
+add_executable(lsdtt-test-spectral-slope-band cpp/test_spectral_slope_band.cpp)
+target_link_libraries(lsdtt-test-spectral-slope-band PRIVATE lsdtt3_cpu)
+foreach(_slope_band_mode IN ITEMS formulas exact validation fbm threads)
+    add_test(NAME unit_spectral_analysis_slope_band_${_slope_band_mode}
+             COMMAND lsdtt-test-spectral-slope-band ${_slope_band_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_slope_band_${_slope_band_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+lsdtt_set_tests_properties(unit_spectral_analysis_slope_band_fbm
+                           unit_spectral_analysis_slope_band_threads
+    PROPERTIES SKIP_RETURN_CODE 77)
+
+# The CLI with both band options on the stream-burning fixture DEM (200 x 200
+# at 30 m; band 120-1920 m = 4-64 cells). Checks the console lines, the '#'
+# lines added to _significant_frequencies.csv, the two columns appended to the
+# radial spectrum header (last on the line), and the run-summary provenance.
+# n_bins = 24 is pinned as measured (spectral_log_bin_width 0.05 on this grid);
+# beta is not pinned.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_slope_band
+    lsdtt-spectral-analysis
+    spectral_analysis_slope_band.param.in
+    slopeband_radial_spectrum.csv
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --expect slopeband_significant_frequencies.csv
+    --stdout-contains "Sub-rollover beta source: "
+    --stdout-contains "Rollover H, D_f    : "
+    --stdout-contains "Sub-rollover H, D_f: "
+    --stdout-contains "--- Spectral slope over a wavelength band ---"
+    --stdout-contains "  Band requested      : 120 to 1920 m"
+    --stdout-contains "  Band beta           : "
+    --stdout-contains "  Band H, D_f         : "
+    --expect-file-contains "slopeband_radial_spectrum.csv:frequency_cycles_per_m,wavelength_m,psd,background_psd,normalised_psd,beta_by_bin,r_sq_by_bin,hurst_exponent_by_bin,fractal_dimension_by_bin"
+    --expect-file-not-contains "slopeband_radial_spectrum.csv:fractal_dimension_by_bin,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# n_significant_frequencies,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# rollover_hurst_exponent,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# rollover_fractal_dimension,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# sub_rollover_beta_source,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# sub_rollover_hurst_exponent,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# sub_rollover_fractal_dimension,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_min_wavelength_metres,120"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_max_wavelength_metres,1920"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_n_bins,24"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_beta,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_beta_standard_error,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_r_squared,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_hurst_exponent,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_fractal_dimension,"
+    --expect-file-contains "slopeband_run_summary.json:\"rollover_hurst_exponent\": "
+    --expect-file-contains "slopeband_run_summary.json:\"sub_rollover_beta_source\": "
+    --expect-file-contains "slopeband_run_summary.json:\"spectral_slope_band_beta\": "
+    --expect-file-contains "slopeband_run_summary.json:\"spectral_slope_band_n_bins\": "
+    --expect-file-contains "slopeband_run_summary.json:\"spectral_slope_band_fractal_dimension\": "
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_slope_band PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# A band too narrow for a fit (1000-1100 m, fewer than 3 bins) warns, reports
+# NaN values and still completes.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_slope_band_few_bins
+    lsdtt-spectral-analysis
+    spectral_analysis_slope_band_few_bins.param.in
+    slopebandfew_significant_frequencies.csv
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --stderr-contains "WARNING: only "
+    --stderr-contains "the band fit needs 3, so its values are NaN"
+    --expect-file-contains "slopebandfew_significant_frequencies.csv:# spectral_slope_band_beta,nan"
+    --expect-file-contains "slopebandfew_significant_frequencies.csv:# spectral_slope_band_hurst_exponent,nan"
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_slope_band_few_bins PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# Bad band options are refused before the DEM is read, with the message naming
+# the option. 0 is the unset default, so min 0 with max 120 is refused as only
+# one limit set (an explicit 0 cannot be told from the default: the ingested
+# parameter file writes every default).
+foreach(_slope_band_fail_spec IN ITEMS
+        "min_not_less|spectral_slope_min_wavelength_metres (1920) must be less than spectral_slope_max_wavelength_metres (120)"
+        "min_zero|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres must be set together: both > 0 for a band fit, or both 0 (unset) for none (got 0 and 120)"
+        "max_negative|spectral_slope_max_wavelength_metres must be finite and > 0 (got -120)"
+        "only_min|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres must be set together: both > 0 for a band fit, or both 0 (unset) for none (got 120 and 0)"
+        "only_max|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres must be set together: both > 0 for a band fit, or both 0 (unset) for none (got 0 and 1920)")
+    string(FIND "${_slope_band_fail_spec}" "|" _slope_band_bar)
+    string(SUBSTRING "${_slope_band_fail_spec}" 0 ${_slope_band_bar} _slope_band_fail_case)
+    math(EXPR _slope_band_bar "${_slope_band_bar} + 1")
+    string(SUBSTRING "${_slope_band_fail_spec}" ${_slope_band_bar} -1 _slope_band_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_slope_band_${_slope_band_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_slope_band_${_slope_band_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_slope_band_fail_msg}"
+        --expect-absent slopebandbad_significant_frequencies.csv
+    )
+endforeach()
+
 # The old key valley_spacing_m still works, with a deprecation warning, and is
 # recorded as valley_spacing_area_exponent 0.37 in the ingested parameters.
 add_lsdtt_cli_smoke_test(
@@ -10335,6 +10517,16 @@ if(LSDTT_ENABLE_PERF_TESTS)
     add_test(NAME performance_spectral_analysis_holder_exponent
              COMMAND lsdtt-test-spectral-analysis-holder-exponent performance)
     lsdtt_set_tests_properties(performance_spectral_analysis_holder_exponent
+        PROPERTIES LABELS "surface_metrics" SKIP_RETURN_CODE 77 TIMEOUT 1800)
+
+    # Hölder exponent, BOTH estimators (oscillation and second_difference) on the
+    # same 3200^2 (~1e7-cell) DEM, 1 and 4 threads: wall time per scale and in
+    # total, from the same driver as
+    # unit_spectral_analysis_holder_second_difference_*. REPORTED, NEVER
+    # ASSERTED; skips (77) in a build without NDEBUG.
+    add_test(NAME performance_spectral_analysis_holder_second_difference
+             COMMAND lsdtt-test-spectral-analysis-holder-second-difference performance)
+    lsdtt_set_tests_properties(performance_spectral_analysis_holder_second_difference
         PROPERTIES LABELS "surface_metrics" SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
     # Surface-metrics timing sweep: every comparison, plus the

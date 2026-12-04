@@ -9,9 +9,12 @@
 // See LICENSE file or https://www.gnu.org/licenses/agpl-3.0.html
 //
 // -----------------------------------------------------------------------------
-// Pointwise Hölder exponent of a DEM, by the oscillation estimator
-// (Kolwankar & Lévy Véhel 2002, as used by Keylock et al.), written from its
-// definition.
+// Pointwise Hölder exponent of a DEM, by one of two estimators, both written
+// from their definitions: the oscillation estimator (Kolwankar & Lévy Véhel
+// 2002, as used by Keylock et al.; the default) and the second-difference
+// estimator (below).
+//
+// OSCILLATION ESTIMATOR.
 //
 // For window half-widths delta_1 < ... < delta_K (pixels), at every cell:
 //
@@ -58,10 +61,68 @@
 // scale order; parallel loops are over rows, so the result is bitwise identical
 // for any thread count.
 //
-// MEMORY. Beyond the DEM, about 22-26 bytes per cell while running: max, min
+// MEMORY. Beyond the DEM, about 23-27 bytes per cell while running: max, min
 // and scratch fields (float), S1 and S2 (float), the usable-scale mask (uint16),
-// the dilated nodata byte and its scratch byte; plus 4 bytes for the r^2 sum of
-// squares when requested. The outputs reuse the S1 / S2 storage.
+// the dilated nodata byte and its scratch byte, the available-scale count
+// (byte, below); plus 4 bytes for the r^2 sum of squares when requested. The
+// outputs reuse the S1 / S2 storage.
+//
+// SECOND-DIFFERENCE ESTIMATOR (estimator::second_difference; plan §3.5).
+// At the same radii delta_k and with the same fit, for the four directions e
+// in pixel offsets (0,1) (along the row), (1,0) (along the column), (1,1) and
+// (1,-1):
+//
+//   D2_e  = z(x0 + delta_k e) - 2 z(x0) + z(x0 - delta_k e)
+//   D_k   = max( |D2_row|, |D2_col|, |D2_diag1| / 2, |D2_diag2| / 2 )
+//   alpha = least-squares slope of log D_k against x_k = log delta_k
+//
+// A linear trend cancels exactly, so a plane gives D = 0 at every scale (no
+// usable scale, alpha nodata; see the below-floor mask), a smooth curved
+// surface gives alpha = 2 wherever it is curved (not only at stationary points,
+// unlike the oscillation estimator), and a cusp |x - x0|^h keeps alpha = h.
+//
+// Why the diagonals are divided by 2. The diagonal points are sqrt(2) delta_k
+// away, so a diagonal second difference is divided by its lag^2 ratio
+// (sqrt 2)^2 = 2: every direction is put on the scale of curvature x delta_k^2.
+//   (a) On a smooth (alpha = 2) surface the four values are then directly
+//       comparable (an isotropic paraboloid gives 2 delta^2 in every
+//       direction), so the winning direction switching between scales adds no
+//       offset where alpha = 2; for rougher surfaces the switching offset is
+//       (sqrt 2)^(alpha - 2), smaller than the (sqrt 2)^alpha of the
+//       un-normalised maximum.
+//   (b) Division by 2 is exact in floating point, so a plane still gives
+//       D = 0 exactly, z + c leaves D bitwise unchanged and k z scales D
+//       exactly (for k, c exact in float).
+//   (c) For every analytic test surface (parabola, cusp, ridge, 1-D
+//       hillslope) the same direction wins at every scale, so alpha is exact.
+// The x_k stay log delta_k: the lag of each direction is a fixed multiple of
+// delta_k, which only shifts the intercept.
+//
+// D2 is formed in double from the float z values, as (z+ - z0) + (z- - z0):
+// each difference of two floats is exact in double, and so is their sum for
+// floats of similar magnitude (exponents within ~28 binades), so D is exact.
+// The halving and the maximum are in double; the log, the float sums S1, S2
+// (S3) and the fit are exactly those of the oscillation estimator.
+//
+// Usable scales (second difference). Scale k is unusable at a cell when any of
+// the 8 points x0 +- delta_k e, or x0 itself, is nodata or lies beyond a
+// NON-periodic edge (the same distance-to-edge rule as the oscillation window;
+// periodic axes wrap modulo n), or when D_k <= min_oscillation_metres (the same
+// floor). No dilation is needed. Memory beyond the DEM: the input-nodata byte,
+// S1 and S2, the mask, the available-scale count (about 12 bytes per cell,
+// 16 with r^2).
+//
+// BELOW-FLOOR CELLS (both estimators). A scale is GEOMETRICALLY AVAILABLE at a
+// cell when it is not refused by an edge or by nodata (whatever its O or D).
+// A cell with data is BELOW THE FLOOR when at least min_valid_scales scales are
+// available but fewer than min_valid_scales pass the floor: its alpha is
+// nodata only because the surface is too smooth at every scale -- "planar"
+// under second_difference (D = 0 on any plane), "flat" under oscillation
+// (O = 0). This separates planar cells from cells lost to nodata or to an
+// edge. The count (diagnostics.n_below_floor_cells) is always computed; the
+// 0/1 raster only when compute_below_floor_mask. The bookkeeping is a per-cell
+// byte counting the available scales; it never touches S1, S2, S3 or the fit,
+// so alpha and r^2 do not depend on it.
 // =============================================================================
 
 #ifndef LSDTT_HOLDER_EXPONENT_CPU_HPP
@@ -81,9 +142,9 @@ namespace lsdtt
 // -----------------------------------------------------------------------------
 struct lsdtt_holder_exponent_options
 {
-    // Which estimator. Only the oscillation estimator exists; the
-    // second-difference estimator (plan WP A4) is to be added here.
-    enum class estimator { oscillation };
+    // Which estimator (see the file header): the window oscillation, or the
+    // directional second difference. CLI names: holder_estimator_name().
+    enum class estimator { oscillation, second_difference };
     estimator estimator_choice = estimator::oscillation;
 
     // Window half-widths, in pixels: n_window_scales radii spaced geometrically
@@ -97,7 +158,8 @@ struct lsdtt_holder_exponent_options
     // exactly, so a 2-scale "fit" has no residual and no r^2.
     int min_valid_scales = 4;
 
-    // O <= this (metres, DEM vertical units) makes a scale unusable at a cell.
+    // O <= this (oscillation) or D <= this (second difference), in metres (DEM
+    // vertical units), makes a scale unusable at a cell.
     double min_oscillation_metres = 1.0e-6;
 
     // NESW boundary conditions; only periodicity matters here ('p' wraps, o, n
@@ -110,6 +172,10 @@ struct lsdtt_holder_exponent_options
 
     // Also return the per-cell mask of usable scales (bit k = scale k).
     bool return_usable_scale_mask = false;
+
+    // Also return the below-floor (planar / flat) 0/1 raster (see the file
+    // header). The count of such cells is returned in any case.
+    bool compute_below_floor_mask = false;
 
     // TEST HOOK, not exposed by any CLI: fit every cell, including those with
     // all scales usable, through the general (mask) path rather than the
@@ -142,6 +208,11 @@ struct lsdtt_holder_exponent_diagnostics
     std::int64_t n_input_valid_cells = 0;   // cells with data
     std::int64_t n_alpha_cells       = 0;   // cells given an alpha
     std::int64_t n_full_mask_cells   = 0;   // cells with all K scales usable
+
+    // Cells with data, >= min_valid_scales scales available (no edge, no
+    // nodata) but < min_valid_scales above the floor: planar (second
+    // difference) or flat (oscillation).
+    std::int64_t n_below_floor_cells = 0;
 };
 
 // -----------------------------------------------------------------------------
@@ -159,6 +230,11 @@ struct lsdtt_holder_exponent_result
     // Bit k set where scale k was usable; empty unless return_usable_scale_mask.
     // Row-major, one entry per cell.
     std::vector<std::uint16_t> usable_scale_mask;
+
+    // 1 at below-floor cells, 0 at every other cell with data, nodata (the
+    // DEM's no_data_value, mask 0) where the DEM is nodata; empty unless
+    // compute_below_floor_mask.
+    lsdtt_raster_cpu below_floor_mask;
 
     lsdtt_holder_exponent_diagnostics diagnostics;
 };
@@ -180,12 +256,25 @@ struct lsdtt_holder_exponent_result
                                                    int n_scales);
 
 // -----------------------------------------------------------------------------
+// holder_estimator_from_name / holder_estimator_name
+//
+// The CLI names of the estimators: "oscillation", "second_difference". An
+// unknown name throws std::invalid_argument naming
+// holder_estimator_algorithm_choice and the allowed values.
+// -----------------------------------------------------------------------------
+[[nodiscard]] lsdtt_holder_exponent_options::estimator holder_estimator_from_name(
+    const std::string& name);
+[[nodiscard]] std::string holder_estimator_name(
+    lsdtt_holder_exponent_options::estimator e);
+
+// -----------------------------------------------------------------------------
 // validate_holder_exponent_options
 //
 // Throws std::invalid_argument with a message naming the offending option if
-// the options are unusable (radii as above; 3 <= min_valid_scales <= n_scales;
-// min_oscillation_metres finite and >= 0; boundary_conditions four codes from
-// o, n, p, b without a periodic mismatch). Returns the radii.
+// the options are unusable (a known estimator; radii as above;
+// 3 <= min_valid_scales <= n_scales; min_oscillation_metres finite and >= 0;
+// boundary_conditions four codes from o, n, p, b without a periodic mismatch).
+// Returns the radii.
 // -----------------------------------------------------------------------------
 std::vector<int> validate_holder_exponent_options(
     const lsdtt_holder_exponent_options& opts);
@@ -193,7 +282,8 @@ std::vector<int> validate_holder_exponent_options(
 // -----------------------------------------------------------------------------
 // compute_holder_exponent
 //
-// The pointwise Hölder exponent of dem (see the file header). A cell is input
+// The pointwise Hölder exponent of dem by opts.estimator_choice (see the file
+// header). A cell is input
 // data when its mask is non-zero (or the mask is empty), its value is finite and
 // it is not the no-data value. Throws std::invalid_argument on bad options.
 // -----------------------------------------------------------------------------

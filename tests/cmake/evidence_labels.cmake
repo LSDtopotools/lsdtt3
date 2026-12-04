@@ -581,6 +581,26 @@ endforeach()
 lsdtt_evidence(unit_spectral_analysis_holder_exponent_edges unit exact_solution differential)
 lsdtt_evidence(unit_spectral_analysis_holder_exponent_step_r2_degenerate unit exact_solution)  # r^2 = 1 on zero-variance fits
 lsdtt_evidence(smoke_spectral_analysis_holder_exponent system smoke property)  # alpha count = edge rule
+# Hölder second-difference estimator: every mode except fbm also checks each
+# cell against a brute-force second-difference reference (differential).
+foreach(_t IN ITEMS plane parabola cusp ridge hillslope)
+    lsdtt_evidence(unit_spectral_analysis_holder_second_difference_${_t} unit exact_solution differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_second_difference_fbm unit characterisation)  # measured band, 20 seeds
+foreach(_t IN ITEMS threads nodata affine fit_paths)
+    lsdtt_evidence(unit_spectral_analysis_holder_second_difference_${_t} unit metamorphic differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_second_difference_below_floor_oscillation unit metamorphic differential negative)
+lsdtt_evidence(smoke_spectral_analysis_holder_second_difference system smoke property)  # alpha / planar counts
+# Spectral slope -> H, D_f and the wavelength-band slope fit (WP A5).
+foreach(_t IN ITEMS formulas exact)
+    lsdtt_evidence(unit_spectral_analysis_slope_band_${_t} unit exact_solution)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_slope_band_validation unit negative)
+lsdtt_evidence(unit_spectral_analysis_slope_band_fbm unit characterisation)  # measured band, 20 seeds
+lsdtt_evidence(unit_spectral_analysis_slope_band_threads unit metamorphic)
+lsdtt_evidence(smoke_spectral_analysis_slope_band system smoke characterisation)  # n_bins pinned
+lsdtt_evidence(smoke_spectral_analysis_slope_band_few_bins system smoke property)  # < 3 bins -> NaN, run completes
 lsdtt_evidence(unit_vertical_units unit exact_solution property negative)
 # Consolidation characterisation: the removed copies kept verbatim.
 foreach(_t IN ITEMS raster_cell_predicates raster_sampling grid_neighbours
@@ -818,6 +838,7 @@ lsdtt_evidence(performance_hillslope_implicit unit performance)
 lsdtt_evidence(perf_cosmo_lsdn_production unit performance)
 lsdtt_evidence(performance_surface_metrics system performance)
 lsdtt_evidence(performance_spectral_analysis_holder_exponent unit performance)
+lsdtt_evidence(performance_spectral_analysis_holder_second_difference unit performance)
 lsdtt_evidence(performance_hype_model unit performance property)  # fails on water balance only
 
 # =============================================================================
