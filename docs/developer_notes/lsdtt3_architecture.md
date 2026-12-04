@@ -233,6 +233,7 @@ lsdtt3/
 │   │   ├── lsdtt_lithology_relative_erodibility_cpu.hpp/.cpp     — relative erodibility of lithologic units from channel steepness
 │   │   ├── lsdtt_erodibility_calibration_cpu.hpp/.cpp            — stream-power K (and n) from basin-averaged erosion rates
 │   │   ├── lsdtt_stream_power_cpu.hpp/.cpp                   — implicit stream-power incision (D8 + D-inf)
+│   │   ├── lsdtt_stream_power_tvd_cpu.hpp/.cpp               — explicit TVD stream-power incision (D8) and the fluvial Courant number
 │   │   ├── lsdtt_steady_state_cpu.hpp/.cpp                   — analytical chi-based fluvial steady state (shared core compute_fluvial_steady_state_on_tree, reused by the OCN generator)
 │   │   ├── lsdtt_hillslope_transport_cpu.hpp/.cpp             — transient hillslope transport (cidre, roering, linear, adi)
 │   │   ├── lsdtt_hillslope_implicit_cpu.hpp/.cpp              — implicit transient Roering solver (Eigen; backward-Euler/TR-BDF2 + damped Picard, channels as Dirichlet sinks)
@@ -368,6 +369,7 @@ lsdtt3/
 │       ├── lsdtt_histogram.hpp/.cpp         — histogram, PDF, CDF
 │       ├── lsdtt_statistical_tests.hpp/.cpp — nonparametric tests, KS, circular statistics
 │       ├── lsdtt_splines.hpp/.cpp           — 1D spline interpolation
+│       ├── lsdtt_flux_limiters.hpp          — flux limiters for TVD advection (van Leer, minmod, MC, superbee)
 │       ├── lsdtt_regression.hpp/.cpp        — linear and polynomial regression helpers
 │       ├── lsdtt_natural_breaks.hpp/.cpp    — Jenks natural-break thresholds
 │       ├── lsdtt_threshold_selection.hpp/.cpp — thresholds from a distribution: fixed, qq_gaussian (Clubb 2017), cdf_divergence
@@ -451,7 +453,7 @@ raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 *Hillslopes and divides*: `lsdtt_hillslope_transport_cpu`, `lsdtt_hillslope_steady_state_cpu`, `lsdtt_hillslope_implicit_cpu`, `lsdtt_hillslope_newton_cpu`, `lsdtt_hillslope_explicit_fv_cpu`, `lsdtt_hillslope_explicit_fv_kernel_cpu`, `lsdtt_hillslope_peclet_cpu`, `lsdtt_hillslope_length_search_cpu`, `lsdtt_hillslope_particle_io`, `lsdtt_hilltop_flow_routing_cpu`, `lsdtt_hillslope_channel_tagging_cpu`, `lsdtt_ridgeline_cpu`, `lsdtt_divide_diagnostics_cpu`, `lsdtt_divide_migration_cpu`, `lsdtt_perron_qimp_cpu`, `lsdtt_ren_modular_implicit_cpu`
 
 
-*Landscape evolution*: `lsdtt_lem_cpu`, `lsdtt_lem_parameter_rasters_cpu`, `lsdtt_lem_input_grid_cpu`, `lsdtt_lithology_map_cpu`, `lsdtt_lem_timestep_cpu`, `lsdtt_stream_power_cpu`, `lsdtt_steady_state_cpu`, `lsdtt_sediment_transport_cpu`, `lsdtt_landscape_equilibration_cpu`, `lsdtt_landscape_drape_cpu`, `lsdtt_step_change_cpu`, `lsdtt_landcover_scenario_cpu`
+*Landscape evolution*: `lsdtt_lem_cpu`, `lsdtt_lem_parameter_rasters_cpu`, `lsdtt_lem_input_grid_cpu`, `lsdtt_lithology_map_cpu`, `lsdtt_lem_timestep_cpu`, `lsdtt_stream_power_cpu`, `lsdtt_stream_power_tvd_cpu`, `lsdtt_steady_state_cpu`, `lsdtt_sediment_transport_cpu`, `lsdtt_landscape_equilibration_cpu`, `lsdtt_landscape_drape_cpu`, `lsdtt_step_change_cpu`, `lsdtt_landcover_scenario_cpu`
 
 
 *Hydrology and hydraulics*: `lsdtt_topmodel_cpu`, `lsdtt_topmodel_dynamic_cpu`, `lsdtt_hydro_routing_cpu`, `lsdtt_hydro_velocity_field_cpu`, `lsdtt_hydro_roughness_cpu`, `lsdtt_hydraulic_graph_cpu`, `lsdtt_infiltration_excess_cpu`, `lsdtt_canopy_interception_cpu`, `lsdtt_giuh_cpu`, `lsdtt_graphflood_optimised_cpu`, `lsdtt_sti_cpu`, `lsdtt_manning_hydraulics_cpu`, `lsdtt_subbasin_partition_cpu`, `lsdtt_hype_parameters`, `lsdtt_hype_column_cpu`, `lsdtt_hype_routing_cpu`, `lsdtt_hype_raster_setup_cpu`, `lsdtt_hype_model_cpu`
@@ -3661,6 +3663,7 @@ cli/lsdtt-lem.cpp
    ▼
 lsdtt_lem_cpu            run_lem_step(): one timestep = fluvial → hillslope → uplift → restore boundaries
    ├── lsdtt_stream_power_cpu        implicit stream-power incision (transient)
+   ├── lsdtt_stream_power_tvd_cpu    explicit TVD stream-power incision (D8, transient)
    ├── lsdtt_hillslope_transport_cpu transient hillslope transport
    └── (uplift + boundary restore handled inline in lsdtt_lem_cpu)
 
