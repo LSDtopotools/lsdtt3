@@ -197,6 +197,8 @@ public:
     float p999_local_elevation_change() const noexcept { return stats_.p999_local_elevation_change; }
     float mean_erosion_rate() const noexcept { return stats_.mean_erosion_rate; }
     float max_erosion_rate() const noexcept { return stats_.max_erosion_rate; }
+    double fluvial_max_courant_number() const noexcept { return stats_.fluvial_max_courant_number; }
+    int fluvial_n_substeps() const noexcept { return stats_.fluvial_n_substeps; }
     nb::object erosion_rate() const
     {
         if (stats_.erosion_rate.empty()) return nb::none();
@@ -229,7 +231,9 @@ public:
                    nb::object erodibility_m_exponent, nb::object erodibility_area_convention,
                    const std::string& explicit_fv_integrator, int explicit_fv_rkl2_max_stages,
                    double explicit_fv_rkl2_error_tolerance_metres,
-                   const std::string& hillslope_coupling_scheme)
+                   const std::string& hillslope_coupling_scheme,
+                   const std::string& fluvial_incision_algorithm_choice, double fluvial_cfl_safety,
+                   const std::string& fluvial_flux_limiter_algorithm_choice)
         : elevation_(dem.native())
     {
         if (!(erodibility > 0.0f))
@@ -285,6 +289,17 @@ public:
         options_.coupling_regime = lsdtt::parse_hillslope_coupling_regime(coupling_regime);
         options_.boundary_conditions = bc;
         options_.enable_d8_fluvial_erosion = fluvial_method == "d8";
+        // Same names, values and refusals as lsdtt-lem.
+        options_.fluvial_incision_algorithm_choice =
+            lsdtt::parse_fluvial_incision_algorithm(fluvial_incision_algorithm_choice);
+        options_.fluvial_flux_limiter = lsdtt::parse_flux_limiter(fluvial_flux_limiter_algorithm_choice);
+        if (!(fluvial_cfl_safety > 0.0 && fluvial_cfl_safety <= 1.0))
+            throw std::invalid_argument("fluvial_cfl_safety must be in (0, 1]");
+        options_.fluvial_cfl_safety = fluvial_cfl_safety;
+        if (options_.fluvial_incision_algorithm_choice == lsdtt::fluvial_incision_algorithm::tvd
+            && fluvial_method == "dinf")
+            throw std::invalid_argument("fluvial_incision_algorithm_choice 'tvd' needs fluvial_method 'd8' "
+                                        "(D-infinity splits each knickpoint over two receivers)");
         options_.enable_dinf_fluvial_erosion = fluvial_method == "dinf";
         options_.enable_hillslope_transport = model != "none";
         options_.coupling_scheme = lsdtt::parse_hillslope_coupling_scheme(hillslope_coupling_scheme);
@@ -459,6 +474,12 @@ B. Gailleton
         .def_prop_ro("p999_local_elevation_change", &LandscapeStepResult::p999_local_elevation_change, "99.9th percentile of the absolute per-pixel elevation change (m); a robust steady-state measure.")
         .def_prop_ro("mean_erosion_rate", &LandscapeStepResult::mean_erosion_rate, "Mean erosion rate over the last step (m/yr, before uplift).")
         .def_prop_ro("max_erosion_rate", &LandscapeStepResult::max_erosion_rate, "Largest erosion rate over the last step (m/yr, before uplift).")
+        .def_prop_ro("fluvial_max_courant_number", &LandscapeStepResult::fluvial_max_courant_number,
+                     "Courant number C = c dt / L of the last D8 fluvial step (0 without one); "
+                     "the implicit scheme spreads a knickpoint to about sqrt(dx (1 + C) X) after "
+                     "travelling X.")
+        .def_prop_ro("fluvial_n_substeps", &LandscapeStepResult::fluvial_n_substeps,
+                     "Substeps the tvd fluvial scheme took in the last step (0 for implicit).")
         .def_prop_ro("erosion_rate", &LandscapeStepResult::erosion_rate, nb::sig("def erosion_rate(self) -> Raster | None"), "Per-pixel erosion rate Raster (m/yr, positive = erosion, uplift removed) if requested, else None.");
 
     nb::class_<LandscapeModel>(module, "LandscapeModel", R"doc(
@@ -575,6 +596,18 @@ hillslope_coupling_scheme : {"auto", "split", "source"}, default="auto"
     hillslope solve as a steady rate over the step (``roering_explicit_fv``,
     ``roering_implicit`` and ``linear_implicit`` only). ``auto``: ``source``
     where the model can take it, else ``split``.
+fluvial_incision_algorithm_choice : {"implicit", "tvd"}, default="implicit"
+    D8 fluvial scheme (lsdtt-lem names). ``implicit``: the Braun & Willett
+    (2013) sweep, stable at any timestep but first order, so knickpoints spread
+    to about sqrt(dx (1 + C) X) after travelling X (C is
+    ``LandscapeStepResult.fluvial_max_courant_number``). ``tvd``: an explicit
+    flux-limited scheme (after Campforts et al. 2017) in an
+    erodibility-weighted chi coordinate, substepped within the timestep;
+    knickpoints stay a few cells wide. Needs ``fluvial_method='d8'``.
+fluvial_cfl_safety : float, default=0.9
+    ``tvd`` only: Courant number of each substep, in (0, 1].
+fluvial_flux_limiter_algorithm_choice : {"van_leer", "minmod", "mc", "superbee", "upwind"}, default="van_leer"
+    ``tvd`` only: the flux limiter; ``upwind`` is first order.
 
 Authors
 -------
@@ -585,7 +618,7 @@ B. Gailleton
                       const std::string&, const std::string&, nb::object, bool,
                       nb::object, int, float, double, double, double, double, double, int,
                       nb::object, nb::object, nb::object, const std::string&, int, double,
-                      const std::string&>(),
+                      const std::string&, const std::string&, double, const std::string&>(),
              nb::arg("dem"), nb::arg("timestep_years") = 100.0f,
              nb::arg("erodibility") = 1.0e-3f, nb::arg("m_exponent") = 0.45f,
              nb::arg("n_exponent") = 1.0f, nb::arg("uplift_rate") = 1.0e-4f,
@@ -607,7 +640,10 @@ B. Gailleton
              nb::arg("erodibility_area_convention") = nb::none(),
              nb::arg("explicit_fv_integrator") = "auto", nb::arg("explicit_fv_rkl2_max_stages") = 81,
              nb::arg("explicit_fv_rkl2_error_tolerance_metres") = 1.0e-3,
-             nb::arg("hillslope_coupling_scheme") = "auto", R"doc(
+             nb::arg("hillslope_coupling_scheme") = "auto",
+             nb::arg("fluvial_incision_algorithm_choice") = "implicit",
+             nb::arg("fluvial_cfl_safety") = 0.9,
+             nb::arg("fluvial_flux_limiter_algorithm_choice") = "van_leer", R"doc(
 Create a coupled landscape-evolution model from an in-memory DEM.
 
 Parameters
@@ -659,6 +695,8 @@ explicit_fv_integrator, explicit_fv_rkl2_max_stages, explicit_fv_rkl2_error_tole
     with the rkl2 stage limit and error tolerance (m).
 hillslope_coupling_scheme : {"auto", "split", "source"}, optional
     How uplift and incision reach the hillslope step.
+fluvial_incision_algorithm_choice, fluvial_cfl_safety, fluvial_flux_limiter_algorithm_choice : str, float, str, optional
+    D8 fluvial scheme (``implicit`` or ``tvd``), and the substep Courant number and limiter of ``tvd``.
 
 Returns
 -------
@@ -685,7 +723,9 @@ B. Gailleton
               nb::object erodibility_m_exponent, nb::object erodibility_area_convention,
               const std::string& explicit_fv_integrator, int explicit_fv_rkl2_max_stages,
               double explicit_fv_rkl2_error_tolerance_metres,
-              const std::string& hillslope_coupling_scheme)
+              const std::string& hillslope_coupling_scheme,
+              const std::string& fluvial_incision_algorithm_choice, double fluvial_cfl_safety,
+              const std::string& fluvial_flux_limiter_algorithm_choice)
         {
             if (PyErr_WarnEx(PyExc_DeprecationWarning,
                     "'incision_threshold_area' is deprecated; use "
@@ -702,7 +742,9 @@ B. Gailleton
                 explicit_fv_nonlocal_deposition_probability, explicit_fv_nonlocal_max_hops,
                 erodibility_field, erodibility_m_exponent, erodibility_area_convention,
                 explicit_fv_integrator, explicit_fv_rkl2_max_stages,
-                explicit_fv_rkl2_error_tolerance_metres, hillslope_coupling_scheme);
+                explicit_fv_rkl2_error_tolerance_metres, hillslope_coupling_scheme,
+                fluvial_incision_algorithm_choice, fluvial_cfl_safety,
+                fluvial_flux_limiter_algorithm_choice);
         }, nb::arg("dem"), nb::arg("timestep_years") = 100.0f,
            nb::arg("erodibility") = 1.0e-3f, nb::arg("m_exponent") = 0.45f,
            nb::arg("n_exponent") = 1.0f, nb::arg("uplift_rate") = 1.0e-4f,
@@ -724,7 +766,10 @@ B. Gailleton
            nb::arg("erodibility_area_convention") = nb::none(),
            nb::arg("explicit_fv_integrator") = "auto", nb::arg("explicit_fv_rkl2_max_stages") = 81,
            nb::arg("explicit_fv_rkl2_error_tolerance_metres") = 1.0e-3,
-           nb::arg("hillslope_coupling_scheme") = "auto")
+           nb::arg("hillslope_coupling_scheme") = "auto",
+           nb::arg("fluvial_incision_algorithm_choice") = "implicit",
+           nb::arg("fluvial_cfl_safety") = 0.9,
+           nb::arg("fluvial_flux_limiter_algorithm_choice") = "van_leer")
         .def_prop_ro("elevation", &LandscapeModel::elevation, "Current elevation Raster (m).")
         .def_prop_ro("erodibility_field", &LandscapeModel::erodibility_field,
                      "The per-pixel erodibility in use (run convention), or None.")

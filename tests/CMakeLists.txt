@@ -4775,6 +4775,21 @@ lsdtt_add_lem_k_cli_test(failure_lem_source_bad_scheme
 lsdtt_add_lem_k_cli_test(smoke_lem_rkl2_run
     lem_rkl2_run.param.in lemrk_modelled_topography.tif
     --stdout-contains "rkl2")
+# fluvial_incision_algorithm_choice: the explicit TVD fluvial scheme runs, reports its
+# substeps, and is refused with D-infinity routing or bad settings.
+lsdtt_add_lem_k_cli_test(smoke_lem_tvd_run
+    lem_tvd_run.param.in lemtvd_modelled_topography.tif
+    --stdout-contains "Fluvial incision  : tvd (van_leer, cfl_safety 0.9)"
+    --expect-file-contains lemtvd_model_elevation_stats.csv:fluvial_n_substeps)
+lsdtt_add_lem_k_cli_test(failure_lem_tvd_dinf
+    lem_tvd_dinf.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "tvd needs D8 routing")
+lsdtt_add_lem_k_cli_test(failure_lem_tvd_bad_name
+    lem_tvd_bad_name.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "expected implicit or tvd")
+lsdtt_add_lem_k_cli_test(failure_lem_tvd_bad_cfl
+    lem_tvd_bad_cfl.param.in unused.tif --expect-exit-code 1
+    --stderr-contains "fluvial_cfl_safety must be in (0, 1]")
 lsdtt_add_lem_k_cli_test(failure_lem_rkl2_particles
     lem_rkl2_particles.param.in unused.tif --expect-exit-code 1
     --stderr-contains "cannot be used with enable_hillslope_particles")
@@ -7851,6 +7866,26 @@ lsdtt_set_tests_properties(unit_lem_uplift PROPERTIES LABELS "lem")
 # Uplift and incision as a rate per cell in the explicit and Newton hillslope
 # solvers and in run_lem_step: exact hills between lowering channels, mass
 # balance, agreement of the two solvers, and the refusals.
+# Flux-limiter primitives for the TVD river-incision scheme (src/utils/lsdtt_flux_limiters.hpp):
+# closed forms, the TVD property and maximum principle on periodic advection with
+# unequal link lengths, negative controls, and second order restored by the weight.
+add_executable(lsdtt-test-flux-limiters cpp/test_flux_limiters.cpp)
+target_link_libraries(lsdtt-test-flux-limiters PRIVATE lsdtt3_cpu)
+add_test(NAME unit_lem_flux_limiters COMMAND lsdtt-test-flux-limiters)
+lsdtt_set_tests_properties(unit_lem_flux_limiters PROPERTIES LABELS "lem")
+
+# Explicit D8 river incision (TVD plan): the fluvial Courant number against an exact
+# tilted-plane answer, reported by run_lem_step without changing the implicit step.
+add_executable(lsdtt-test-stream-power-tvd cpp/test_stream_power_tvd.cpp)
+target_link_libraries(lsdtt-test-stream-power-tvd PRIVATE lsdtt3_cpu)
+add_test(NAME unit_lem_stream_power_tvd COMMAND lsdtt-test-stream-power-tvd)
+lsdtt_set_tests_properties(unit_lem_stream_power_tvd PROPERTIES LABELS "lem")
+# The network suite: junctions (tie-break, a knickpoint splitting at an asymmetric
+# junction), slope patches under pulsed uplift against the exact solution (tvd,
+# upwind and implicit), a shock (n = 1.5) and a fan (n = 0.7), thread invariance.
+add_test(NAME rigorous_lem_stream_power_tvd_network COMMAND lsdtt-test-stream-power-tvd --suite network)
+lsdtt_set_tests_properties(rigorous_lem_stream_power_tvd_network PROPERTIES LABELS "lem")
+
 add_executable(lsdtt-test-hillslope-source-coupling cpp/test_hillslope_source_coupling.cpp)
 target_link_libraries(lsdtt-test-hillslope-source-coupling PRIVATE lsdtt3_cpu)
 add_test(NAME unit_hillslope_source_coupling COMMAND lsdtt-test-hillslope-source-coupling)
@@ -13965,6 +14000,10 @@ set(LSDTT_LEM_ENGINE_TESTS
     unit_lem_forcing_history
     unit_lem_erodibility
     rigorous_lem_erodibility_analytic
+    # explicit D8 river incision (TVD plan)
+    unit_lem_flux_limiters
+    unit_lem_stream_power_tvd
+    rigorous_lem_stream_power_tvd_network
     # landscape equilibration
     unit_landscape_equilibration
     unit_hillslope_length_statistic

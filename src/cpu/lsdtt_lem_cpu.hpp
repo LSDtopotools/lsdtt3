@@ -40,6 +40,7 @@
 #include "lsdtt_hillslope_newton_cpu.hpp"
 #include "lsdtt_hillslope_explicit_fv_cpu.hpp"
 #include "lsdtt_flowgraph_cpu.hpp"
+#include "lsdtt_stream_power_tvd_cpu.hpp"
 #include "lsdtt_flowinfo_cpu.hpp"
 #include "lsdtt_steady_state_cpu.hpp"
 
@@ -238,6 +239,11 @@ struct lsdtt_lem_options
 
     // Process switches
     bool  enable_d8_fluvial_erosion       = true;
+    // D8 fluvial scheme: implicit (Braun & Willett) or tvd (explicit, flux-limited,
+    // substepped; lsdtt_stream_power_tvd_cpu.hpp). tvd needs D8 routing.
+    fluvial_incision_algorithm fluvial_incision_algorithm_choice = fluvial_incision_algorithm::implicit;
+    double       fluvial_cfl_safety      = 0.9;
+    flux_limiter fluvial_flux_limiter    = flux_limiter::van_leer;
     bool  enable_dinf_fluvial_erosion     = false;
     bool  enable_hillslope_transport      = false;
     bool  enable_uplift                   = true;
@@ -275,6 +281,17 @@ struct lsdtt_lem_step_stats
     // transient pulse of incision is visible: knickpoints show up as a band of high
     // erosion rate migrating up the channel network.
     std::vector<float> erosion_rate;
+
+    // Courant number of the D8 fluvial step, C = c dt / L with c = n K w a^m S^(n-1)
+    // (see lsdtt_stream_power_tvd_cpu.hpp), on the surface the fluvial step saw.
+    // It measures how much the implicit step smears knickpoints: a slope break
+    // spreads to sqrt(dx (1 + C) X) after travelling X. Zero when no D8 fluvial
+    // step ran (D-infinity is not reported yet).
+    double       fluvial_max_courant_number  = 0.0;
+    std::int64_t fluvial_incising_cells      = 0;
+    std::int64_t fluvial_courant_above_one   = 0;
+    // Substeps the tvd fluvial scheme took (0 for the implicit scheme).
+    int          fluvial_n_substeps          = 0;
 };
 
 // Run one LEM timestep.

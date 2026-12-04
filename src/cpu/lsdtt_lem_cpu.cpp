@@ -28,6 +28,7 @@
 #include "lsdtt_lem_parameter_rasters_cpu.hpp"
 #include "lsdtt_raster_flow_preprocessing_cpu.hpp"
 #include "lsdtt_stream_power_cpu.hpp"
+#include "lsdtt_stream_power_tvd_cpu.hpp"
 #include <iostream>
 
 namespace lsdtt
@@ -425,6 +426,8 @@ run_lem_step(
     // -------------------------------------------------------------------------
     // 2. Fluvial incision
     // -------------------------------------------------------------------------
+    lsdtt_fluvial_courant_report fluvial_courant;
+    int fluvial_n_substeps = 0;
     if (opts.enable_d8_fluvial_erosion)
     {
         // Build D8 flow graph (only when needed)
@@ -440,6 +443,58 @@ run_lem_step(
             fi_opts
         );
 
+        // The drainage area depends only on the routing, so it is built once here
+        // and shared by the Courant report and whichever fluvial kernel runs.
+        const std::vector<double> d8_area = compute_d8_stream_power_drainage_area(
+            dem, flow_d8, opts.drainage_area_moving_average_kernel_size_pixels,
+            opts.boundary_conditions);
+        if (opts.fluvial_incision_algorithm_choice == fluvial_incision_algorithm::tvd)
+        {
+            // Explicit TVD: it starts from the surface BEFORE uplift (`dem`) and takes
+            // uplift and base-level fall as rates through its substeps, at the same
+            // time level as the erosion. Lumping the uplift before the substeps, as
+            // the implicit sweep needs, would shift its steady state by U dt.
+            std::vector<double> rate(n_cells, 0.0);
+            const std::vector<uint8_t>& vm = dem.get_mask();
+            const float* const uf = opts.uplift_field.empty() ? nullptr : opts.uplift_field.data();
+            if (opts.enable_uplift)
+                for (std::size_t i = 0; i < n_cells; ++i)
+                    if (vm[i]) rate[i] = uf ? static_cast<double>(uf[i]) : static_cast<double>(opts.uplift_rate);
+            for (const std::int64_t f : boundary_flats)
+                if (f >= 0 && static_cast<std::size_t>(f) < n_cells)
+                    rate[static_cast<std::size_t>(f)] = -static_cast<double>(opts.baselevel_fall_rate);
+
+            const std::vector<float>& z0 = dem.get_data();
+            std::vector<double> zt(z0.begin(), z0.end());
+            lsdtt_stream_power_tvd_options to;
+            to.cfl_safety = opts.fluvial_cfl_safety;
+            to.limiter    = opts.fluvial_flux_limiter;
+            to.n_threads  = opts.n_threads;
+            const lsdtt_stream_power_tvd_result tr = compute_d8_stream_power_incision_tvd(
+                zt, dem, flow_d8,
+                opts.erodibility, opts.m_exponent, opts.n_exponent,
+                static_cast<double>(opts.timestep),
+                opts.incision_threshold_area, opts.divide_area_by_dx, opts.slope_clamp,
+                opts.drainage_area_moving_average_kernel_size_pixels, opts.boundary_conditions,
+                opts.erodibility_field, opts.multiply_stream_power_term_by_w_over_dx,
+                opts.channel_width_w, rate, boundary_flats, to, &d8_area);
+            std::vector<float>& zc = current.get_data();
+            for (std::size_t i = 0; i < n_cells; ++i)
+                if (vm[i]) zc[i] = static_cast<float>(zt[i]);
+            fluvial_courant.max_courant_number  = tr.max_courant_number_at_dt;
+            fluvial_courant.n_incising_cells    = tr.n_incising_cells;
+            fluvial_courant.n_courant_above_one = tr.n_courant_above_one;
+            fluvial_n_substeps = tr.n_substeps;
+        }
+        else
+        {
+        fluvial_courant = compute_d8_fluvial_courant(
+            current, flow_d8,
+            opts.erodibility, opts.m_exponent, opts.n_exponent, opts.timestep,
+            opts.incision_threshold_area, opts.divide_area_by_dx, opts.slope_clamp,
+            opts.drainage_area_moving_average_kernel_size_pixels, opts.boundary_conditions,
+            opts.erodibility_field, opts.multiply_stream_power_term_by_w_over_dx,
+            opts.channel_width_w, &d8_area, opts.n_threads);
         current = compute_d8_stream_power_incision(
             current, flow_d8,
             opts.erodibility,
@@ -453,11 +508,18 @@ run_lem_step(
             opts.boundary_conditions,
             opts.erodibility_field,
             opts.multiply_stream_power_term_by_w_over_dx,
-            opts.channel_width_w
+            opts.channel_width_w,
+            &d8_area
         );
+        }
     }
     else if (opts.enable_dinf_fluvial_erosion)
     {
+        if (opts.fluvial_incision_algorithm_choice == fluvial_incision_algorithm::tvd)
+            throw std::invalid_argument(
+                "run_lem_step: fluvial_incision_algorithm_choice tvd needs D8 routing "
+                "(enable_d8_fluvial_erosion); D-infinity splits each knickpoint over two "
+                "receivers, which the flux limiter cannot keep sharp");
         // Build D-infinity flow graph for fluvial incision
         lsdtt_flowgraph_options fg_opts;
         fg_opts.boundary_conditions       = opts.boundary_conditions;
@@ -778,6 +840,10 @@ run_lem_step(
     // 4. Fixed elevations, then statistics
     // -------------------------------------------------------------------------
     lsdtt_lem_step_stats stats{};
+    stats.fluvial_max_courant_number = fluvial_courant.max_courant_number;
+    stats.fluvial_incising_cells     = fluvial_courant.n_incising_cells;
+    stats.fluvial_courant_above_one  = fluvial_courant.n_courant_above_one;
+    stats.fluvial_n_substeps         = fluvial_n_substeps;
     // -------------------------------------------------------------------------
     // Restore the fixed-elevation boundaries BEFORE computing statistics.
     //

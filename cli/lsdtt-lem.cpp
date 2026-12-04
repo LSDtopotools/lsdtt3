@@ -383,6 +383,29 @@ int main(int argc, char* argv[])
         "receiver, otherwise uses Newton-Raphson.",
         "Process switches", "switch", ""};
 
+    string_default_map["fluvial_incision_algorithm_choice"] = "implicit";
+    help_map["fluvial_incision_algorithm_choice"] = {"string","implicit",
+        "D8 fluvial incision scheme: implicit or tvd.",
+        "implicit: the Braun & Willett (2013) sweep, stable at any timestep but first order, so a "
+        "knickpoint spreads to about sqrt(dx (1 + C) X) after travelling X, where C is the Courant "
+        "number of the step (reported per step in _model_elevation_stats.csv). "
+        "tvd: an explicit flux-limited scheme (after Campforts et al. 2017) in an erodibility-weighted "
+        "chi coordinate, substepped within the timestep at fluvial_cfl_safety; knickpoints stay a few "
+        "cells wide. The steady state is the same as implicit's under uniform uplift. Needs D8 routing.",
+        "Process switches", "param", "enable_d8_fluvial_erosion"};
+    float_default_map["fluvial_cfl_safety"] = 0.9f;
+    help_map["fluvial_cfl_safety"] = {"float","0.9",
+        "Courant number of each tvd fluvial substep, in (0, 1].",
+        "Only used when fluvial_incision_algorithm_choice is tvd. Lower values take more substeps.",
+        "Process switches", "param", "fluvial_incision_algorithm_choice"};
+    string_default_map["fluvial_flux_limiter_algorithm_choice"] = "van_leer";
+    help_map["fluvial_flux_limiter_algorithm_choice"] = {"string","van_leer",
+        "Flux limiter of the tvd fluvial scheme: van_leer, minmod, mc, superbee or upwind.",
+        "upwind is first order (no limiter). The others are second order where the profile is smooth "
+        "and differ in how sharp they keep a knickpoint and how far the slope above it overshoots. "
+        "Only used when fluvial_incision_algorithm_choice is tvd.",
+        "Process switches", "param", "fluvial_incision_algorithm_choice"};
+
     bool_default_map["enable_hillslope_transport"] = false;
     help_map["enable_hillslope_transport"] = {"bool","false",
         "Enable hillslope transport.",
@@ -1443,6 +1466,33 @@ int main(int argc, char* argv[])
     if (opts.enable_dinf_fluvial_erosion) {
         opts.enable_d8_fluvial_erosion = false;
     }
+    try
+    {
+        opts.fluvial_incision_algorithm_choice =
+            lsdtt::parse_fluvial_incision_algorithm(sf["fluvial_incision_algorithm_choice"]);
+        opts.fluvial_flux_limiter =
+            lsdtt::parse_flux_limiter(sf["fluvial_flux_limiter_algorithm_choice"]);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return 1;
+    }
+    opts.fluvial_cfl_safety = static_cast<double>(ff["fluvial_cfl_safety"]);
+    if (!(opts.fluvial_cfl_safety > 0.0 && opts.fluvial_cfl_safety <= 1.0))
+    {
+        std::cerr << "FATAL: fluvial_cfl_safety must be in (0, 1] (got "
+                  << opts.fluvial_cfl_safety << ").\n";
+        return 1;
+    }
+    if (opts.fluvial_incision_algorithm_choice == lsdtt::fluvial_incision_algorithm::tvd
+        && opts.enable_dinf_fluvial_erosion)
+    {
+        std::cerr << "FATAL: fluvial_incision_algorithm_choice: tvd needs D8 routing "
+                     "(enable_d8_fluvial_erosion); D-infinity splits each knickpoint over two "
+                     "receivers, which the flux limiter cannot keep sharp.\n";
+        return 1;
+    }
     opts.enable_hillslope_transport      = bf["enable_hillslope_transport"];
     opts.enable_uplift                   = bf["enable_uplift"];
     opts.boundary_conditions             = sf["boundary_conditions"];
@@ -1864,6 +1914,14 @@ int main(int argc, char* argv[])
                     ? std::string("")
                     : std::string(" reference; per-pixel field from erodibility_fname"))
               << ", m=" << opts.m_exponent << ", n=" << opts.n_exponent << ")\n";
+    if (opts.enable_d8_fluvial_erosion)
+    {
+        std::cout << "  Fluvial incision  : " << lsdtt::name_of(opts.fluvial_incision_algorithm_choice);
+        if (opts.fluvial_incision_algorithm_choice == lsdtt::fluvial_incision_algorithm::tvd)
+            std::cout << " (" << lsdtt::name_of(opts.fluvial_flux_limiter)
+                      << ", cfl_safety " << opts.fluvial_cfl_safety << ")";
+        std::cout << "\n";
+    }
     {
         static const char* grid_names[] = {"auto", "parameters", "dem", "erodibility_raster",
                                            "lithology_raster"};
@@ -3745,7 +3803,9 @@ int main(int argc, char* argv[])
         "max_local_delta_z",
         "mean_erosion_rate", "max_erosion_rate",
         "uplift_rate", "baselevel_fall_rate",
-        "erodibility", "hillslope_diffusivity", "channelization_index"
+        "erodibility", "hillslope_diffusivity", "channelization_index",
+        "fluvial_max_courant_number", "fluvial_fraction_courant_above_one",
+        "fluvial_n_substeps"
     };
     if (erodibility_field_active)
         for (const char* h : {"erodibility_field_min", "erodibility_field_mean",
@@ -3966,7 +4026,13 @@ int main(int argc, char* argv[])
                     static_cast<double>(opts.hillslope_diffusivity),
                     static_cast<double>(diagnostic_U), ci_length_m,
                     static_cast<double>(opts.m_exponent),
-                    static_cast<double>(opts.n_exponent)))
+                    static_cast<double>(opts.n_exponent))),
+                sci(stats.fluvial_max_courant_number),
+                sci(stats.fluvial_incising_cells > 0
+                        ? static_cast<double>(stats.fluvial_courant_above_one)
+                              / static_cast<double>(stats.fluvial_incising_cells)
+                        : 0.0),
+                std::to_string(stats.fluvial_n_substeps)
             });
             if (erodibility_field_active)
             {

@@ -55,6 +55,41 @@ The stream power law is stiff: steep hillslopes try to transport sediment very f
 
 See the CLI reference for the `n_exponent` and `slope_clamp` parameters that control this solver.
 
+#### Knickpoints: the implicit scheme and the explicit TVD scheme
+
+The implicit sweep is stable at any timestep, but it is first order in space (upwind) and in time (backward Euler). Its leading error is a diffusion, `D_num = (c dx / 2)(1 + C)`, where `c = n K a^m S^(n-1)` is the speed at which a slope break (a knickpoint) travels upstream and `C = c dt / L` is the **Courant number** of the step on a link of length `L`. A knickpoint therefore spreads to a width of about
+
+```
+sigma = sqrt(dx (1 + C) X)
+```
+
+after travelling a distance `X`. For constant `c` this is exact: the tests measure the implicit step's spread within 1% of it. Because `C` grows as the cell size shrinks, a finer grid only keeps knickpoints sharp if the timestep shrinks with it. `lsdtt-lem` reports the largest Courant number of every D8 step, and the fraction of incising cells with `C > 1`, in `_model_elevation_stats.csv` (`fluvial_max_courant_number`, `fluvial_fraction_courant_above_one`).
+
+`fluvial_incision_algorithm_choice: tvd` selects an explicit, flux-limited (total-variation-diminishing) scheme after [Campforts, Schwanghart & Govers (2017)](https://doi.org/10.5194/esurf-5-47-2017), with these differences from their TTLEM implementation:
+
+- **It works in an erodibility-weighted chi coordinate.** Each link's length is `dchi = L (K w a^m)^(-1/n)`, so the incision law becomes `z_t = U - sigma^n` with `sigma = dz/dchi`. The implicit scheme's steady state is a straight line in this coordinate through junctions, diagonal links and erodibility contacts, so under uniform uplift it is an **exact fixed point** of the TVD scheme, and the limiter does nothing on reaches that are not changing.
+- **Unequal links are weighted.** D8 paths change between cardinal and diagonal links; without a weight the scheme is first order on such paths. With it, the measured order is 2.
+- **The substep comes from the scheme's own stability bound.** For `n >= 1` this is the Courant number `n sigma^(n-1) h / dchi <= fluvial_cfl_safety`. For `n < 1` that bound lets cells drop below their receivers, so a stricter one is used. For `n = 1` each LEM step is split into equal substeps; for `n ≠ 1` the substep is chosen again from the surface at the start of each one, because the wave speed depends on slope. For `n < 1` the speed grows as slopes flatten, so gentle reaches can need many substeps (hundreds per step in tests at `C` about 100).
+- **Uplift and base-level fall enter at the same time level as the erosion**, in every substep. Applying them before the substeps would lower the steady state by `U` times the substep.
+- **D8 only.** D-infinity splits each knickpoint over two receivers, which no limiter can keep sharp, so `tvd` with `enable_dinf_fluvial_erosion` is refused.
+
+`fluvial_flux_limiter_algorithm_choice` selects the limiter: `van_leer` (default), `minmod`, `mc`, `superbee`, or `upwind` (first order, no limiter).
+
+What the tests measure (`unit_lem_stream_power_tvd`, `rigorous_lem_stream_power_tvd_network`):
+
+| Measure | Result |
+|---|---|
+| Knickpoint width after 100 and 200 cells of travel, `n = 1` | van Leer 2.5 and 3.1 cells, minmod 2.8 and 3.5, MC 2.4 and 3.0, superbee 1.9 and 2.4; the width grows as about `X^0.3` (first-order schemes: `X^0.5`) |
+| First-order `upwind` and the implicit scheme | widths match `sqrt(dx (1 - nu) X)` and `sqrt(dx (1 + C) X)` within 1% |
+| Steady state under uniform uplift, `n` = 1, 1.5, 0.7, on a network with diagonal links and varying `K` | unchanged after 500 yr: 0 m |
+| Four uplift pulses on a network, against the exact solution ([Royden & Perron, 2013](https://doi.org/10.1002/jgrf.20031)), `C = 5` | RMSE: `tvd` 0.018 m, `upwind` 0.076 m, implicit 0.169 m |
+| A step in uplift: shock at `n = 1.5`, fan at `n = 0.7` | RMSE 0.05% and 0.6% of relief |
+| Thread count | identical results, bit for bit |
+
+The `tvd` width is not bounded: it keeps growing, more slowly than the implicit scheme's. Knickpoint arrival is first-order accurate in `dx` wherever `K a^m` varies along the channel, for either scheme, because the steady state both share uses each cell's own drainage area.
+
+**Cost.** On a 2000 × 1000 grid at 3 m (synthetic surface, `lsdtt-lem` defaults, `n = 1`, 100 yr step, maximum `C` 2.5, 3 substeps), one `tvd` step took 0.15–0.16 s on four threads, of which about 0.10 s was setting up the step (drainage area, link lengths, donors) and about 0.017 s each substep; the implicit sweep took about 0.2 s on the same surface. These are laptop timings (Intel i5-1145G7, WSL2), and the laptop's speed is limited by its temperature (repeat runs differed by up to 30 %), so treat them as indicative. At larger Courant numbers the substeps dominate: their number grows in proportion to `C`.
+
 ---
 
 ### Hillslope sediment transport
@@ -694,6 +729,14 @@ text names a paper, this is the paper it means.
 
 **Fluvial incision**
 
+- **Campforts, B., Schwanghart, W., & Govers, G. (2017).** Accurate simulation
+  of transient landscape evolution by eliminating numerical diffusion: the
+  TTLEM 1.0 model. *Earth Surface Dynamics*, 5(1), 47–66.
+  doi:10.5194/esurf-5-47-2017 — the flux-limited scheme that `tvd` follows.
+- **Royden, L., & Perron, J. T. (2013).** Solutions of the stream power equation
+  and application to the evolution of river longitudinal profiles. *Journal of
+  Geophysical Research: Earth Surface*, 118(2), 497–518. doi:10.1002/jgrf.20031 —
+  the slope-patch solutions used to test it.
 - **Howard, A. D., & Kerby, G. (1983).** Channel changes in badlands.
   *Geological Society of America Bulletin*, 94(6), 739–752.
   doi:10.1130/0016-7606(1983)94&lt;739:CCIB&gt;2.0.CO;2 — the badlands study from
