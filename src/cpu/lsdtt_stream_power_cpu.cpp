@@ -534,13 +534,15 @@ lsdtt_raster_cpu compute_dinf_stream_power_incision(
             {
                 float z_r;
                 float dx_eff;
-                if (only_diagonal) {
-                    z_r    = z_e2;
-                    dx_eff = dx_diagonal;
-                } else {
-                    z_r    = z_e1;
-                    dx_eff = dx_cardinal;
-                }
+                const int receiver_k = only_diagonal ? 1 : 0;
+                z_r = recv_elev(receiver_k);
+                const std::int64_t receiver_flat =
+                    flow.receiver_index_at(flat, receiver_k);
+                const bool receiver_is_diagonal =
+                    receiver_flat >= 0 && receiver_flat < n_cells &&
+                    std::abs(flow.row_from_flat(receiver_flat) - flow.row_from_flat(flat)) == 1 &&
+                    std::abs(flow.col_from_flat(receiver_flat) - flow.col_from_flat(flat)) == 1;
+                dx_eff = receiver_is_diagonal ? dx_diagonal : dx_cardinal;
 
                 if (z_r >= z_i_old)
                 {
