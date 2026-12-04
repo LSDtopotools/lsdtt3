@@ -198,11 +198,12 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `write_path` | `string` | - | `io` | - | Directory to which output files are written. | Defaults to read_path when not set. |
 | `write_fname` | `string` | - | `io` | - | Output filename prefix (no path, no extension). | All outputs are named &lt;write_fname&gt;_&lt;descriptor&gt;.&lt;ext&gt;. Defaults to the stem of read_fname when not set. |
 
-### Threading
+### Threading and boundaries
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `n_threads` | `int` | `0` | `io` | - | Number of OpenMP threads. | 0 = use all hardware threads (default). 1 = serial. In shared environments, set an explicit limit no greater than the physical-core allocation. |
+| `boundary_conditions` | `string` | `oooo` | `param` | - | Boundary conditions (north, east, south, west); only periodicity is used. | Four-character string for north, east, south, west: o = open, n = no-flux, p = periodic, b = forced outlet. Here only periodicity matters: the Holder exponent's windows wrap across a periodic pair (north and south, or east and west, must agree) and may not cross any other edge, so cells within a window radius of a non-periodic edge lose that scale. |
+| `n_threads` | `int` | `0` | `io` | - | Number of OpenMP threads. | 0 = use all available hardware threads. A positive value is honoured verbatim and OVERRIDES OMP_NUM_THREADS, so setting 1 here runs serial on any machine. |
 
 ### Output format
 
@@ -240,6 +241,19 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `valley_spacing_U` | `float` | `0` | `param` | - | Uplift rate U, for the channelization index (unused when n = 1). | See valley_spacing_K. |
 | `valley_spacing_area_exponent` | `float` | `0.45` | `param` | - | Drainage-area exponent m, for CI and for the alpha = 2m-3 prediction. | See valley_spacing_K. |
 | `valley_spacing_n` | `float` | `1.0` | `param` | - | Slope exponent n, for the channelization index. | See valley_spacing_K. |
+
+### Holder exponent
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `run_holder_exponent` | `bool` | `false` | `switch` | - | Compute the pointwise Holder exponent alpha (oscillation estimator). | At every cell, O = max z - min z over square windows of half-width delta (pixels) at several scales, and alpha is the least-squares slope of log O against log delta (Kolwankar and Levy Vehel 2002; Keylock et al.). Any surface with a gradient at the window scale (planar, convex or concave) gives alpha near 1; cliffs, knickpoints, sharp crests and grid-scale roughness give alpha below 1; stationary points (summits, pits, saddles, flat crests and floors) give alpha near 2. A scale is skipped at a cell when its window crosses a non-periodic edge, contains nodata, or has O &lt;= holder_min_oscillation_metres; cells with fewer than holder_min_valid_scales usable scales are nodata. |
+| `holder_min_window_radius_pixels` | `int` | `1` | `param` | - | Smallest window half-width delta_1 (pixels). | The window is the (2 delta + 1) x (2 delta + 1) square centred on the cell. Must be &gt;= 1. |
+| `holder_max_window_radius_pixels` | `int` | `16` | `param` | - | Largest window half-width delta_K (pixels). | Must exceed holder_min_window_radius_pixels by at least holder_n_window_scales - 1. Cells closer than this to a non-periodic edge lose the largest scales. |
+| `holder_n_window_scales` | `int` | `8` | `param` | - | Number of window scales K, spaced geometrically (2 to 16). | Radii are round(delta_1 r^(k-1)) with r = (delta_K/delta_1)^(1/(K-1)), forced to distinct increasing integers, the last equal to delta_K. The defaults give 1, 2, 3, 4, 5, 7, 11, 16. The radii used are printed and recorded in the run summary. |
+| `holder_min_valid_scales` | `int` | `4` | `param` | - | Fewest usable scales for a cell to get an alpha (3 to holder_n_window_scales). | Two scales always fit a line exactly, so 3 is the floor. |
+| `holder_min_oscillation_metres` | `float` | `1e-06` | `param` | - | Oscillation O (metres) at or below which a scale is unusable at a cell. | Flat windows have O = 0 and no logarithm. The default is a fixed 1e-6 m because the DEM's vertical resolution cannot be read from the raster; set it to the vertical resolution (e.g. 0.01 for centimetre DEMs) to keep quantisation steps out of the fit. |
+| `write_holder_exponent_raster` | `bool` | `true` | `switch` | - | Write the Holder exponent raster (with run_holder_exponent). | Writes _holder_exponent.&lt;ext&gt;; write_output_format selects the extension. |
+| `write_holder_fit_r2_raster` | `bool` | `false` | `switch` | - | Write the r^2 of each cell's log O against log delta fit. | Writes _holder_fit_r2.&lt;ext&gt;, to see where the scaling is poor; nodata where alpha is nodata. |
 
 ### Orientations
 

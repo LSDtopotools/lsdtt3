@@ -416,6 +416,7 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_fill_flat_resolution_reporting_cpu.cpp
     src/cpu/lsdtt_raster_nodata_filling_cpu.cpp
     src/cpu/lsdtt_raster_spectral_cpu.cpp
+    src/cpu/lsdtt_holder_exponent_cpu.cpp
     src/cpu/lsdtt_raster_synthetic_surfaces_cpu.cpp
     src/cpu/lsdtt_synthetic_network_cpu.cpp
     src/cpu/lsdtt_synthetic_domain_cpu.cpp

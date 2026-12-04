@@ -504,6 +504,9 @@ lsdtt_evidence(unit_internal_drainage unit exact_solution property negative)
 lsdtt_evidence(unit_internal_drainage_detect unit exact_solution metamorphic)
 lsdtt_evidence(unit_drainage_injection_weights unit characterisation)  # removed loops kept verbatim
 lsdtt_evidence(unit_boundary_conditions unit characterisation)
+lsdtt_evidence(unit_raster_nested_extrema_brute_force unit differential)  # brute-force window reference
+lsdtt_evidence(unit_raster_nested_extrema_thread_invariance unit metamorphic)
+lsdtt_evidence(unit_raster_nested_extrema_invalid_input unit negative)
 lsdtt_evidence(unit_junction_graph_orders unit characterisation)
 foreach(_t IN ITEMS circular summaries comparisons junction_angles trellis grouping)
     lsdtt_evidence(unit_channel_bearing_statistics_${_t} unit exact_solution)
@@ -565,6 +568,19 @@ foreach(_t IN ITEMS align bearings edges)
     lsdtt_evidence(unit_spectral_analysis_significant_2d_${_t} unit exact_solution)
 endforeach()
 lsdtt_evidence(unit_spectral_analysis_significant_2d_seed unit metamorphic)
+# Hölder exponent. Every mode except fbm also checks each cell against a
+# brute-force window reference written in the driver (differential).
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_radii unit exact_solution property negative)
+foreach(_t IN ITEMS plane cusp step parabola_ridge)
+    lsdtt_evidence(unit_spectral_analysis_holder_exponent_${_t} unit exact_solution differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_fbm unit characterisation)  # measured band, 20 seeds
+foreach(_t IN ITEMS threads nodata affine fit_paths)
+    lsdtt_evidence(unit_spectral_analysis_holder_exponent_${_t} unit metamorphic differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_edges unit exact_solution differential)
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_step_r2_degenerate unit exact_solution)  # r^2 = 1 on zero-variance fits
+lsdtt_evidence(smoke_spectral_analysis_holder_exponent system smoke property)  # alpha count = edge rule
 lsdtt_evidence(unit_vertical_units unit exact_solution property negative)
 # Consolidation characterisation: the removed copies kept verbatim.
 foreach(_t IN ITEMS raster_cell_predicates raster_sampling grid_neighbours
@@ -801,6 +817,7 @@ lsdtt_evidence(performance_flow_routines unit performance)
 lsdtt_evidence(performance_hillslope_implicit unit performance)
 lsdtt_evidence(perf_cosmo_lsdn_production unit performance)
 lsdtt_evidence(performance_surface_metrics system performance)
+lsdtt_evidence(performance_spectral_analysis_holder_exponent unit performance)
 lsdtt_evidence(performance_hype_model unit performance property)  # fails on water balance only
 
 # =============================================================================

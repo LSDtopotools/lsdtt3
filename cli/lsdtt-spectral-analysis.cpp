@@ -19,6 +19,11 @@
 //   3. Estimate rollover frequency and beta
 //   4. Write selected outputs
 //
+// Optional analyses (each off by default):
+//   run_valley_spacing   characteristic valley spacing (Perron 2008 / Bonetti 2020)
+//   run_holder_exponent  pointwise Hölder exponent by the oscillation estimator,
+//                        the local counterpart of the spectral slope
+//
 // Usage:
 //   lsdtt-spectral-analysis <path> <parameter_file>
 //   lsdtt-spectral-analysis <parameter_file>   (path assumed to be ./)
@@ -32,6 +37,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -43,6 +49,8 @@
 #include "../src/core/lsdtt_data_loader.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_spectral_cpu.hpp"
+#include "../src/cpu/lsdtt_holder_exponent_cpu.hpp"
+#include "../src/utils/lsdtt_nested_extrema.hpp"
 #include "../src/cpu/lsdtt_valley_spacing_cpu.hpp"
 
 static const std::string k_status   = "stable";
@@ -99,13 +107,22 @@ int main(int argc, char* argv[])
     std::map<std::string, std::string> string_default_map;
     lsdtt::lsdtt_help_registry help_map;
 
-    // --- Threading ---
-    int_default_map["n_threads"] = 0;
-    help_map["n_threads"] = {"int","0",
-        "Number of OpenMP threads.",
-        "0 = use all hardware threads (default). 1 = serial. In shared "
-        "environments, set an explicit limit no greater than the physical-core allocation.",
-        "Threading", "io", ""};
+    // --- Threading and boundaries (shared declaration) ---
+    // boundary_conditions is read only for periodicity here: it sets which
+    // axes the Hölder windows wrap across and which edges they may not cross.
+    lsdtt::declare_routing_core_parameters(
+        int_default_map, string_default_map, help_map);
+    help_map["boundary_conditions"][2] =
+        "Boundary conditions (north, east, south, west); only periodicity is used.";
+    help_map["boundary_conditions"][3] =
+        "Four-character string for north, east, south, west: o = open, "
+        "n = no-flux, p = periodic, b = forced outlet. Here only periodicity "
+        "matters: the Holder exponent's windows wrap across a periodic pair "
+        "(north and south, or east and west, must agree) and may not cross any "
+        "other edge, so cells within a window radius of a non-periodic edge lose "
+        "that scale.";
+    help_map["boundary_conditions"][4] = "Threading and boundaries";
+    help_map["n_threads"][4]           = "Threading and boundaries";
 
     // --- Output format ---
     string_default_map["write_output_format"] = "cog";
@@ -263,6 +280,74 @@ int main(int argc, char* argv[])
         "cells, so at 0.95 hundreds pass by chance alone.",
         "Spectral options", "param", ""};
 
+    // --- Hölder exponent ---
+    bool_default_map["run_holder_exponent"] = false;
+    help_map["run_holder_exponent"] = {"bool","false",
+        "Compute the pointwise Holder exponent alpha (oscillation estimator).",
+        "At every cell, O = max z - min z over square windows of half-width "
+        "delta (pixels) at several scales, and alpha is the least-squares slope "
+        "of log O against log delta (Kolwankar and Levy Vehel 2002; Keylock et "
+        "al.). Any surface with a gradient at the window scale (planar, convex "
+        "or concave) gives alpha near 1; cliffs, knickpoints, sharp crests and "
+        "grid-scale roughness give alpha below 1; stationary points (summits, "
+        "pits, saddles, flat crests and floors) give alpha near 2. A scale is "
+        "skipped at a cell when its window crosses a non-periodic edge, contains "
+        "nodata, or has O <= holder_min_oscillation_metres; cells with fewer "
+        "than holder_min_valid_scales usable scales are nodata.",
+        "Holder exponent", "switch", ""};
+
+    int_default_map["holder_min_window_radius_pixels"] = 1;
+    help_map["holder_min_window_radius_pixels"] = {"int","1",
+        "Smallest window half-width delta_1 (pixels).",
+        "The window is the (2 delta + 1) x (2 delta + 1) square centred on the "
+        "cell. Must be >= 1.",
+        "Holder exponent", "param", ""};
+
+    int_default_map["holder_max_window_radius_pixels"] = 16;
+    help_map["holder_max_window_radius_pixels"] = {"int","16",
+        "Largest window half-width delta_K (pixels).",
+        "Must exceed holder_min_window_radius_pixels by at least "
+        "holder_n_window_scales - 1. Cells closer than this to a non-periodic "
+        "edge lose the largest scales.",
+        "Holder exponent", "param", ""};
+
+    int_default_map["holder_n_window_scales"] = 8;
+    help_map["holder_n_window_scales"] = {"int","8",
+        "Number of window scales K, spaced geometrically (2 to 16).",
+        "Radii are round(delta_1 r^(k-1)) with r = (delta_K/delta_1)^(1/(K-1)), "
+        "forced to distinct increasing integers, the last equal to delta_K. "
+        "The defaults give 1, 2, 3, 4, 5, 7, 11, 16. The radii used are printed "
+        "and recorded in the run summary.",
+        "Holder exponent", "param", ""};
+
+    int_default_map["holder_min_valid_scales"] = 4;
+    help_map["holder_min_valid_scales"] = {"int","4",
+        "Fewest usable scales for a cell to get an alpha (3 to holder_n_window_scales).",
+        "Two scales always fit a line exactly, so 3 is the floor.",
+        "Holder exponent", "param", ""};
+
+    float_default_map["holder_min_oscillation_metres"] = 1.0e-6f;
+    help_map["holder_min_oscillation_metres"] = {"float","1e-06",
+        "Oscillation O (metres) at or below which a scale is unusable at a cell.",
+        "Flat windows have O = 0 and no logarithm. The default is a fixed "
+        "1e-6 m because the DEM's vertical resolution cannot be read from the "
+        "raster; set it to the vertical resolution (e.g. 0.01 for centimetre "
+        "DEMs) to keep quantisation steps out of the fit.",
+        "Holder exponent", "param", ""};
+
+    bool_default_map["write_holder_exponent_raster"] = true;
+    help_map["write_holder_exponent_raster"] = {"bool","true",
+        "Write the Holder exponent raster (with run_holder_exponent).",
+        "Writes _holder_exponent.<ext>; write_output_format selects the extension.",
+        "Holder exponent", "switch", ""};
+
+    bool_default_map["write_holder_fit_r2_raster"] = false;
+    help_map["write_holder_fit_r2_raster"] = {"bool","false",
+        "Write the r^2 of each cell's log O against log delta fit.",
+        "Writes _holder_fit_r2.<ext>, to see where the scaling is poor; nodata "
+        "where alpha is nodata.",
+        "Holder exponent", "switch", ""};
+
     lsdtt::declare_true_north_bearing_parameters(bool_default_map, help_map);
 
     // -------------------------------------------------------------------------
@@ -345,6 +430,30 @@ int main(int argc, char* argv[])
                       << e.what() << "\n";
             return 1;
         }
+    }
+
+    // Validate the boundary conditions and Hölder options before any analysis.
+    lsdtt::lsdtt_holder_exponent_options hopts;
+    hopts.boundary_conditions      = sf["boundary_conditions"];
+    hopts.min_window_radius_pixels = ifs["holder_min_window_radius_pixels"];
+    hopts.max_window_radius_pixels = ifs["holder_max_window_radius_pixels"];
+    hopts.n_window_scales          = ifs["holder_n_window_scales"];
+    hopts.min_valid_scales         = ifs["holder_min_valid_scales"];
+    hopts.min_oscillation_metres   =
+        static_cast<double>(ff["holder_min_oscillation_metres"]);
+    hopts.compute_fit_r2           = bf["write_holder_fit_r2_raster"];
+    hopts.n_threads                = ifs["n_threads"];
+    try
+    {
+        (void)lsdtt::nested_extrema_wrap_from_boundary_conditions(
+            hopts.boundary_conditions);
+        if (bf["run_holder_exponent"])
+            (void)lsdtt::validate_holder_exponent_options(hopts);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "\nFATAL: " << e.what() << "\n";
+        return 1;
     }
 
     std::cout << "Output format       : " << sf["write_output_format"] << "\n";
@@ -489,6 +598,79 @@ int main(int argc, char* argv[])
                     << 1.0 / vr.frequency_cycles_per_m[k] << ","
                     << vr.power[k] << "\n";
             std::cout << "Wrote: " << spath << "\n";
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Hölder exponent. Independent of the spectral analysis below, so it runs
+    // first and reports even if that fails.
+    // -------------------------------------------------------------------------
+    if (bf["run_holder_exponent"])
+    {
+        std::cout << "\n--- Holder exponent (oscillation estimator) ---\n";
+        lsdtt::lsdtt_holder_exponent_result hr;
+        try
+        {
+            hr = lsdtt::compute_holder_exponent(dem, hopts);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "Error computing the Holder exponent: " << e.what() << "\n";
+            return 1;
+        }
+
+        const lsdtt::lsdtt_holder_exponent_diagnostics& hd = hr.diagnostics;
+        std::ostringstream radii_text;
+        for (std::size_t k = 0; k < hd.radii_pixels.size(); ++k)
+            radii_text << (k ? "," : "") << hd.radii_pixels[k];
+        std::ostringstream chain_text;
+        for (std::size_t k = 0; k < hd.chain_radii_pixels.size(); ++k)
+            chain_text << (k ? "," : "") << hd.chain_radii_pixels[k];
+
+        std::cout << "  Window radii (pixels)   : " << radii_text.str() << "\n";
+        if (hd.chain_radii_pixels.size() != hd.radii_pixels.size())
+            std::cout << "  Dilation chain (pixels) : " << chain_text.str()
+                      << "  (intermediate radii not fitted)\n";
+        std::cout << "  Boundary conditions     : " << hopts.boundary_conditions << "\n";
+        std::cout << "  Cells with data         : " << hd.n_input_valid_cells << "\n";
+        std::cout << "  Cells given alpha       : " << hd.n_alpha_cells
+                  << "  (" << hd.n_full_mask_cells << " with all scales usable)\n";
+        std::cout << "  Wall time               : " << hd.total_seconds << " s\n";
+
+        lsdtt::lsdtt_run_record::add_provenance("holder_window_radii_pixels",
+                                                radii_text.str());
+        lsdtt::lsdtt_run_record::add_provenance("holder_n_alpha_cells",
+                                                std::to_string(hd.n_alpha_cells));
+
+        if (bf["write_holder_exponent_raster"])
+        {
+            const std::string o = pp.make_output_path("_holder_exponent" + output_ext);
+            std::cout << "Writing: " << o << "\n";
+            try
+            {
+                loader.write_full(hr.holder_exponent.get_data(),
+                                  hr.holder_exponent.get_meta(), o, out_fmt);
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "Error writing " << o << ": " << e.what() << "\n";
+                return 1;
+            }
+        }
+        if (bf["write_holder_fit_r2_raster"])
+        {
+            const std::string o = pp.make_output_path("_holder_fit_r2" + output_ext);
+            std::cout << "Writing: " << o << "\n";
+            try
+            {
+                loader.write_full(hr.fit_r2.get_data(), hr.fit_r2.get_meta(),
+                                  o, out_fmt);
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "Error writing " << o << ": " << e.what() << "\n";
+                return 1;
+            }
         }
     }
 

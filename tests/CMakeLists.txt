@@ -6912,6 +6912,26 @@ add_test(NAME unit_boundary_conditions COMMAND lsdtt-test-boundary-conditions)
 lsdtt_set_tests_properties(unit_boundary_conditions PROPERTIES
     LABELS "flow")
 
+# Nested 3-point dilation (src/utils/lsdtt_nested_extrema.hpp), the window
+# max/min/OR primitive of the Hölder exponent. brute_force: every requested
+# radius equals a brute-force window max, min and OR bitwise (random fields
+# with nodata, periodic and non-periodic edges, narrow grids, several radius
+# sequences); threads: 1, 3 and 4 threads bitwise identical; invalid: periodic
+# mismatches, steps that are not exact and bad radius lists throw.
+add_executable(lsdtt-test-nested-extrema cpp/test_nested_extrema.cpp)
+target_link_libraries(lsdtt-test-nested-extrema PRIVATE lsdtt3_cpu)
+add_test(NAME unit_raster_nested_extrema_brute_force
+         COMMAND lsdtt-test-nested-extrema brute_force)
+add_test(NAME unit_raster_nested_extrema_thread_invariance
+         COMMAND lsdtt-test-nested-extrema threads)
+add_test(NAME unit_raster_nested_extrema_invalid_input
+         COMMAND lsdtt-test-nested-extrema invalid)
+lsdtt_set_tests_properties(
+    unit_raster_nested_extrema_brute_force
+    unit_raster_nested_extrema_thread_invariance
+    unit_raster_nested_extrema_invalid_input
+    PROPERTIES LABELS "raster")
+
 # Stage 8: open-for-write helper (C14).
 add_executable(lsdtt-test-output-file cpp/test_output_file.cpp)
 # Consolidation C14: open_output_file throws the same exception and message as
@@ -9994,6 +10014,92 @@ add_lsdtt_cli_smoke_test(
 lsdtt_set_tests_properties(smoke_spectral_analysis_significant_2d_found PROPERTIES
     FIXTURES_REQUIRED stream_burning_fixture)
 
+# Pointwise Hölder exponent, oscillation estimator (src/cpu/lsdtt_holder_exponent_cpu.*,
+# plan WP A3). Every mode also checks each cell against a brute-force window
+# reference written in the driver (mask exactly, alpha within a float-rounding
+# bound derived in the driver header).
+#   radii           default radii {1,2,3,4,5,7,11,16}, a sweep of valid radius
+#                   sets, every invalid option refused with its message
+#   plane           z = ax + by: alpha = 1, r^2 = 1, mask = edge rule
+#   cusp            |x - x0|^h, h = 0.3/0.5/0.7: alpha = h at x0, closed form off it
+#   step            H 1(x > x0): alpha = 0, usable scales delta >= m + 1, nodata below 4
+#   parabola_ridge  x^2: alpha = 2 at the vertex; ridge -y^2 + g x: closed-form slope in (1, 2), falling with g
+#   fbm             fBm (beta = 2H + 2, pppp), 20 seeds: mean median alpha within a measured band (FFTW; 77 without)
+#   threads         1 / 3 / 4 threads bitwise identical (oooo, pppp, popo, with nodata)
+#   nodata          nodata never in a usable window; nodata in -> out; far cells bitwise unchanged
+#   affine          z + c bitwise unchanged, k z within the float-sum bound
+#   fit_paths       precomputed weights vs general fit: one float ulp on full masks
+#   edges           edge rule under several boundary strings and radius sets
+add_executable(lsdtt-test-spectral-analysis-holder-exponent
+               cpp/test_spectral_analysis_holder_exponent.cpp)
+target_link_libraries(lsdtt-test-spectral-analysis-holder-exponent PRIVATE lsdtt3_cpu)
+foreach(_holder_mode IN ITEMS radii plane cusp step parabola_ridge fbm threads
+                              nodata affine fit_paths edges)
+    add_test(NAME unit_spectral_analysis_holder_exponent_${_holder_mode}
+             COMMAND lsdtt-test-spectral-analysis-holder-exponent ${_holder_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_holder_exponent_${_holder_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+lsdtt_set_tests_properties(unit_spectral_analysis_holder_exponent_fbm
+    PROPERTIES SKIP_RETURN_CODE 77)
+# At a step cell every usable log O equals log H, an exact zero-variance fit,
+# so r^2 must be 1. syy = S3 - S1^2/n is float rounding noise there (of either
+# sign); the fit treats syy below its rounding bound as zero. The test asserts
+# r^2 = 1 at every fitted cell.
+add_test(NAME unit_spectral_analysis_holder_exponent_step_r2_degenerate
+         COMMAND lsdtt-test-spectral-analysis-holder-exponent step_r2_degenerate)
+lsdtt_set_tests_properties(unit_spectral_analysis_holder_exponent_step_r2_degenerate
+    PROPERTIES LABELS "surface_metrics")
+
+# The CLI end to end on the 200 x 200 stream-burning fixture DEM. With no nodata
+# and no flat window, under oooo a cell at distance d from the nearest edge has
+# the scales delta <= d: the (200 - 2*4)^2 = 36864 cells with d >= 4 have at
+# least the 4 required (92.16 % valid), of which the (200 - 2*16)^2 = 28224 with
+# d >= 16 have all 8. Both rasters are written at the DEM's size.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_exponent
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_exponent.param.in
+    holder_holder_exponent.tif
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --expect holder_holder_fit_r2.tif
+    --stdout-contains "--- Holder exponent (oscillation estimator) ---"
+    --stdout-contains "Window radii (pixels)   : 1,2,3,4,5,7,11,16"
+    --stdout-contains "Cells given alpha       : 36864  (28224 with all scales usable)"
+    --expect-raster-size holder_holder_exponent.tif:200x200
+    --expect-raster-size holder_holder_fit_r2.tif:200x200
+    --expect-valid-percent holder_holder_exponent.tif:92.16
+    --expect-valid-percent holder_holder_fit_r2.tif:92.16
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_exponent PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# Bad Hölder options are refused before the DEM is read, with the message naming
+# the option. Each parameter file changes one option from a valid run.
+foreach(_holder_fail_spec IN ITEMS
+        "min_valid_scales_low|holder_min_valid_scales must be between 3 and holder_n_window_scales (8), got 2"
+        "min_valid_scales_high|holder_min_valid_scales must be between 3 and holder_n_window_scales (8), got 9"
+        "n_window_scales_high|holder_n_window_scales must be between 2 and 16 (got 17)"
+        "scales_exceed_radii|holder_max_window_radius_pixels (5) must exceed holder_min_window_radius_pixels (1) by at least holder_n_window_scales - 1 (5)"
+        "min_radius_zero|holder_min_window_radius_pixels must be >= 1 (got 0)"
+        "max_below_min|holder_max_window_radius_pixels (3) must exceed holder_min_window_radius_pixels (6)"
+        "negative_min_oscillation|holder_min_oscillation_metres must be finite and >= 0"
+        "periodic_mismatch|boundary_conditions \"pooo\": north and south must both be periodic (p) or both non-periodic")
+    string(FIND "${_holder_fail_spec}" "|" _holder_bar)
+    string(SUBSTRING "${_holder_fail_spec}" 0 ${_holder_bar} _holder_fail_case)
+    math(EXPR _holder_bar "${_holder_bar} + 1")
+    string(SUBSTRING "${_holder_fail_spec}" ${_holder_bar} -1 _holder_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_holder_${_holder_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_holder_${_holder_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_holder_fail_msg}"
+        --expect-absent holderbad_holder_exponent.tif
+    )
+endforeach()
+
 # The old key valley_spacing_m still works, with a deprecation warning, and is
 # recorded as valley_spacing_area_exponent 0.37 in the ingested parameters.
 add_lsdtt_cli_smoke_test(
@@ -10220,6 +10326,16 @@ if(LSDTT_ENABLE_PERF_TESTS)
                      ${CMAKE_CURRENT_BINARY_DIR}/perf_output --performance)
     lsdtt_set_tests_properties(performance_hillslope_implicit
         PROPERTIES LABELS "hillslope" SKIP_RETURN_CODE 77 TIMEOUT 1800)
+
+    # Pointwise Hölder exponent: wall time per window scale and in total at
+    # 2000^2 and 3200^2 cells (~4e6 and ~1e7), K = 8, 1 and 4 threads, from the
+    # same driver as unit_spectral_analysis_holder_exponent_*. REPORTED, NEVER
+    # ASSERTED; skips (77) in a build without NDEBUG. About 25 B per cell beyond
+    # the DEM, so ~300 MB at 1e7 cells.
+    add_test(NAME performance_spectral_analysis_holder_exponent
+             COMMAND lsdtt-test-spectral-analysis-holder-exponent performance)
+    lsdtt_set_tests_properties(performance_spectral_analysis_holder_exponent
+        PROPERTIES LABELS "surface_metrics" SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
     # Surface-metrics timing sweep: every comparison, plus the
     # marginal-cost-per-extra-metric and window-size (O(n)) studies.
