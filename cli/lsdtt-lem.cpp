@@ -1300,6 +1300,19 @@ int main(int argc, char* argv[])
         "Ignored when stop_at_steady_state is true.",
         "Timestepping", "param", ""};
 
+    float_default_map["snap_hillslope_slope_fraction"] = 0.8f;
+    help_map["snap_hillslope_slope_fraction"] = {"float","0.8",
+        "After the snap, rebuild hillslope cells up from the channels at this fraction of "
+        "critical_hillslope_slope. 0 keeps the fluvial snap on hillslope cells.",
+        "Used when snap_initial_surface_to_steady_state is true, hillslope transport is on and "
+        "channels are boundaries (incision_threshold_specific_area > 0 or channel_mask_fname). "
+        "The fluvial snap gives every cell the channel profile, so cells with small drainage "
+        "areas start far steeper than critical_hillslope_slope (a median gradient of 18 was "
+        "measured on a 3 m grid) and the first steps are spent collapsing them. Building the "
+        "hillslopes as the lower envelope of cones of this gradient standing on the snapped "
+        "channels (and the fixed boundary) starts much closer to the coupled steady state, with "
+        "no gradient above it anywhere. Must be in [0, 1).",
+        "Timestepping", "param", "snap_initial_surface_to_steady_state"};
     bool_default_map["snap_initial_surface_to_steady_state"] = true;
     help_map["snap_initial_surface_to_steady_state"] = {"bool","true",
         "Before time-stepping, snap the initial surface to the analytical fluvial "
@@ -3527,6 +3540,12 @@ int main(int argc, char* argv[])
     // sooner than R/U. Snapping first puts the relief in place, so time-stepping
     // only has to adjust hillslopes and divides to the coupled balance.
     // -------------------------------------------------------------------------
+    if (!(ff["snap_hillslope_slope_fraction"] >= 0.0f && ff["snap_hillslope_slope_fraction"] < 1.0f))
+    {
+        std::cerr << "FATAL: snap_hillslope_slope_fraction must be in [0, 1) (got "
+                  << ff["snap_hillslope_slope_fraction"] << ").\n";
+        return 1;
+    }
     if (bf["snap_initial_surface_to_steady_state"])
     {
         const bool fluvial_on =
@@ -3609,6 +3628,31 @@ int main(int argc, char* argv[])
                         .steady;
 
                 dem = std::move(snap.elevation);
+
+                // Hillslopes: rebuilt up from the snapped channels at a fraction of
+                // S_c, when channels are boundaries of the hillslope solve.
+                const float hs_fraction = ff["snap_hillslope_slope_fraction"];
+                if (hs_fraction > 0.0f && opts.enable_hillslope_transport
+                    && lsdtt::resolve_hillslope_coupling_regime(
+                           opts.coupling_regime, opts.incision_threshold_area,
+                           !opts.explicit_channel_mask.empty())
+                       == lsdtt::hillslope_coupling_regime::channels_as_boundaries)
+                {
+                    std::vector<std::uint8_t> seeds = lsdtt::compute_lem_channel_mask(dem, opts);
+                    if (seeds.size() != dem.get_data().size()) seeds.assign(dem.get_data().size(), 0u);
+                    std::int64_t n_seed_channels = 0;
+                    for (std::uint8_t v : seeds) n_seed_channels += v ? 1 : 0;
+                    // Fixed boundary cells are base level for the hillslopes too.
+                    for (const std::int64_t f : lsdtt::build_boundary_flats(dem, sf["boundary_conditions"]))
+                        seeds[static_cast<std::size_t>(f)] = 1u;
+                    dem = lsdtt::impose_slope_envelope_from_channels(
+                        dem, seeds,
+                        static_cast<double>(hs_fraction) * static_cast<double>(ff["critical_hillslope_slope"]),
+                        sf["boundary_conditions"]);
+                    std::cout << "  Hillslopes     : rebuilt at " << hs_fraction
+                              << " x critical_hillslope_slope as the lower envelope of cones on the "
+                              << n_seed_channels << " channel cells and the fixed boundary\n";
+                }
                 std::cout << "  Routing        : "
                           << (opts.enable_dinf_fluvial_erosion ? "d_infinity" : "d8")
                           << "\n  U=" << snap_opts.U << "  K=" << snap_opts.K
