@@ -10074,6 +10074,41 @@ add_lsdtt_cli_smoke_test(
 lsdtt_set_tests_properties(smoke_spectral_analysis_holder_exponent PROPERTIES
     FIXTURES_REQUIRED stream_burning_fixture)
 
+# run_spectral_analysis: false skips the periodogram and the background spectrum:
+# the Hölder raster is identical in content to the full run's (same counts), and
+# none of the spectral outputs written by default are produced.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_only
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_only.param.in
+    holderonly_holder_exponent.tif
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --stdout-contains "Cells given alpha       : 36864  (28224 with all scales usable)"
+    --stdout-contains "run_spectral_analysis is false: periodogram, background spectrum and spectral outputs skipped."
+    --expect-absent holderonly_psd_2d.tif
+    --expect-absent holderonly_significant_frequencies.csv
+    --expect-absent holderonly_significant_frequencies_2d.csv
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_only PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+foreach(_nospec_fail_spec IN ITEMS
+        "no_analysis|run_spectral_analysis is false and no other analysis is switched on"
+        "band_without_spectrum|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres need run_spectral_analysis: true")
+    string(FIND "${_nospec_fail_spec}" "|" _nospec_bar)
+    string(SUBSTRING "${_nospec_fail_spec}" 0 ${_nospec_bar} _nospec_case)
+    math(EXPR _nospec_bar "${_nospec_bar} + 1")
+    string(SUBSTRING "${_nospec_fail_spec}" ${_nospec_bar} -1 _nospec_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_${_nospec_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_${_nospec_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_nospec_msg}"
+    )
+endforeach()
+
 # Bad Hölder options are refused before the DEM is read, with the message naming
 # the option. Each parameter file changes one option from a valid run.
 foreach(_holder_fail_spec IN ITEMS
@@ -10171,6 +10206,121 @@ add_lsdtt_cli_smoke_test(
     --expect-failure
     --stderr-contains "FATAL: holder_estimator_algorithm_choice must be one of: oscillation, second_difference (got \"wavelet\")"
     --expect-absent holderbad_holder_exponent.tif
+)
+
+# Hölder-conditioned hypsometry (src/cpu/lsdtt_holder_hypsometry_cpu.*, plan WP
+# B1) and the src/utils primitives it uses (compute_moment_stats,
+# compute_equal_count_bands, compute_histogram_2d). Every expected value is
+# computed in the driver from the definitions (long double sums, stable sort,
+# integer band edges); tolerances are derived in the driver header.
+#   moments      compute_moment_stats vs hand values, long double; n = 0, 1, all equal
+#   bands        compute_equal_count_bands: edges floor(b n / n_bands), tie rule
+#                (ascending index), medians, single-value flags, throws
+#   histogram2d  compute_histogram_2d: upper bound in last bin, outside / NaN, throws
+#   identity     sum n_b mean_b / N = I_hyp and I_alpha (N = 300007, uneven bands)
+#   basin_stats  I_hyp (min_max, basin via include) = compute_basin_stats HI on
+#                one D8-routed basin of a filled red-noise DEM
+#   independent  alpha a random permutation: |theta| <= 4 SE, B sigma_r^2 / s^2
+#                inside the chi-square(B-1) 0.05-99.95 % band (5 fixed seeds)
+#   monotone     alpha strictly decreasing in z: band means, medians, theta =
+#                values worked out from the construction
+#   determinism  1 / 3 / 4 threads and repeats bitwise; z + c bitwise (min_max),
+#                <= 1e-12 (percentile)
+#   ties         alpha in {0.5, 1, 2}: (alpha*, cell) band membership,
+#                single-value bands, clamped tails
+#   include      include mask = compacted vectors; NaN / nodata / mask
+#                exclusions; raster = vector form; degenerate -> invalid; throws
+# The driver's `timing` mode (wall time and peak RSS at given sizes) is
+# deliberately not registered.
+add_executable(lsdtt-test-holder-hypsometry cpp/test_holder_hypsometry.cpp)
+target_link_libraries(lsdtt-test-holder-hypsometry PRIVATE lsdtt3_cpu)
+foreach(_holder_hy_mode IN ITEMS moments bands histogram2d identity basin_stats
+                                 independent monotone determinism ties include)
+    add_test(NAME unit_spectral_analysis_holder_hypsometry_${_holder_hy_mode}
+             COMMAND lsdtt-test-holder-hypsometry ${_holder_hy_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_holder_hypsometry_${_holder_hy_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+
+# The CLI end to end on the stream-burning fixture DEM, with each estimator.
+# 36864 cells have alpha (the edge rule, as in the Hölder smoke tests) and
+# none is below the floor, so 40000 - 36864 = 3136 are excluded as "alpha
+# other"; automatic bands = clamp(36864 / 8000, 20, 500) = 20. The profiles
+# file holds 2 x 20 rows (band_index 0..19 for each profile) and the joint
+# histogram 50 x 50 rows (bin indices 0..49).
+foreach(_holder_hy_spec IN ITEMS
+        "oscillation|spectral_analysis_holder_hypsometry.param.in|holderhy|percentile,1,99"
+        "second_difference|spectral_analysis_holder_hypsometry_second_difference.param.in|holderhysd|min_max,,")
+    string(REPLACE "|" ";" _holder_hy_parts "${_holder_hy_spec}")
+    list(GET _holder_hy_parts 0 _holder_hy_est)
+    list(GET _holder_hy_parts 1 _holder_hy_param)
+    list(GET _holder_hy_parts 2 _holder_hy_pfx)
+    list(GET _holder_hy_parts 3 _holder_hy_norm)
+    add_lsdtt_cli_smoke_test(
+        smoke_spectral_analysis_holder_hypsometry_${_holder_hy_est}
+        lsdtt-spectral-analysis
+        ${_holder_hy_param}
+        ${_holder_hy_pfx}_holder_hypsometry.csv
+        --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+        --expect ${_holder_hy_pfx}_holder_hypsometry_profiles.csv
+        --expect ${_holder_hy_pfx}_holder_joint_histogram.csv
+        --stdout-contains "--- Holder-conditioned hypsometry ---"
+        --stdout-contains "Cells used              : 36864"
+        --stdout-contains "Bands                   : 20  (automatic)"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry.csv:estimator,normalisation_choice,min_percentile,max_percentile,z_lower_bound,z_upper_bound,alpha_lower_bound,alpha_upper_bound,n_cells,n_excluded_dem_nodata,n_excluded_alpha_below_floor,n_excluded_alpha_other,n_bands,I_hyp,I_alpha,hyp_residual_sd,hyp_residual_skewness,hyp_residual_excess_kurtosis,hyp_theta,alpha_residual_sd,alpha_residual_skewness,alpha_residual_excess_kurtosis,alpha_theta,n_single_value_alpha_bands,n_single_value_z_bands"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry.csv:${_holder_hy_est},${_holder_hy_norm},"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry.csv:,36864,0,0,3136,20,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_hypsometry.csv:nan"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:profile,band_index,band_median,band_mean,n_cells"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:hyp_given_alpha,19,"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:alpha_given_z,19,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:hyp_given_alpha,20,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:alpha_given_z,20,"
+        --expect-file-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:alpha_bin_index,z_bin_index,alpha_star_lower,alpha_star_upper,z_star_lower,z_star_upper,n_cells"
+        --expect-file-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:49,49,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:49,50,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:50,0,"
+    )
+    lsdtt_set_tests_properties(smoke_spectral_analysis_holder_hypsometry_${_holder_hy_est} PROPERTIES
+        FIXTURES_REQUIRED stream_burning_fixture)
+endforeach()
+
+# Bad hypsometry options are refused before the DEM is read and no summary is
+# written. Each parameter file changes one option from a valid run.
+foreach(_holder_hy_fail_spec IN ITEMS
+        "no_exponent|run_holder_hypsometry requires run_holder_exponent: true"
+        "bad_normalisation|holder_hypsometry_normalisation_choice must be percentile or min_max (got 'median')"
+        "percentiles_reversed|holder_hypsometry_normalisation_min_percentile and holder_hypsometry_normalisation_max_percentile must satisfy 0 <= min < max <= 100 (got 99 and 1)"
+        "percentile_above_100|holder_hypsometry_normalisation_min_percentile and holder_hypsometry_normalisation_max_percentile must satisfy 0 <= min < max <= 100 (got 1 and 101)"
+        "percentile_negative|holder_hypsometry_normalisation_min_percentile and holder_hypsometry_normalisation_max_percentile must satisfy 0 <= min < max <= 100 (got -1 and 99)")
+    string(FIND "${_holder_hy_fail_spec}" "|" _holder_hy_bar)
+    string(SUBSTRING "${_holder_hy_fail_spec}" 0 ${_holder_hy_bar} _holder_hy_fail_case)
+    math(EXPR _holder_hy_bar "${_holder_hy_bar} + 1")
+    string(SUBSTRING "${_holder_hy_fail_spec}" ${_holder_hy_bar} -1 _holder_hy_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_holder_hypsometry_${_holder_hy_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_holder_hypsometry_${_holder_hy_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_holder_hy_fail_msg}"
+        --expect-absent holderhybad_holder_hypsometry.csv
+        --expect-absent holderhybad_holder_exponent.tif
+    )
+endforeach()
+# The n_bands message, "holder_hypsometry_n_bands must be >= 0 (0 = automatic;
+# got -1)", contains a semicolon, which a CMake list would split: pinned as the
+# two pieces either side of it.
+add_lsdtt_cli_smoke_test(
+    failure_spectral_analysis_holder_hypsometry_negative_bands
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_hypsometry_negative_bands.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: holder_hypsometry_n_bands must be >= 0 (0 = automatic"
+    --stderr-contains " got -1)"
+    --expect-absent holderhybad_holder_hypsometry.csv
+    --expect-absent holderhybad_holder_exponent.tif
 )
 
 # Spectral slope -> Hurst exponent H = (beta - 2)/2 and fractal dimension

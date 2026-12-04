@@ -25,6 +25,10 @@
 //                        the spectral slope, by the oscillation estimator
 //                        (default) or the second-difference estimator
 //                        (holder_estimator_algorithm_choice)
+//   run_holder_hypsometry  Holder-conditioned hypsometry over the whole DEM
+//                        (Keylock et al. 2020): I_hyp, I_alpha and the two
+//                        conditional profiles from the alpha raster;
+//                        needs run_holder_exponent
 //
 // Usage:
 //   lsdtt-spectral-analysis <path> <parameter_file>
@@ -53,6 +57,7 @@
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_spectral_cpu.hpp"
 #include "../src/cpu/lsdtt_holder_exponent_cpu.hpp"
+#include "../src/cpu/lsdtt_holder_hypsometry_cpu.hpp"
 #include "../src/utils/lsdtt_nested_extrema.hpp"
 #include "../src/utils/lsdtt_string_utils.hpp"
 #include "../src/cpu/lsdtt_valley_spacing_cpu.hpp"
@@ -148,6 +153,20 @@ int main(int argc, char* argv[])
         "Controls the width of each frequency bin in log10 space. "
         "Smaller values give finer frequency resolution. Default is 0.05.",
         "Spectral options", "param", ""};
+
+    bool_default_map["run_spectral_analysis"] = true;
+    help_map["run_spectral_analysis"] = {"bool","true",
+        "Run the full spectral analysis (periodogram, background, rollover).",
+        "The periodogram, the Monte Carlo background spectrum, the rollover and "
+        "spectral slopes, and every output that depends on them "
+        "(write_2d_spectrum_rasters, write_radial_spectrum, "
+        "write_significant_frequencies, write_significant_frequencies_2d, the "
+        "spectral_slope band fit). Most of the run time is the background "
+        "spectrum (n_background_iterations synthetic surfaces, each FFT'd on the "
+        "padded grid). Set false to run only the Holder exponent, the "
+        "Holder-conditioned hypsometry or the valley spacing; the spectral "
+        "output toggles are then ignored.",
+        "Spectral options", "switch", ""};
 
     int_default_map["n_background_iterations"] = 100;
     help_map["n_background_iterations"] = {"int","100",
@@ -422,6 +441,75 @@ int main(int argc, char* argv[])
         "reads 0. The count is printed and recorded either way.",
         "Holder exponent", "switch", ""};
 
+    // --- Hölder-conditioned hypsometry (needs run_holder_exponent) ---
+    bool_default_map["run_holder_hypsometry"] = false;
+    help_map["run_holder_hypsometry"] = {"bool","false",
+        "Compute Holder-conditioned hypsometry over the whole DEM (needs run_holder_exponent).",
+        "After Keylock et al. (2020). Uses every cell with both an elevation and "
+        "an alpha. z and alpha are normalised to z* and alpha* in [0, 1] "
+        "(holder_hypsometry_normalisation_choice), then split into equal-count "
+        "bands (holder_hypsometry_n_bands). I_hyp = mean z* (the hypsometric "
+        "integral), I_alpha = mean alpha*. The profile I_hyp|alpha* is the mean "
+        "z* in each alpha* band, at the band's median alpha*; I_alpha|z* is the "
+        "mean alpha* in each z* band. For each profile the residuals (band mean "
+        "minus the integral, each band weighted equally) give a standard "
+        "deviation, skewness and excess kurtosis, and theta is the least-squares "
+        "slope of band mean against band median. Cells tied on a band edge "
+        "(including the tails clamped to 0 and 1) are split between the bands by "
+        "cell order. Writes _holder_hypsometry.csv (one summary row). Exits with "
+        "an error if fewer than 3 cells are usable or either variable has equal "
+        "lower and upper bounds.",
+        "Holder hypsometry", "switch", ""};
+
+    string_default_map["holder_hypsometry_normalisation_choice"] = "percentile";
+    help_map["holder_hypsometry_normalisation_choice"] = {"string","percentile",
+        "How z and alpha are normalised to [0, 1]. Allowed values: percentile, min_max.",
+        "percentile: (v - lo) / (hi - lo) clamped to [0, 1], with lo and hi the "
+        "holder_hypsometry_normalisation_min_percentile and _max_percentile "
+        "percentiles of the used cells; resists extreme alpha at edges, flats "
+        "and single-cell spikes. min_max: lo and hi are the minimum and maximum "
+        "(Keylock et al. 2020, eqs 1-2).",
+        "Holder hypsometry", "param", ""};
+
+    float_default_map["holder_hypsometry_normalisation_min_percentile"] = 1.0f;
+    help_map["holder_hypsometry_normalisation_min_percentile"] = {"float","1",
+        "Lower percentile bound of the percentile normalisation.",
+        "Percentiles interpolate linearly between sorted values. Must satisfy 0 <= "
+        "min < max <= 100 (checked under either normalisation; ignored by min_max).",
+        "Holder hypsometry", "param", ""};
+
+    float_default_map["holder_hypsometry_normalisation_max_percentile"] = 99.0f;
+    help_map["holder_hypsometry_normalisation_max_percentile"] = {"float","99",
+        "Upper percentile bound of the percentile normalisation.",
+        "Must satisfy 0 <= min < max <= 100 (checked under either normalisation; "
+        "ignored by min_max).",
+        "Holder hypsometry", "param", ""};
+
+    int_default_map["holder_hypsometry_n_bands"] = 0;
+    help_map["holder_hypsometry_n_bands"] = {"int","0",
+        "Number of equal-count bands of alpha* and of z*; 0 = automatic.",
+        "Automatic: N / 8000 (integer division) clamped to 20..500, and at most N, "
+        "for N usable cells, so a band holds about 8000 cells (Keylock et al. "
+        "used 500 bands on a 2048 x 2048 DEM). A value above N is an error.",
+        "Holder hypsometry", "param", ""};
+
+    bool_default_map["write_holder_hypsometry_profiles_csv"] = false;
+    help_map["write_holder_hypsometry_profiles_csv"] = {"bool","false",
+        "Write both conditional profiles, one row per band (with run_holder_hypsometry).",
+        "Writes _holder_hypsometry_profiles.csv in long format with columns "
+        "profile (hyp_given_alpha or alpha_given_z), band_index, band_median, "
+        "band_mean, n_cells.",
+        "Holder hypsometry", "switch", ""};
+
+    bool_default_map["write_holder_joint_histogram_csv"] = false;
+    help_map["write_holder_joint_histogram_csv"] = {"bool","false",
+        "Write the 50 x 50 joint histogram of (alpha*, z*) (with run_holder_hypsometry).",
+        "Writes _holder_joint_histogram.csv in long format, every bin including "
+        "empty ones, with columns alpha_bin_index, z_bin_index, alpha_star_lower, "
+        "alpha_star_upper, z_star_lower, z_star_upper, n_cells. Bins are equal "
+        "width on [0, 1]; a value of exactly 1 is in the last bin.",
+        "Holder hypsometry", "switch", ""};
+
     lsdtt::declare_true_north_bearing_parameters(bool_default_map, help_map);
 
     // -------------------------------------------------------------------------
@@ -533,6 +621,40 @@ int main(int argc, char* argv[])
         return 1;
     }
 
+    // Hölder-conditioned hypsometry options, validated before any analysis.
+    // The percentiles are read as floats; rounding to 7 decimals restores the
+    // value the user typed (0.1, not 0.100000001), as for the 2D confidence.
+    lsdtt::lsdtt_holder_hypsometry_options hyopts;
+    const auto typed_value = [](float v)
+    { return std::round(static_cast<double>(v) * 1.0e7) / 1.0e7; };
+    hyopts.min_percentile =
+        typed_value(ff["holder_hypsometry_normalisation_min_percentile"]);
+    hyopts.max_percentile =
+        typed_value(ff["holder_hypsometry_normalisation_max_percentile"]);
+    hyopts.n_bands                 = ifs["holder_hypsometry_n_bands"];
+    hyopts.compute_profiles        = bf["write_holder_hypsometry_profiles_csv"];
+    hyopts.compute_joint_histogram = bf["write_holder_joint_histogram_csv"];
+    hyopts.n_threads               = ifs["n_threads"];
+    if (bf["run_holder_hypsometry"] && !bf["run_holder_exponent"])
+    {
+        std::cerr << "\nFATAL: run_holder_hypsometry requires run_holder_exponent: true\n";
+        return 1;
+    }
+    // As for the Holder estimator: the choice is always checked, the numeric
+    // options only when the stage runs.
+    try
+    {
+        hyopts.normalisation_choice = lsdtt::holder_hypsometry_normalisation_from_name(
+            lsdtt::to_lower_ascii(sf["holder_hypsometry_normalisation_choice"]));
+        if (bf["run_holder_hypsometry"])
+            lsdtt::validate_holder_hypsometry_options(hyopts);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "\nFATAL: " << e.what() << "\n";
+        return 1;
+    }
+
     // Validate the optional spectral-slope band before any analysis. 0 (the
     // default) means unset: both 0 = no band fit; one 0 and the other not is
     // refused; when both are set they must form a valid band. Anything not 0
@@ -561,6 +683,26 @@ int main(int argc, char* argv[])
         catch (const std::exception& e)
         {
             std::cerr << "\nFATAL: " << e.what() << "\n";
+            return 1;
+        }
+    }
+
+    // Without the spectral analysis there must be something else to do, and the
+    // band fit (which reads the observed spectrum) cannot run.
+    if (!bf["run_spectral_analysis"])
+    {
+        if (run_band_fit)
+        {
+            std::cerr << "\nFATAL: spectral_slope_min_wavelength_metres and "
+                         "spectral_slope_max_wavelength_metres need "
+                         "run_spectral_analysis: true\n";
+            return 1;
+        }
+        if (!bf["run_holder_exponent"] && !bf["run_valley_spacing"])
+        {
+            std::cerr << "\nFATAL: run_spectral_analysis is false and no other "
+                         "analysis is switched on (run_holder_exponent, "
+                         "run_valley_spacing)\n";
             return 1;
         }
     }
@@ -814,6 +956,185 @@ int main(int argc, char* argv[])
                 return 1;
             }
         }
+
+        // ---------------------------------------------------------------------
+        // Hölder-conditioned hypsometry over the whole DEM, from the alpha
+        // raster just computed.
+        // ---------------------------------------------------------------------
+        if (bf["run_holder_hypsometry"])
+        {
+            const std::string norm_name =
+                lsdtt::holder_hypsometry_normalisation_name(hyopts.normalisation_choice);
+            const bool percentile_norm = hyopts.normalisation_choice ==
+                lsdtt::lsdtt_holder_hypsometry_options::normalisation::percentile;
+            std::cout << "\n--- Holder-conditioned hypsometry ---\n";
+            lsdtt::lsdtt_holder_hypsometry_result hy;
+            try
+            {
+                hy = lsdtt::compute_holder_hypsometry(dem, hr.holder_exponent, {}, hyopts);
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "Error computing the Holder hypsometry: " << e.what() << "\n";
+                return 1;
+            }
+
+            // Every below-floor cell has data and a nodata alpha, so it is among
+            // the alpha exclusions; the rest are edge or nodata windows.
+            const std::int64_t n_below_floor = hd.n_below_floor_cells;
+            const std::int64_t n_alpha_other = hy.n_excluded_alpha_invalid - n_below_floor;
+            const char* floor_kind =
+                (hopts.estimator_choice ==
+                 lsdtt::lsdtt_holder_exponent_options::estimator::second_difference)
+                    ? "planar" : "flat";
+
+            std::cout << "  Cells used              : " << hy.n_cells << "\n";
+            std::cout << "  Excluded, DEM nodata    : " << hy.n_excluded_z_invalid << "\n";
+            std::cout << "  Excluded, alpha below the floor (" << floor_kind << "): "
+                      << n_below_floor << "\n";
+            std::cout << "  Excluded, alpha nodata (edge or nodata windows): "
+                      << n_alpha_other << "\n";
+            if (!hy.valid)
+            {
+                std::cerr << "\nError: Holder hypsometry cannot be computed on this DEM: "
+                          << hy.message << "\n";
+                return 1;
+            }
+            std::cout << "  Normalisation           : " << norm_name;
+            if (percentile_norm)
+                std::cout << " (percentiles " << hyopts.min_percentile << " to "
+                          << hyopts.max_percentile << ")";
+            std::cout << "\n";
+            std::cout << "  z bounds                : " << hy.z_lower_bound << " to "
+                      << hy.z_upper_bound << "\n";
+            std::cout << "  alpha bounds            : " << hy.alpha_lower_bound << " to "
+                      << hy.alpha_upper_bound << "\n";
+            std::cout << "  Bands                   : " << hy.n_bands
+                      << (hy.n_bands_automatic ? "  (automatic)" : "") << "\n";
+            std::cout << "  I_hyp, I_alpha          : " << hy.I_hyp << ", " << hy.I_alpha << "\n";
+            const auto print_profile = [](const char* label,
+                                          const lsdtt::lsdtt_holder_hypsometry_profile& p)
+            {
+                std::cout << "  " << label << " residual sd " << p.residual_sd
+                          << ", skewness " << p.residual_skewness
+                          << ", excess kurtosis " << p.residual_excess_kurtosis
+                          << ", theta " << p.theta
+                          << "; single-value bands " << p.n_single_value_bands << "\n";
+            };
+            print_profile("I_hyp|alpha*  :", hy.hyp_given_alpha);
+            print_profile("I_alpha|z*    :", hy.alpha_given_z);
+            std::cout << "  Wall time               : " << hy.total_seconds << " s\n";
+
+            using lsdtt::csv_number;
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_normalisation_choice",
+                                                    norm_name);
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_n_cells",
+                                                    std::to_string(hy.n_cells));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_n_bands",
+                                                    std::to_string(hy.n_bands));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_I_hyp",
+                                                    csv_number(hy.I_hyp));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_I_alpha",
+                                                    csv_number(hy.I_alpha));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_hyp_residual_sd",
+                                                    csv_number(hy.hyp_given_alpha.residual_sd));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_hyp_theta",
+                                                    csv_number(hy.hyp_given_alpha.theta));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_alpha_residual_sd",
+                                                    csv_number(hy.alpha_given_z.residual_sd));
+            lsdtt::lsdtt_run_record::add_provenance("holder_hypsometry_alpha_theta",
+                                                    csv_number(hy.alpha_given_z.theta));
+
+            // Summary: header and one row.
+            {
+                const std::string o = pp.make_output_path("_holder_hypsometry", ".csv");
+                std::ofstream f(o);
+                if (!f)
+                {
+                    std::cerr << "Error writing " << o << "\n";
+                    return 1;
+                }
+                const auto& ha = hy.hyp_given_alpha;
+                const auto& az = hy.alpha_given_z;
+                f << "estimator,normalisation_choice,min_percentile,max_percentile,"
+                     "z_lower_bound,z_upper_bound,alpha_lower_bound,alpha_upper_bound,"
+                     "n_cells,n_excluded_dem_nodata,n_excluded_alpha_below_floor,"
+                     "n_excluded_alpha_other,n_bands,I_hyp,I_alpha,"
+                     "hyp_residual_sd,hyp_residual_skewness,hyp_residual_excess_kurtosis,"
+                     "hyp_theta,alpha_residual_sd,alpha_residual_skewness,"
+                     "alpha_residual_excess_kurtosis,alpha_theta,"
+                     "n_single_value_alpha_bands,n_single_value_z_bands\n";
+                f << estimator_name << "," << norm_name << ","
+                  << (percentile_norm ? csv_number(hyopts.min_percentile) : "") << ","
+                  << (percentile_norm ? csv_number(hyopts.max_percentile) : "") << ","
+                  << csv_number(hy.z_lower_bound) << "," << csv_number(hy.z_upper_bound) << ","
+                  << csv_number(hy.alpha_lower_bound) << ","
+                  << csv_number(hy.alpha_upper_bound) << ","
+                  << hy.n_cells << "," << hy.n_excluded_z_invalid << ","
+                  << n_below_floor << "," << n_alpha_other << "," << hy.n_bands << ","
+                  << csv_number(hy.I_hyp) << "," << csv_number(hy.I_alpha) << ","
+                  << csv_number(ha.residual_sd) << "," << csv_number(ha.residual_skewness) << ","
+                  << csv_number(ha.residual_excess_kurtosis) << "," << csv_number(ha.theta) << ","
+                  << csv_number(az.residual_sd) << "," << csv_number(az.residual_skewness) << ","
+                  << csv_number(az.residual_excess_kurtosis) << "," << csv_number(az.theta) << ","
+                  << ha.n_single_value_bands << "," << az.n_single_value_bands << "\n";
+                std::cout << "Wrote: " << o << "\n";
+            }
+
+            if (bf["write_holder_hypsometry_profiles_csv"])
+            {
+                const std::string o =
+                    pp.make_output_path("_holder_hypsometry_profiles", ".csv");
+                std::ofstream f(o);
+                if (!f)
+                {
+                    std::cerr << "Error writing " << o << "\n";
+                    return 1;
+                }
+                f << "profile,band_index,band_median,band_mean,n_cells\n";
+                const auto write_profile = [&f](const char* name,
+                                                const lsdtt::lsdtt_holder_hypsometry_profile& p)
+                {
+                    for (std::size_t b = 0; b < p.band_mean.size(); ++b)
+                        f << name << "," << b << "," << csv_number(p.band_median[b]) << ","
+                          << csv_number(p.band_mean[b]) << "," << p.band_n_cells[b] << "\n";
+                };
+                write_profile("hyp_given_alpha", hy.hyp_given_alpha);
+                write_profile("alpha_given_z", hy.alpha_given_z);
+                std::cout << "Wrote: " << o << "\n";
+            }
+
+            if (bf["write_holder_joint_histogram_csv"])
+            {
+                const std::string o = pp.make_output_path("_holder_joint_histogram", ".csv");
+                std::ofstream f(o);
+                if (!f)
+                {
+                    std::cerr << "Error writing " << o << "\n";
+                    return 1;
+                }
+                f << "alpha_bin_index,z_bin_index,alpha_star_lower,alpha_star_upper,"
+                     "z_star_lower,z_star_upper,n_cells\n";
+                const std::size_t nbin = static_cast<std::size_t>(hy.joint_histogram_bins);
+                for (std::size_t ia = 0; ia < nbin; ++ia)
+                    for (std::size_t iz = 0; iz < nbin; ++iz)
+                        f << ia << "," << iz << ","
+                          << csv_number(hy.joint_alpha_edges[ia]) << ","
+                          << csv_number(hy.joint_alpha_edges[ia + 1]) << ","
+                          << csv_number(hy.joint_z_edges[iz]) << ","
+                          << csv_number(hy.joint_z_edges[iz + 1]) << ","
+                          << hy.joint_counts[ia * nbin + iz] << "\n";
+                std::cout << "Wrote: " << o << "\n";
+            }
+        }
+    }
+
+    if (!bf["run_spectral_analysis"])
+    {
+        std::cout << "\nrun_spectral_analysis is false: periodogram, background "
+                     "spectrum and spectral outputs skipped.\n";
+        lsdtt::lsdtt_run_record::add_provenance("run_spectral_analysis", "false");
+        return run_record.succeed();
     }
 
     lsdtt::lsdtt_spectral_analysis_result result;
