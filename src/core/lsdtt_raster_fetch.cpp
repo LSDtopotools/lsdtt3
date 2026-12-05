@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
@@ -900,6 +901,8 @@ std::string fetch_cache_key(const lsdtt_fetch_options& o)
         key << "_src" << format_double(res, 3) << '_' << model;
         if (!o.source_collection_choice.empty() && o.source_collection_choice != "latest")
             key << '_' << o.source_collection_choice;
+        // Only for rows that publish a version, so other keys are unchanged.
+        if (!info.data_version.empty()) key << "_v" << info.data_version;
     }
 
     // Frame mode: the frame defines the grid. Added only in frame mode so
@@ -1581,6 +1584,134 @@ bool parse_stac_items(const std::string&        json,
         if (body.IsValid()) next_body = body.Format(CPLJSONObject::PrettyFormat::Plain);
     }
     return true;
+}
+
+
+bool parse_stac_link_hrefs(const std::string&        json,
+                           const std::string&        rel,
+                           std::vector<std::string>& hrefs,
+                           std::string&              error)
+{
+    hrefs.clear();
+    CPLJSONDocument document;
+    if (!document.LoadMemory(json) ||
+        document.GetRoot().GetType() != CPLJSONObject::Type::Object)
+    {
+        error = "could not parse the STAC catalogue as a JSON object";
+        return false;
+    }
+    const CPLJSONArray links = document.GetRoot().GetArray("links");
+    for (int i = 0; links.IsValid() && i < links.Size(); ++i)
+    {
+        const CPLJSONObject link = links[i];
+        if (link.GetString("rel", "") != rel) continue;
+        const std::string href = link.GetString("href", "");
+        if (!href.empty()) hrefs.push_back(href);
+    }
+    return true;
+}
+
+
+std::string stac_relative_link_name(const std::string& href)
+{
+    std::string rest = href;
+    if (rest.rfind("./", 0) == 0) rest = rest.substr(2);
+    const std::size_t slash = rest.find('/');
+    if (slash == std::string::npos || slash == 0) return "";
+    const std::string name = rest.substr(0, slash);
+    const std::string file = rest.substr(slash + 1);
+    if (name == ".." || name == "." || file.empty() || file.find('/') != std::string::npos ||
+        name.find(':') != std::string::npos)
+        return "";
+    return name;
+}
+
+
+bool parse_stac_single_item(const std::string& json,
+                            const std::string& asset_key,
+                            stac_single_item&  item,
+                            std::string&       error)
+{
+    item = stac_single_item();
+    CPLJSONDocument document;
+    if (!document.LoadMemory(json) ||
+        document.GetRoot().GetType() != CPLJSONObject::Type::Object)
+    {
+        error = "the STAC item is not a JSON object";
+        return false;
+    }
+    const CPLJSONObject root = document.GetRoot();
+    if (root.GetString("type", "") != "Feature")
+    {
+        error = "the STAC item is not a Feature";
+        return false;
+    }
+    item.id = root.GetString("id", "");
+    item.updated = root.GetString("properties/updated", "");
+    item.epsg = root.GetInteger("properties/proj:epsg", 0);
+    const CPLJSONObject asset = root.GetObj("assets/" + asset_key);
+    item.href = asset.IsValid() ? asset.GetString("href", "") : "";
+    const std::string name = item.id.empty() ? std::string("(unnamed item)") : item.id;
+    if (item.href.empty())
+    {
+        error = "STAC item " + name + " has no '" + asset_key + "' asset href";
+        return false;
+    }
+    if (item.epsg <= 0)
+    {
+        error = "STAC item " + name + " has no proj:epsg";
+        return false;
+    }
+    return true;
+}
+
+
+std::string gem15_cell_token(int value)
+{
+    return value < 0 ? "m" + std::to_string(-value) : std::to_string(value);
+}
+
+
+std::string gem15_cell_id(int lon_sw, int lat_sw)
+{
+    return "w" + gem15_cell_token(lon_sw) + "s" + gem15_cell_token(lat_sw);
+}
+
+
+std::string gem15_group_id(int lon_sw, int lat_sw)
+{
+    auto floor10 = [](int v) {
+        return static_cast<int>(std::floor(static_cast<double>(v) / 10.0)) * 10;
+    };
+    auto signed_token = [](int v) {
+        return (v < 0 ? "m" : "p") + std::to_string(std::abs(v));
+    };
+    return signed_token(floor10(lat_sw)) + "_" + signed_token(floor10(lon_sw));
+}
+
+
+std::vector<gem15_cell> gem15_cells_for_box(double west, double south, double east, double north)
+{
+    std::vector<gem15_cell> cells;
+    if (!(west <= east) || !(south <= north)) return cells;
+    // GEM-15 grid: longitudes [-180, 180), latitudes [-60, 84).
+    const double w = std::max(west, -180.0), e = std::min(east, 180.0);
+    const double s = std::max(south, -60.0), n = std::min(north, 84.0);
+    if (w > e || s > n || w >= 180.0 || e <= -180.0 || s >= 84.0 || n <= -60.0) return cells;
+    // A box edge exactly on a whole degree does not add the cell beyond it;
+    // a degenerate (zero-width) box still touches the cell it lies in.
+    auto range = [](double lo, double hi, int min_cell, int max_cell) {
+        int a = static_cast<int>(std::floor(lo));
+        int b = static_cast<int>(std::ceil(hi)) - 1;
+        if (b < a) b = a;
+        return std::make_pair(std::max(a, min_cell), std::min(b, max_cell));
+    };
+    const auto lon = range(w, e, -180, 179);
+    const auto lat = range(s, n, -60, 83);
+    for (int la = lat.first; la <= lat.second; ++la)
+        for (int lo = lon.first; lo <= lon.second; ++lo)
+            cells.push_back({lo, la, gem15_cell_id(lo, la), gem15_group_id(lo, la)});
+    return cells;
 }
 
 

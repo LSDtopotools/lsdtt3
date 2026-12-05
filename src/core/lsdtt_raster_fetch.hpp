@@ -125,6 +125,10 @@ struct lsdtt_dem_source_info
     std::string description;          // help text: DSM or DTM in words, datum
     std::string accessed;             // when the access details were checked
     bool legacy_path = false;
+    // The provider's version label for the data ("gem-15_v1.1.0"); empty when
+    // the source publishes no version. Part of the cache key when set, so a
+    // new version never reuses rasters cached from an old one.
+    std::string data_version;
 
     std::vector<double> native_resolutions_metres;   // nominal, e.g. {10, 30}
     double default_resolution_metres = 0.0;

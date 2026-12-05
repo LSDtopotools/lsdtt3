@@ -42,6 +42,7 @@
 #include "lsdtt_raster_fetch.hpp"
 #include "lsdtt_raster_fetch_detail.hpp"
 #include "lsdtt_macrostrat_fetch.hpp"
+#include "lsdtt_http_fetch.hpp"
 
 namespace
 {
@@ -69,6 +70,227 @@ std::string join(const std::vector<std::string>& items)
         out += items[i];
     }
     return out;
+}
+
+
+// =============================================================================
+// HTTP status decoding (http_probe): GDAL reports curl's code in nStatus and an
+// HTTP error only as text. Strings as GDAL 3.4.1 produced them (2026-12-05).
+// =============================================================================
+void test_http_status_decoding()
+{
+    check("http status: 404 reply",
+          lsdtt::http_status_from_gdal_result(0, "HTTP error code : 404", false) == 404);
+    check("http status: 503 reply",
+          lsdtt::http_status_from_gdal_result(0, "HTTP error code : 503", false) == 503);
+    check("http status: plain success is 200",
+          lsdtt::http_status_from_gdal_result(0, nullptr, false) == 200);
+    check("http status: success with Content-Range is 206",
+          lsdtt::http_status_from_gdal_result(0, "", true) == 206);
+    check("http status: DNS failure is a transport failure (0)",
+          lsdtt::http_status_from_gdal_result(
+              6, "Could not resolve host: nonexistent-host-lsdtt.invalid", false) == 0);
+    check("http status: an HTTP code wins over a curl code",
+          lsdtt::http_status_from_gdal_result(22, "HTTP error code : 410", false) == 410);
+}
+
+
+// =============================================================================
+// GEM-15 cell and group naming. Ids checked against the live catalogue
+// (2026-12-05): w6s45 in p40_p0, wm9s41 in p40_m10, wm48sm16 in m20_m50,
+// wm118s34 in p30_m120.
+// =============================================================================
+void test_gem15_cells()
+{
+    namespace fd = lsdtt::fetch_detail;
+    check("gem15: token positive", fd::gem15_cell_token(6) == "6");
+    check("gem15: token zero", fd::gem15_cell_token(0) == "0");
+    check("gem15: token negative", fd::gem15_cell_token(-9) == "m9");
+
+    struct named { int lon; int lat; const char* cell; const char* group; };
+    const named cases[] = {
+        {6, 45, "w6s45", "p40_p0"},
+        {-9, 41, "wm9s41", "p40_m10"},
+        {-48, -16, "wm48sm16", "m20_m50"},
+        {-118, 34, "wm118s34", "p30_m120"},
+        {-1, -1, "wm1sm1", "m10_m10"},
+        {0, 0, "w0s0", "p0_p0"},
+        {179, 83, "w179s83", "p80_p170"},
+        {-180, -60, "wm180sm60", "m60_m180"},
+    };
+    for (const named& c : cases)
+    {
+        const std::string what = std::string(c.cell);
+        check("gem15: cell id " + what, fd::gem15_cell_id(c.lon, c.lat) == c.cell,
+              fd::gem15_cell_id(c.lon, c.lat));
+        check("gem15: group of " + what, fd::gem15_group_id(c.lon, c.lat) == c.group,
+              fd::gem15_group_id(c.lon, c.lat));
+    }
+
+    auto ids = [](const std::vector<fd::gem15_cell>& cells) {
+        std::vector<std::string> out;
+        for (const auto& c : cells) out.push_back(c.id);
+        return join(out);
+    };
+    // A small box inside one cell.
+    check("gem15 box: inside one cell",
+          ids(fd::gem15_cells_for_box(6.40, 45.30, 6.45, 45.33)) == "w6s45");
+    // (-9.5, 41.5) is in wm10s41: the cell is named by its south-west corner.
+    check("gem15 box: negative longitude",
+          ids(fd::gem15_cells_for_box(-9.6, 41.4, -9.5, 41.5)) == "wm10s41");
+    // An east edge on a whole degree does not add the next cell.
+    check("gem15 box: whole-degree edge adds no cell",
+          ids(fd::gem15_cells_for_box(6.5, 45.5, 7.0, 46.0)) == "w6s45");
+    // Across a whole degree: two cells, west to east; then south to north.
+    check("gem15 box: across a meridian",
+          ids(fd::gem15_cells_for_box(6.9, 45.4, 7.1, 45.6)) == "w6s45, w7s45");
+    check("gem15 box: 2 x 2, south to north",
+          ids(fd::gem15_cells_for_box(6.9, 45.9, 7.1, 46.1)) ==
+          "w6s45, w7s45, w6s46, w7s46");
+    // Clipped to the grid.
+    check("gem15 box: clipped at 180 E",
+          ids(fd::gem15_cells_for_box(179.5, 10.2, 180.0, 10.4)) == "w179s10");
+    check("gem15 box: clipped at 84 N",
+          ids(fd::gem15_cells_for_box(10.2, 83.5, 10.4, 85.0)) == "w10s83");
+    check("gem15 box: clipped at 60 S",
+          ids(fd::gem15_cells_for_box(10.2, -62.0, 10.4, -59.5)) == "w10sm60");
+    check("gem15 box: wholly north of the grid is empty",
+          fd::gem15_cells_for_box(10.2, 84.5, 10.4, 85.0).empty());
+    check("gem15 box: wholly south of the grid is empty",
+          fd::gem15_cells_for_box(10.2, -70.0, 10.4, -65.0).empty());
+    check("gem15 box: inverted box is empty",
+          fd::gem15_cells_for_box(7.0, 45.0, 6.0, 46.0).empty());
+    check("gem15 box: group follows the cell",
+          fd::gem15_cells_for_box(-0.2, -0.2, -0.1, -0.1).front().group == "m10_m10");
+}
+
+
+// =============================================================================
+// Static STAC catalogues. JSON trimmed from the live GEM-15 v1.1 catalogue
+// (collection.json, p40_p0/catalog.json, p40_p0/w6s45/w6s45.json; 2026-12-05).
+// =============================================================================
+void test_static_stac_parsing()
+{
+    namespace fd = lsdtt::fetch_detail;
+    const std::string collection = R"({
+      "type": "Collection", "id": "gem-15", "license": "CC-BY-4.0",
+      "links": [
+        {"rel": "root", "href": "../catalog.json", "type": "application/json"},
+        {"rel": "parent", "href": "../catalog.json", "type": "application/json"},
+        {"rel": "child", "href": "./m10_m100/catalog.json", "title": "m10_m100"},
+        {"rel": "child", "href": "./p40_p0/catalog.json", "title": "p40_p0"},
+        {"rel": "child", "href": "https://elsewhere.invalid/x/catalog.json"},
+        {"rel": "child", "href": "../up/catalog.json"}
+      ]})";
+    std::vector<std::string> hrefs;
+    std::string error;
+    check("static stac: collection parses",
+          fd::parse_stac_link_hrefs(collection, "child", hrefs, error) && hrefs.size() == 4,
+          error);
+    std::vector<std::string> names;
+    for (const std::string& h : hrefs)
+    {
+        const std::string n = fd::stac_relative_link_name(h);
+        if (!n.empty()) names.push_back(n);
+    }
+    check("static stac: child names (relative links only)",
+          join(names) == "m10_m100, p40_p0", join(names));
+
+    const std::string group = R"({
+      "type": "Catalog", "id": "gem-15_p40_p0",
+      "links": [
+        {"rel": "root", "href": "../../catalog.json"},
+        {"rel": "parent", "href": "../collection.json"},
+        {"rel": "item", "href": "./w0s40/w0s40.json", "title": "w0s40"},
+        {"rel": "item", "href": "./w6s45/w6s45.json", "title": "w6s45"}
+      ]})";
+    check("static stac: group items",
+          fd::parse_stac_link_hrefs(group, "item", hrefs, error) && hrefs.size() == 2 &&
+          fd::stac_relative_link_name(hrefs[1]) == "w6s45", error);
+    check("static stac: no links of that rel is an empty list",
+          fd::parse_stac_link_hrefs(group, "child", hrefs, error) && hrefs.empty());
+    check("static stac: HTML is refused",
+          !fd::parse_stac_link_hrefs("<html><body>maintenance</body></html>", "item",
+                                     hrefs, error));
+    check("static stac: a JSON array is refused",
+          !fd::parse_stac_link_hrefs("[1, 2]", "item", hrefs, error));
+    check("static stac: link name without ./", fd::stac_relative_link_name("w0s40/w0s40.json") == "w0s40");
+    check("static stac: link name refuses ../", fd::stac_relative_link_name("../x/y.json").empty());
+    check("static stac: link name refuses a URL",
+          fd::stac_relative_link_name("https://h.invalid/a/b.json").empty());
+    check("static stac: link name refuses a bare file",
+          fd::stac_relative_link_name("./catalog.json").empty());
+    check("static stac: link name refuses a deeper path",
+          fd::stac_relative_link_name("./a/b/c.json").empty());
+
+    const std::string item = R"({
+      "type": "Feature", "stac_version": "1.0.0", "id": "gem-15_w6s45",
+      "properties": {"datetime": "2025-01-01T00:00:00Z", "gsd": 15.0,
+                     "gem:cell_id": "w6s45", "gem:group_id": "p40_p0",
+                     "proj:epsg": 32632, "updated": "2026-12-02T10:20:41Z"},
+      "assets": {
+        "dsm": {"href": "https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/p40_p0/w6s45/dsm/zall/mosaic.tif",
+                "alternate": {"gs": {"href": "gs://climate-and-sustainability/gem-15_v1.1.0/p40_p0/w6s45/dsm/zall/mosaic.tif"}}},
+        "dtm": {"href": "https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/p40_p0/w6s45/dtm/zall/mosaic.tif"}
+      }})";
+    fd::stac_single_item parsed;
+    const bool ok = fd::parse_stac_single_item(item, "dtm", parsed, error);
+    check("static stac item: parses", ok, error);
+    check("static stac item: dtm href",
+          parsed.href == "https://storage.googleapis.com/climate-and-sustainability/"
+                         "gem-15_v1.1.0/p40_p0/w6s45/dtm/zall/mosaic.tif", parsed.href);
+    check("static stac item: epsg", parsed.epsg == 32632);
+    check("static stac item: id and updated",
+          parsed.id == "gem-15_w6s45" && parsed.updated == "2026-12-02T10:20:41Z");
+    check("static stac item: dsm href is the https one, not alternate gs",
+          fd::parse_stac_single_item(item, "dsm", parsed, error) &&
+          parsed.href.rfind("https://", 0) == 0);
+    check("static stac item: missing asset refused",
+          !fd::parse_stac_single_item(item, "dem", parsed, error) &&
+          error.find("dem") != std::string::npos, error);
+    std::string no_epsg = item;
+    no_epsg.replace(no_epsg.find("\"proj:epsg\": 32632,"), std::strlen("\"proj:epsg\": 32632,"), "");
+    check("static stac item: missing proj:epsg refused",
+          !fd::parse_stac_single_item(no_epsg, "dtm", parsed, error) &&
+          error.find("proj:epsg") != std::string::npos, error);
+    check("static stac item: an ItemCollection is not an Item",
+          !fd::parse_stac_single_item(R"({"type": "FeatureCollection", "features": []})",
+                                      "dtm", parsed, error));
+    check("static stac item: S3 NoSuchKey XML refused",
+          !fd::parse_stac_single_item("<?xml version='1.0'?><Error><Code>NoSuchKey</Code></Error>",
+                                      "dtm", parsed, error));
+}
+
+
+// =============================================================================
+// Cache keys of catalogue sources: data_version is appended only for rows that
+// publish one, so every existing key is unchanged. Pinned 2026-12-05, before
+// the field existed.
+// =============================================================================
+void test_catalogue_cache_keys_unchanged()
+{
+    namespace fd = lsdtt::fetch_detail;
+    std::string with_version;
+    for (const auto& row : lsdtt::dem_source_catalogue())
+        if (!row.data_version.empty()) with_version += (with_version.empty() ? "" : ", ") + row.name;
+    lsdtt::lsdtt_fetch_options o;
+    o.source = lsdtt::lsdtt_dem_source::us_3dep;
+    o.west = -105.30; o.south = 39.95; o.east = -105.25; o.north = 40.00;
+    o.grid_spacing = 10.0;
+    const std::string key = fd::fetch_cache_key(o);
+    check("cache key: us_3dep unchanged",
+          key == "us_3dep__105_300000_39_950000__105_250000_40_000000_epsg0_res10_0000"
+                 "_cubic_px0_nd_9999_0000_src10_000_dtm.tif", key);
+    o.source = lsdtt::lsdtt_dem_source::gb_sct_lidar;
+    o.west = -4.93; o.south = 55.717; o.east = -4.885; o.north = 55.745;
+    o.grid_spacing = 1.0;
+    o.source_collection_choice = "phase-3";
+    const std::string key2 = fd::fetch_cache_key(o);
+    check("cache key: gb_sct_lidar with a collection unchanged",
+          key2.find("_phase_3.tif") != std::string::npos &&
+          key2.find("_v") == std::string::npos, key2);
+    check("cache key: rows with a data_version (none before gem15)", with_version.empty(),
+          with_version);
 }
 
 
@@ -1848,6 +2070,45 @@ int run_network_tests(const std::string& output_dir)
         return k_skip_exit;
     }
 
+    // ---- http_probe against live hosts (GEM-15 v1.1 bucket) ----
+    {
+        const std::string base =
+            "https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/";
+        lsdtt::lsdtt_http_request_options po;
+        po.timeout_seconds = 20;
+        po.connect_timeout_seconds = 5;
+        po.max_retry = 0;
+        const auto cat = lsdtt::http_probe(base + "stac/catalog.json", po);
+        if (!cat.transport_ok)
+        {
+            std::cout << "SKIP  network probe: GEM-15 bucket unreachable (" << cat.transport_error
+                      << ")\n";
+        }
+        else
+        {
+            check("network probe: catalogue 200 with JSON",
+                  cat.http_status == 200 && cat.body_head.find("gem-15-catalog") != std::string::npos,
+                  std::to_string(cat.http_status));
+            const auto missing = lsdtt::http_probe(base + "stac/no-such-file.json", po);
+            check("network probe: missing object is HTTP 404, not a transport failure",
+                  missing.transport_ok && missing.http_status == 404,
+                  std::to_string(missing.http_status) + " " + missing.transport_error);
+            const auto head = lsdtt::http_probe(base + "p40_p0/w6s45/dtm/zall/mosaic.tif", po, 16384);
+            check("network probe: ranged read of a 178 MB COG returns 16 kB, 206, TIFF magic",
+                  head.http_status == 206 && head.body_head.size() == 16384 &&
+                  head.body_head.compare(0, 2, "II") == 0,
+                  std::to_string(head.http_status) + " " + std::to_string(head.body_head.size()));
+            const auto capped = lsdtt::http_probe(base + "p40_p0/w6s45/dtm/zall/mosaic.tif", po, 0, 4096);
+            check("network probe: no Range, body capped at 4096 bytes and marked truncated",
+                  capped.transport_ok && capped.truncated && capped.body_head.size() == 4096,
+                  std::to_string(capped.http_status) + " " + std::to_string(capped.body_head.size()) +
+                  " " + capped.transport_error);
+        }
+        const auto dns = lsdtt::http_probe("https://nonexistent-host-lsdtt.invalid/x", po);
+        check("network probe: unresolvable host is a transport failure",
+              !dns.transport_ok && dns.http_status == 0 && !dns.transport_error.empty());
+    }
+
     const std::string out_path = output_dir + "/fetch_alpine_128.tif";
 
     lsdtt::lsdtt_fetch_options options;
@@ -2384,6 +2645,14 @@ int main(int argc, char** argv)
     test_wcs_sources();
     std::cout << "\n";
     test_wcs_staging_offline();
+    std::cout << "\n";
+    test_http_status_decoding();
+    std::cout << "\n";
+    test_gem15_cells();
+    std::cout << "\n";
+    test_static_stac_parsing();
+    std::cout << "\n";
+    test_catalogue_cache_keys_unchanged();
 
     std::cout << "\n" << g_n_checks - g_n_failed << " / " << g_n_checks
               << " checks passed\n";

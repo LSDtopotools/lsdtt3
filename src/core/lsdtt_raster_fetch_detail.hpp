@@ -200,6 +200,64 @@ std::vector<double> distinct_gsds(const std::vector<stac_item>& items);
 // GDALWarp inputs overlap, so the order is part of the result.
 void sort_stac_items(std::vector<stac_item>& items);
 
+// ---- Static STAC catalogues (no search API: catalogue -> child -> item) ----
+
+// The hrefs of the links whose rel equals `rel` ("child", "item"), in order.
+// Returns false (with error) only for text that is not a JSON object.
+bool parse_stac_link_hrefs(const std::string&        json,
+                           const std::string&        rel,
+                           std::vector<std::string>& hrefs,
+                           std::string&              error);
+
+// The directory a relative link points into: "./p40_p0/catalog.json" ->
+// "p40_p0", "./w0s40/w0s40.json" -> "w0s40". Empty for any other form
+// (absolute URLs, "../", no directory), which a static catalogue walk must
+// not follow.
+std::string stac_relative_link_name(const std::string& href);
+
+// One STAC Item document (a single Feature, not an ItemCollection).
+struct stac_single_item
+{
+    std::string id;
+    std::string href;      // the asset's href
+    std::string updated;   // properties/updated, "" if absent
+    int         epsg = 0;  // properties/proj:epsg
+};
+
+// Parse an Item and take `asset_key`'s href and the item's proj:epsg. Returns
+// false with error when the text is not a Feature, the asset or its href is
+// missing, or proj:epsg is missing.
+bool parse_stac_single_item(const std::string& json,
+                            const std::string& asset_key,
+                            stac_single_item&  item,
+                            std::string&       error);
+
+// ---- GEM-15 cells (1 x 1 degree, named by the south-west corner) ----
+
+// A signed whole number as GEM-15 writes it in a cell id: 6 -> "6", -9 -> "m9".
+std::string gem15_cell_token(int value);
+
+// The cell id: "w" + lon token + "s" + lat token ("w6s45", "wm9s41", "wm1sm1").
+std::string gem15_cell_id(int lon_sw, int lat_sw);
+
+// The 10 x 10 degree group holding a cell, latitude first, with "p"/"m" for
+// the sign of the group's south-west corner ("p40_p0", "m10_m10", "p30_m120").
+std::string gem15_group_id(int lon_sw, int lat_sw);
+
+struct gem15_cell
+{
+    int lon_sw = 0;
+    int lat_sw = 0;
+    std::string id;
+    std::string group;
+};
+
+// The cells a WGS84 box touches, clipped to the GEM-15 grid
+// [-180, 180) x [-60, 84). A box edge on a whole degree does not add the next
+// cell (east = 7.0 stops at the cell starting at 6). Ordered south to north,
+// west to east. Empty if the box lies wholly outside the grid.
+std::vector<gem15_cell> gem15_cells_for_box(double west, double south, double east, double north);
+
 // Pre-flight size estimates. Pixels of the output grid for `extent` at
 // grid_spacing; bytes downloaded for `n_cells` source cells of `bytes_per_cell`.
 std::int64_t estimate_output_pixels(const fetch_extent& extent, double grid_spacing);

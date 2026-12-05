@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 
 namespace lsdtt
@@ -38,5 +40,45 @@ bool http_fetch_available();
 bool http_request_body(const std::string& url, const std::string& post_body,
                        const lsdtt_http_request_options& opts, std::string& body,
                        std::string& error);
+
+// -----------------------------------------------------------------------------
+// http_probe
+//
+// One small GET that keeps what http_request_body throws away: the HTTP status
+// and whether the failure was in transport (DNS, connect, TLS, timeout) or an
+// HTTP error reply. Used to decide whether a download link still works (a
+// stale link is an HTTP error or a wrong body from a reachable host; being
+// offline is a transport failure everywhere).
+//
+// range_bytes > 0 sends "Range: bytes=0-(range_bytes-1)", so a probe of a large
+// file fetches only its head. At most max_body_bytes of the body are kept; a
+// longer body is cut off there (truncated = true) and the transfer stopped, so
+// a probe never downloads a whole file even from a server that ignores Range.
+//
+// GDAL's CPLHTTPResult reports curl's error code in nStatus (0 for any HTTP
+// reply, including 404) and an HTTP error only as the text
+// "HTTP error code : <n>" in pszErrBuf; http_status_from_gdal_result decodes
+// that. Never throws.
+// -----------------------------------------------------------------------------
+struct lsdtt_http_probe_result
+{
+    bool        transport_ok = false;   // a reply came back (any HTTP status)
+    int         http_status  = 0;       // 200, 206, 404, 503, ...; 0 without a reply
+    std::string transport_error;        // curl's message when !transport_ok
+    std::string content_type;
+    std::string body_head;              // the first max_body_bytes of the body
+    bool        truncated = false;      // body cut at max_body_bytes
+};
+
+lsdtt_http_probe_result http_probe(const std::string&                url,
+                                   const lsdtt_http_request_options& opts,
+                                   std::int64_t                      range_bytes = 0,
+                                   std::size_t                       max_body_bytes = 65536);
+
+// The HTTP status of a GDAL HTTP result: the code in "HTTP error code : <n>"
+// when err_buf carries one, else 206 if the reply had a Content-Range header
+// and 200 otherwise. 0 when curl_status != 0 and err_buf has no HTTP code (a
+// transport failure). Pure; exposed for the offline tests.
+int http_status_from_gdal_result(int curl_status, const char* err_buf, bool has_content_range);
 
 } // namespace lsdtt
