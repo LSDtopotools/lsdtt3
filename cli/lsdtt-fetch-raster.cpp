@@ -53,6 +53,7 @@
 #include <vector>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <limits>
 
@@ -251,6 +252,9 @@ int main(int argc, char* argv[])
         "read straight from public buckets, keyless. "
         "jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI "
         "elevation tiles, keyless. "
+        "gem15 (near-global 60 S to 84 N except Russia, China, Mongolia, Greenland and "
+        "Antarctica; 15 m; dtm, the default, or dsm; EGM2008): Google GEM-15 v1.1, "
+        "experimental, keyless; water, salt pans, snow/ice and some dense forest are NoData. "
         "Run -h dem_source for every source with its surface or terrain model, "
         "datum, resolutions and coverage. "
         "Any other value is an error rather than a silent substitution.",
@@ -270,7 +274,7 @@ int main(int argc, char* argv[])
         "Native resolution of the product to fetch (nominal metres).",
         "0 takes the source's default product (us_3dep, arctic_arcticdem, "
         "antarctic_rema, jp_gsi: 10 m; ca_hrdem: 1 m; ch_swissalti3d: 2 m; the WCS sources, "
-        "nz_lidar and gb_sct_lidar offer one resolution each). For "
+        "nz_lidar, gb_sct_lidar and gem15 (15 m) offer one resolution each). For "
         "planetary_computer, 0 uses every item the search returns and a value "
         "keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). "
         "A value the source does not offer is an error listing what it offers. "
@@ -654,6 +658,23 @@ int main(int argc, char* argv[])
         "instead of downloading again.",
         "Network", "param", ""};
 
+    bool_default_map["run_source_link_check"] = false;
+    help_map["run_source_link_check"] = {"bool","false",
+        "Check that each DEM source's download link still works, then stop.",
+        "Sends one small keyless request per source (a catalogue document, a "
+        "capabilities document or the first 16 kB of one fixed file; no key and "
+        "nothing about you) and prints a table: source, the URL checked (query "
+        "masked), the outcome, the HTTP status and the time taken. Outcomes: fine "
+        "(the link serves what it should); stale (the link fails while other hosts "
+        "answer: the provider has moved or removed the data, so the source needs "
+        "updating); offline (no host answered: check your connection); not_judged "
+        "(HTTP 401, 403, 407 or 429: a key, a proxy or throttling). Checks every "
+        "source, or only dem_source when dem_source is set in the parameter file. "
+        "Downloads no DEM and needs no bounding box. Exits 0 only if every link "
+        "checked is fine. Ordinary fetches make the same check by themselves when "
+        "a fetch fails, and stop with an error naming the link if it is stale.",
+        "Network", "param", ""};
+
     // -------------------------------------------------------------------------
     // Help
     // -------------------------------------------------------------------------
@@ -713,6 +734,56 @@ int main(int argc, char* argv[])
     std::map<std::string, float>       ff  = pp.get_float_parameters();
     std::map<std::string, int>         ifs = pp.get_int_parameters();
     std::map<std::string, std::string> sf  = pp.get_string_parameters();
+
+    // -------------------------------------------------------------------------
+    // run_source_link_check: probe each source's download link and stop. Runs
+    // before any bounding-box check: it needs no area and downloads no DEM.
+    // -------------------------------------------------------------------------
+    if (bf["run_source_link_check"])
+    {
+        std::vector<lsdtt::lsdtt_dem_source_info> checked;
+        if (pp.parameter_supplied("dem_source"))
+        {
+            lsdtt::lsdtt_dem_source chosen;
+            if (!lsdtt::parse_dem_source(sf["dem_source"], chosen))
+            {
+                std::cerr << "FATAL: unknown dem_source '" << sf["dem_source"]
+                          << "'. Supported: " << lsdtt::dem_source_name_list() << ".\n";
+                return 1;
+            }
+            checked.push_back(lsdtt::dem_source_info(chosen));
+        }
+        else
+        {
+            checked = lsdtt::dem_source_catalogue();
+        }
+
+        std::cout << "--- Source link check ---\n"
+                  << "source | probe URL | outcome | HTTP status | ms\n";
+        int n_not_fine = 0;
+        for (const lsdtt::lsdtt_dem_source_info& info : checked)
+        {
+            const lsdtt::lsdtt_link_probe_spec spec = lsdtt::dem_source_link_probe(info);
+            const auto start = std::chrono::steady_clock::now();
+            const lsdtt::lsdtt_link_diagnosis d = lsdtt::diagnose_link(spec);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start).count();
+            const bool fine = d.outcome == lsdtt::lsdtt_link_outcome::fine;
+            if (!fine) ++n_not_fine;
+            std::cout << info.name << " | " << lsdtt::mask_url_query(spec.url) << " | "
+                      << lsdtt::link_outcome_name(d.outcome) << " | " << d.http_status
+                      << " | " << ms << "\n";
+            if (!fine)
+                std::cout << "    " << info.name << ": " << d.reason
+                          << (d.reference_host_answered.empty()
+                                  ? std::string()
+                                  : "; " + d.reference_host_answered + " answered") << "\n";
+        }
+        std::cout << "\n" << checked.size() - n_not_fine << " of " << checked.size()
+                  << " source link(s) fine\n";
+        if (n_not_fine > 0) return 1;
+        return run_record.succeed();
+    }
 
     lsdtt::lsdtt_fetch_options options;
 
@@ -1162,6 +1233,9 @@ int main(int argc, char* argv[])
     options.http_timeout_seconds         = ifs["http_timeout_seconds"];
     options.http_connect_timeout_seconds = ifs["http_connect_timeout_seconds"];
     options.http_max_retry               = ifs["http_max_retry"];
+    // A failed fetch is diagnosed: a stale download link is an error naming
+    // the link, being offline stays "COULD NOT FETCH" (D9: on in the CLIs).
+    options.diagnose_link_failures       = true;
     options.ot_dem_type                  = sf["ot_dem_type"];
     options.pc_collection                = sf["pc_collection"];
     options.pc_asset                     = sf["pc_asset"];
@@ -1503,7 +1577,7 @@ int main(int argc, char* argv[])
         result = lsdtt::fetch_dem(used_options, out_path);
         safe_message = lsdtt::mask_secret(result.message, used_options.api_key);
 
-        if ((result.skipped || !result.ok) &&
+        if ((result.skipped || !result.ok) && !result.link_stale &&
             used_options.source == lsdtt::lsdtt_dem_source::opentopography &&
             allow_auth_fallback_to_keyless &&
             is_opentopography_auth_failure(safe_message))
@@ -1525,6 +1599,18 @@ int main(int argc, char* argv[])
             used_options = fallback_options;
         }
         return true;
+    };
+
+    // A stale download link (result.link_stale): the provider moved or removed
+    // the data. Its message is the standard stale-link text. A stale result
+    // has skipped = false, so it is tested before the skipped and !ok
+    // branches. The CSV manifests get one line, not the message.
+    auto stale_link_summary = [](const lsdtt::lsdtt_fetch_result& result) -> std::string
+    {
+        return "stale download link: " + result.link_tested_url +
+               (result.link_http_status > 0
+                    ? " (HTTP " + std::to_string(result.link_http_status) + ")"
+                    : std::string());
     };
 
     auto print_fetch_success = [&](const lsdtt::lsdtt_fetch_options& used_options,
@@ -2343,6 +2429,31 @@ int main(int argc, char* argv[])
                              << ",0,0,-1,-1,failed,credential resolution failed at 90m stage\n";
                     return 1;
                 }
+                if (stage90_result.link_stale)
+                {
+                    const std::string summary = stale_link_summary(stage90_result);
+                    append_fetch_extent_row("group_90m",
+                                            1,
+                                            group.group_id,
+                                            stage90_path,
+                                            stage90_options,
+                                            stage90_used_options,
+                                            "failed",
+                                            summary);
+                    manifest << group.group_id << ','
+                             << stage90_path << ','
+                             << lsdtt::dem_source_name(stage90_options.source) << ','
+                             << lsdtt::dem_source_name(stage90_used_options.source) << ','
+                             << group.record_indices.size() << ','
+                             << stage90_options.west << ',' << stage90_options.south << ','
+                             << stage90_options.east << ',' << stage90_options.north << ','
+                             << lsdtt::approximate_bbox_area_km2(
+                                    stage90_options.west, stage90_options.south,
+                                    stage90_options.east, stage90_options.north)
+                             << ",0,0,-1,-1,failed," << summary << '\n';
+                    std::cerr << "FATAL: " << stage90_safe_message << "\n";
+                    return 1;
+                }
                 if (stage90_result.skipped)
                 {
                     append_fetch_extent_row("group_90m",
@@ -2515,6 +2626,31 @@ int main(int argc, char* argv[])
                     return 1;
                 }
 
+                if (result.link_stale)
+                {
+                    const std::string summary = stale_link_summary(result);
+                    append_fetch_extent_row("group_final",
+                                            attempt,
+                                            group.group_id,
+                                            group_out_path,
+                                            group_options,
+                                            used_options,
+                                            "failed",
+                                            summary);
+                    manifest << group.group_id << ','
+                             << group_out_path << ','
+                             << lsdtt::dem_source_name(group_options.source) << ','
+                             << lsdtt::dem_source_name(used_options.source) << ','
+                             << group.record_indices.size() << ','
+                             << group_options.west << ',' << group_options.south << ','
+                             << group_options.east << ',' << group_options.north << ','
+                             << lsdtt::approximate_bbox_area_km2(
+                                    group_options.west, group_options.south,
+                                    group_options.east, group_options.north)
+                             << ",0," << verify_iters << ",-1,-1,failed," << summary << '\n';
+                    std::cerr << "FATAL: " << safe_message << "\n";
+                    return 1;
+                }
                 if (result.skipped)
                 {
                     append_fetch_extent_row("group_final",
@@ -2737,6 +2873,11 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+        if (result.link_stale)
+        {
+            std::cerr << "FATAL: " << safe_message << "\n";
+            return 1;
+        }
         if (result.skipped)
         {
             std::cerr << "COULD NOT FETCH: " << safe_message << "\n\n"

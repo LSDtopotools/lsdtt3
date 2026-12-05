@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -112,7 +113,13 @@ private:
 class quiet_gdal_errors
 {
 public:
-    quiet_gdal_errors() { CPLPushErrorHandler(CPLQuietErrorHandler); }
+    // Errors only: debug messages (CPL_DEBUG=ON) still reach the handler
+    // below, so a caller that counts VSICURL range reads sees them all.
+    quiet_gdal_errors()
+    {
+        CPLPushErrorHandler(CPLQuietErrorHandler);
+        CPLSetCurrentErrorHandlerCatchDebug(FALSE);
+    }
     ~quiet_gdal_errors() { CPLPopErrorHandler(); }
 
     quiet_gdal_errors(const quiet_gdal_errors&)            = delete;
@@ -1900,11 +1907,30 @@ std::string dem_source_name(lsdtt_dem_source source)
         case lsdtt_dem_source::nz_lidar:           return "nz_lidar";
         case lsdtt_dem_source::gb_sct_lidar:       return "gb_sct_lidar";
         case lsdtt_dem_source::jp_gsi:             return "jp_gsi";
+        case lsdtt_dem_source::gem15:              return "gem15";
     }
     return "unknown";
 }
 
 
+
+namespace {
+
+// A STAC API's collection document, from its search URL
+// (".../api/stac/v1/search" -> ".../api/stac/v1/collections/<id>").
+std::string stac_collection_url(const std::string& search_url, const std::string& collection)
+{
+    const std::size_t slash = search_url.rfind('/');
+    return search_url.substr(0, slash + 1) + "collections/" + collection;
+}
+
+// A WCS row's GetCapabilities request (keyless, no user data).
+std::string wcs_capabilities_url(const lsdtt_dem_source_info& info)
+{
+    return info.wcs_url + "?SERVICE=WCS&REQUEST=GetCapabilities&VERSION=" + info.wcs_version;
+}
+
+} // namespace
 
 // -----------------------------------------------------------------------------
 // The DEM source catalogue. Access details checked live on the date in
@@ -1937,6 +1963,11 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         cop.default_surface_model = "dsm";
         cop.vertical_datum = "EGM2008";
         cop.coverage_envelopes = {{-180.0, -90.0, 180.0, 90.0}};
+        // One fixed tile's head (16 kB, TIFF magic): a tile is tens of MB.
+        cop.link_probe_url = cop30_tile_url("N46_00_E010_00").substr(std::strlen("/vsicurl/"));
+        cop.link_probe_kind = lsdtt_link_probe_kind::range_bytes;
+        cop.link_probe_expected = "tiff";
+        cop.link_probe_range_bytes = 16384;
         rows.push_back(cop);
 
         lsdtt_dem_source_info ot;
@@ -1953,6 +1984,10 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         ot.accessed = "2026-07-22";
         ot.legacy_path = true;
         ot.coverage_envelopes = {{-180.0, -90.0, 180.0, 90.0}};
+        // The public OpenAPI document, never the keyed globaldem URL.
+        ot.link_probe_url = "https://portal.opentopography.org/apidocs/openapi.json";
+        ot.link_probe_kind = lsdtt_link_probe_kind::sentinel_object;
+        ot.link_probe_expected = "\"/globaldem\"";
         rows.push_back(ot);
 
         lsdtt_dem_source_info pc;
@@ -1970,6 +2005,10 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         pc.accessed = "2026-07-22";
         pc.legacy_path = true;
         pc.coverage_envelopes = {{-180.0, -90.0, 180.0, 90.0}};
+        pc.link_probe_url =
+            "https://planetarycomputer.microsoft.com/api/stac/v1/collections/cop-dem-glo-30";
+        pc.link_probe_kind = lsdtt_link_probe_kind::json_id;
+        pc.link_probe_expected = "cop-dem-glo-30";
         rows.push_back(pc);
 
         lsdtt_dem_source_info dep;
@@ -2008,6 +2047,9 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         dep.stac_collection = "3dep-seamless";
         dep.stac_asset = "data";
         dep.stac_planetary_computer_signing = true;
+        dep.link_probe_expected = dep.stac_collection;
+        dep.link_probe_url = stac_collection_url(dep.stac_search_url, dep.link_probe_expected);
+        dep.link_probe_kind = lsdtt_link_probe_kind::json_id;
         rows.push_back(dep);
 
         // ArcticDEM and REMA: PGC's mosaics, searched through the PGC STAC API
@@ -2050,6 +2092,10 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
             {32.0, "arcticdem-mosaics-v4.1-32m"}};
         arc.stac_fields_include = pgc_fields;
         arc.native_grid_projected = true;
+        arc.link_probe_expected =
+            fetch_detail::catalogue_stac_collection(arc, arc.default_resolution_metres);
+        arc.link_probe_url = stac_collection_url(arc.stac_search_url, arc.link_probe_expected);
+        arc.link_probe_kind = lsdtt_link_probe_kind::json_id;
         rows.push_back(arc);
 
         lsdtt_dem_source_info rema;
@@ -2086,6 +2132,10 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
             {32.0, "rema-mosaics-v2.0-32m"}};
         rema.stac_fields_include = pgc_fields;
         rema.native_grid_projected = true;
+        rema.link_probe_expected =
+            fetch_detail::catalogue_stac_collection(rema, rema.default_resolution_metres);
+        rema.link_probe_url = stac_collection_url(rema.stac_search_url, rema.link_probe_expected);
+        rema.link_probe_kind = lsdtt_link_probe_kind::json_id;
         rows.push_back(rema);
 
         // National lidar DEMs served by WCS. Each row pins the native grid
@@ -2127,6 +2177,9 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         no.wcs_pixel_metres = 1.0;
         no.wcs_max_chunk_side = 2000;   // 4000 x 4000 timed out (HTTP 504)
         no.wcs_zero_is_nodata = true;
+        no.link_probe_url = wcs_capabilities_url(no);
+        no.link_probe_kind = lsdtt_link_probe_kind::xml_capabilities;
+        no.link_probe_expected = no.wcs_coverage_by_model.front().second;
         rows.push_back(no);
 
         lsdtt_dem_source_info nl;
@@ -2161,6 +2214,9 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         nl.wcs_origin_y = 618750.0;
         nl.wcs_pixel_metres = 0.5;
         nl.wcs_max_chunk_side = 4000;   // the service's MAXSIZE
+        nl.link_probe_url = wcs_capabilities_url(nl);
+        nl.link_probe_kind = lsdtt_link_probe_kind::xml_capabilities;
+        nl.link_probe_expected = nl.wcs_coverage_by_model.front().second;
         rows.push_back(nl);
 
         lsdtt_dem_source_info es;
@@ -2199,6 +2255,9 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         es.wcs_max_chunk_side = 2000;   // MAXSIZE is 4096; text is ~9 bytes a cell
         es.wcs_bytes_per_cell = 9.0;
         es.wcs_zero_is_nodata = true;
+        es.link_probe_url = wcs_capabilities_url(es);
+        es.link_probe_kind = lsdtt_link_probe_kind::xml_capabilities;
+        es.link_probe_expected = es.wcs_coverage_by_model.front().second;
         rows.push_back(es);
 
         lsdtt_dem_source_info pl;
@@ -2237,6 +2296,9 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         pl.wcs_pixel_metres = 1.0;
         pl.wcs_max_chunk_side = 2000;
         pl.wcs_zero_is_nodata = true;
+        pl.link_probe_url = wcs_capabilities_url(pl);
+        pl.link_probe_kind = lsdtt_link_probe_kind::xml_capabilities;
+        pl.link_probe_expected = pl.wcs_coverage_by_model.front().second;
         rows.push_back(pl);
 
         lsdtt_dem_source_info ca;
@@ -2268,6 +2330,10 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         ca.stac_asset = "dtm";
         ca.stac_asset_by_model = {{"dtm", "dtm"}, {"dsm", "dsm"}};
         ca.stac_items_carry_gsd = false;
+        ca.link_probe_expected =
+            fetch_detail::catalogue_stac_collection(ca, ca.default_resolution_metres);
+        ca.link_probe_url = stac_collection_url(ca.stac_search_url, ca.link_probe_expected);
+        ca.link_probe_kind = lsdtt_link_probe_kind::json_id;
         rows.push_back(ca);
 
         lsdtt_dem_source_info ch;
@@ -2296,6 +2362,9 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         ch.stac_collection = "ch.swisstopo.swissalti3d";
         ch.stac_asset_by_gsd = true;
         ch.stac_latest_per_tile = true;
+        ch.link_probe_expected = ch.stac_collection;
+        ch.link_probe_url = stac_collection_url(ch.stac_search_url, ch.link_probe_expected);
+        ch.link_probe_kind = lsdtt_link_probe_kind::json_id;
         rows.push_back(ch);
 
         // Grid-keyed public buckets: file names computed from coordinates.
@@ -2331,6 +2400,10 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
                                 24000.0, 36000.0, 1012000.0, 6234000.0}};
         nz.grid_sentinel_key = "new-zealand/new-zealand/dem_1m/2193/collection.json";
         nz.requires_lerc = true;
+        nz.link_probe_url = nz.grid_base_url + nz.grid_sentinel_key;
+        nz.link_probe_kind = lsdtt_link_probe_kind::sentinel_object;
+        nz.link_probe_expected = "\"stac_version\"";
+        nz.link_probe_range_bytes = 16384;
         rows.push_back(nz);
 
         lsdtt_dem_source_info sct;
@@ -2383,6 +2456,10 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
              "lidar/national-lidar-programme/{model}/27700/gridded/{os1}_50cm_{MODEL}_ScotlandNationalLiDAR.tif",
              1000.0, 1000.0, 0.0, 0.0}};
         sct.grid_sentinel_key = "lidar/phase-1/dtm/27700/gridded/NH24_1M_DTM_PHASE1.tif";
+        sct.link_probe_url = sct.grid_base_url + sct.grid_sentinel_key;
+        sct.link_probe_kind = lsdtt_link_probe_kind::sentinel_object;
+        sct.link_probe_expected = "tiff";
+        sct.link_probe_range_bytes = 16384;
         rows.push_back(sct);
 
         lsdtt_dem_source_info jp;
@@ -2412,7 +2489,61 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
             {1.0, 17, "dem1a_png", "https://cyberjapandata.gsi.go.jp/xyz/dem1a_png/{z}/{x}/{y}.png"},
             {5.0, 15, "dem5a_png", "https://cyberjapandata.gsi.go.jp/xyz/dem5a_png/{z}/{x}/{y}.png"},
             {10.0, 14, "dem_png", "https://cyberjapandata.gsi.go.jp/xyz/dem_png/{z}/{x}/{y}.png"}};
+        // One fixed z14 tile over Tokyo (PNG magic).
+        jp.link_probe_url = "https://cyberjapandata.gsi.go.jp/xyz/dem_png/14/14553/6452.png";
+        jp.link_probe_kind = lsdtt_link_probe_kind::range_bytes;
+        jp.link_probe_expected = "png";
+        jp.link_probe_range_bytes = 16384;
         rows.push_back(jp);
+
+        // Static STAC: the catalogue is followed (collection -> group ->
+        // cell Item), never guessed. Facts checked live 2026-12-05 (STAC JSON,
+        // one COG header and the Earth Engine v1.1 catalogue page).
+        lsdtt_dem_source_info gem;
+        gem.id = lsdtt_dem_source::gem15;
+        gem.name = "gem15";
+        gem.title = "Google GEM-15 v1.1 near-global DTM/DSM (experimental)";
+        gem.provider = "Google (Climate and Sustainability), public Google Cloud Storage";
+        gem.licence_attribution =
+            "GEM-15 v1.1, produced by Google, CC BY 4.0. Cite Batchu et al. (2026), "
+            "doi:10.31223/X55N75.";
+        gem.coverage_text = "60 S to 84 N except Russia, China, Mongolia, Greenland, "
+                            "Antarctica; water, salt pans, snow/ice and some dense forest "
+                            "are NoData";
+        gem.description =
+            "Google GEM-15 v1.1 (labelled experimental by Google), 15 m on the UTM zone "
+            "of each 1 x 1 degree cell. dtm (the default): a DIGITAL TERRAIN MODEL (bare "
+            "earth), estimated from sub-metre stereo imagery with radar and lidar "
+            "inputs; weaker under dense forest. dsm: a DIGITAL SURFACE MODEL, the mean "
+            "surface in each 15 m cell including canopy and buildings (band 1 of the "
+            "file; the percentile and spread bands are not fetched). Heights in metres "
+            "above EGM2008. Water bodies (plus a 9 m buffer), salt pans and other "
+            "low-texture surfaces, snow and ice, and some dense forest with no usable "
+            "imagery are NoData; lsdtt-raster-preprocessing with interior_nodata_method: "
+            "fill fills holes that do not touch the DEM edge.";
+        gem.accessed = "2026-12-05";
+        gem.data_version = "gem-15_v1.1.0";
+        gem.native_resolutions_metres = {15.0};
+        gem.default_resolution_metres = 15.0;
+        gem.surface_models = {"dtm", "dsm"};
+        gem.default_surface_model = "dtm";
+        gem.vertical_datum = "EGM2008";
+        // Country exclusions are found per cell from the catalogue (a cell that
+        // is not listed has no data), not offline: boxes would be approximate.
+        gem.coverage_envelopes = {{-180.0, -60.0, 180.0, 84.0}};
+        gem.native_grid_projected = true;
+        gem.static_stac_root =
+            "https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/stac/gem-15";
+        gem.static_stac_cell_scheme = lsdtt_dem_source_info::static_stac_scheme::gem15_degree_cells;
+        gem.allowed_asset_prefix =
+            "https://storage.googleapis.com/climate-and-sustainability/gem-15_v1.1.0/";
+        gem.static_stac_bytes_per_cell_by_model = {{"dtm", 4.0}, {"dsm", 20.0}};
+        // The root catalogue, one level above static_stac_root.
+        gem.link_probe_url =
+            gem.static_stac_root.substr(0, gem.static_stac_root.rfind('/')) + "/catalog.json";
+        gem.link_probe_kind = lsdtt_link_probe_kind::json_id;
+        gem.link_probe_expected = "gem-15-catalog";
+        rows.push_back(gem);
 
         return rows;
     }();
@@ -2438,6 +2569,17 @@ std::string dem_source_name_list()
         out += (out.empty() ? "" : ", ") + info.name;
     }
     return out;
+}
+
+
+lsdtt_link_probe_spec dem_source_link_probe(const lsdtt_dem_source_info& info)
+{
+    lsdtt_link_probe_spec spec;
+    spec.url = info.link_probe_url;
+    spec.kind = info.link_probe_kind;
+    spec.expected = info.link_probe_expected;
+    spec.range_bytes = info.link_probe_range_bytes;
+    return spec;
 }
 
 // -----------------------------------------------------------------------------
@@ -3263,6 +3405,21 @@ bool preflight_size(const lsdtt_fetch_options& o, int epsg, std::string& error)
             o, fetch_detail::estimate_download_megabytes(cells, info.wcs_bytes_per_cell),
             error);
     }
+    if (!info.static_stac_root.empty())
+    {
+        // Whole 512 x 512 blocks: the smallest unit a COG read downloads.
+        double megabytes = 0.0;
+        try
+        {
+            megabytes = fetch_detail::static_stac_download_megabytes(o, info, o.use_frame ? 0 : epsg);
+        }
+        catch (const std::exception& e)
+        {
+            error = e.what();
+            return false;
+        }
+        return check_download_estimate(o, megabytes, error);
+    }
     if (!info.legacy_path && info.native_grid_projected)
     {
         // Metre cells: count them over the output extent's area.
@@ -3420,6 +3577,108 @@ double footprint_coverage_percent(const lsdtt_fetch_options& o,
     return 100.0 * covered / (n * n);
 }
 
+// ---- Link diagnosis: a stale link or the network? ----
+
+// Test hooks (fetch_detail::set_link_prober, set_link_probe_overrides,
+// set_simulate_no_http).
+lsdtt_link_prober& link_prober_hook()
+{
+    static lsdtt_link_prober prober;
+    return prober;
+}
+
+std::vector<std::pair<lsdtt_dem_source, lsdtt_link_probe_spec>>& link_probe_overrides()
+{
+    static std::vector<std::pair<lsdtt_dem_source, lsdtt_link_probe_spec>> overrides;
+    return overrides;
+}
+
+bool& simulate_no_http()
+{
+    static bool simulate = false;
+    return simulate;
+}
+
+// A URL as it may be logged: the key masked, then the whole query.
+std::string masked_link_url(const std::string& url, const lsdtt_fetch_options& o)
+{
+    std::string out = url;
+    if (out.rfind("/vsicurl/", 0) == 0) out = out.substr(std::strlen("/vsicurl/"));
+    return mask_url_query(mask_secret(out, o.api_key));
+}
+
+// An OpenTopography failure caused by the key or the account's quota. These
+// are never diagnosed: the message must reach the CLI's keyless fallback
+// unchanged, and the public probe cannot judge a key.
+bool opentopography_auth_or_quota(const std::string& message)
+{
+    std::string lower = message;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* marker : {"api key", "apikey", "api_key", "credential", "401", "403",
+                               "forbidden", "unauthor", "quota", "429", "too many",
+                               "rate limit", "exceeded"})
+        if (lower.find(marker) != std::string::npos) return true;
+    return false;
+}
+
+// fetch_detail::diagnose_link_failure, which every site calls.
+lsdtt_fetch_result diagnose_link_failure_impl(const lsdtt_dem_source_info& info,
+                                              const lsdtt_fetch_options&   options,
+                                              const lsdtt_fetch_result&    original,
+                                              fetch_detail::link_fine_rule if_fine,
+                                              const std::string&           detail)
+{
+    if (original.ok || original.link_stale || !options.diagnose_link_failures) return original;
+    const lsdtt_link_probe_spec spec = fetch_detail::link_probe_for_fetch(info, options);
+    if (spec.url.empty()) return original;
+    const lsdtt_link_diagnosis d = diagnose_link(spec, link_prober_hook());
+
+    lsdtt_fetch_result r = original;
+    switch (d.outcome)
+    {
+        case lsdtt_link_outcome::stale:
+            r.ok = false;
+            r.skipped = false;
+            r.link_stale = true;
+            r.link_tested_url = masked_link_url(d.tested_url, options);
+            r.link_http_status = d.http_status;
+            r.message = fetch_detail::link_stale_message(
+                info, options, d, {"The fetch reported: " + original.message});
+            return r;
+        case lsdtt_link_outcome::offline:
+            return r;
+        case lsdtt_link_outcome::not_judged:
+            r.message += " (link check not judged: " + link_url_host(d.tested_url) +
+                         " answered HTTP " + std::to_string(d.http_status) + ")";
+            return r;
+        case lsdtt_link_outcome::fine:
+            break;
+    }
+    switch (if_fine)
+    {
+        case fetch_detail::link_fine_rule::keep_original:
+            return r;
+        case fetch_detail::link_fine_rule::cop30_no_tiles_here:
+            r.message = "lsdtt::fetch_dem: no GLO-30 tiles here: tile(s) [" + detail +
+                        "] do not exist, so the area is open ocean or outside Copernicus "
+                        "GLO-30 coverage (the download link was checked and works)";
+            return r;
+        case fetch_detail::link_fine_rule::listed_file_missing:
+            r.ok = false;
+            r.skipped = false;
+            r.link_stale = true;
+            r.link_tested_url = masked_link_url(detail, options);
+            r.link_http_status = 0;
+            r.message = fetch_detail::link_stale_message(
+                info, options, d,
+                {"The link above answered correctly, but a file the catalogue lists "
+                 "could not be opened: " + masked_link_url(detail, options),
+                 "The fetch reported: " + original.message});
+            return r;
+    }
+    return r;
+}
+
 lsdtt_fetch_result warp_catalogue_files(const lsdtt_fetch_options&      options,
                                         const lsdtt_dem_source_info&    info,
                                         double                          res,
@@ -3548,10 +3807,13 @@ lsdtt_fetch_result fetch_wcs_source(const lsdtt_fetch_options&   options,
         if (!ok)
         {
             remove_chunks();
-            // A refusal is the service's answer, not the network's fault.
+            // A refusal is the service's answer, not the network's fault; a
+            // renamed coverage looks the same, so both are diagnosed.
             if (error.rfind("the service refused", 0) == 0)
-                return make_error("lsdtt::fetch_dem: " + which + ": " + error);
-            return make_skip("lsdtt::fetch_dem: " + which + ": " + error);
+                return fetch_detail::diagnose_link_failure(info, options,
+                                             make_error("lsdtt::fetch_dem: " + which + ": " + error));
+            return fetch_detail::diagnose_link_failure(info, options,
+                                         make_skip("lsdtt::fetch_dem: " + which + ": " + error));
         }
         bytes_so_far += static_cast<double>(body.size());
         const std::string chunk_path =
@@ -3669,8 +3931,9 @@ lsdtt_fetch_result fetch_xyz_source(const lsdtt_fetch_options&   options,
         if (!ok)
         {
             remove_tiles();
-            return make_skip("lsdtt::fetch_dem: " + info.name + " tile " + tile_name + ": " +
-                             error);
+            return fetch_detail::diagnose_link_failure(info, options,
+                                         make_skip("lsdtt::fetch_dem: " + info.name + " tile " +
+                                                   tile_name + ": " + error));
         }
         bytes_so_far += static_cast<double>(body.size());
         const std::string tile_path =
@@ -3686,11 +3949,13 @@ lsdtt_fetch_result fetch_xyz_source(const lsdtt_fetch_options&   options,
     }
     if (paths.empty())
     {
-        return make_error("lsdtt::fetch_dem: no " + layer->label + " tiles exist in this area (" +
-                          std::to_string(tiles.size()) + " checked)" +
-                          (res < 10.0 ? std::string("; the 10 m layer covers all of Japan "
-                                                    "(source_resolution_metres: 10)")
-                                      : std::string()));
+        // Every tile 404: no data here, or the tile URLs have moved.
+        return fetch_detail::diagnose_link_failure(info, options, make_error(
+            "lsdtt::fetch_dem: no " + layer->label + " tiles exist in this area (" +
+            std::to_string(tiles.size()) + " checked)" +
+            (res < 10.0 ? std::string("; the 10 m layer covers all of Japan "
+                                      "(source_resolution_metres: 10)")
+                        : std::string())));
     }
     const double coverage = 100.0 * static_cast<double>(paths.size()) /
                             static_cast<double>(tiles.size());
@@ -3790,7 +4055,8 @@ lsdtt_fetch_result fetch_grid_source(const lsdtt_fetch_options&   options,
                                    &stat, VSI_STAT_EXISTS_FLAG) == 0;
         }
         if (!reachable)
-            return make_skip("lsdtt::fetch_dem: the " + info.name + " bucket is unreachable");
+            return fetch_detail::diagnose_link_failure(info, options, make_skip(
+                "lsdtt::fetch_dem: the " + info.name + " bucket is unreachable"));
         return make_error("lsdtt::fetch_dem: no " + info.name + " " + model + " tiles " +
                           (choice == "latest" ? std::string() : "of " + choice + " ") +
                           "exist in this area (" + std::to_string(candidates.size()) +
@@ -3819,6 +4085,395 @@ lsdtt_fetch_result fetch_grid_source(const lsdtt_fetch_options&   options,
     return warp_catalogue_files(options, info, res, model, paths, out_path, result, coverage);
 }
 
+// ---- Static STAC (gem15): follow the catalogue, never guess ----
+
+// The request hook (fetch_detail::set_static_stac_request_hook); empty means
+// http_probe.
+fetch_detail::static_stac_request_hook& static_stac_hook()
+{
+    static fetch_detail::static_stac_request_hook hook;
+    return hook;
+}
+
+// Removes every /vsimem staging file it was given on every exit path,
+// including errors and exceptions. Staging names start with "lsdtt_fetch".
+class vsimem_staging_guard
+{
+public:
+    vsimem_staging_guard() = default;
+    ~vsimem_staging_guard()
+    {
+        for (const std::string& path : paths_) VSIUnlink(path.c_str());
+    }
+
+    vsimem_staging_guard(const vsimem_staging_guard&)            = delete;
+    vsimem_staging_guard& operator=(const vsimem_staging_guard&) = delete;
+
+    // A fresh /vsimem path "lsdtt_fetch_<label>_<n><suffix>", owned by the guard.
+    std::string make(const std::string& label, const std::string& suffix)
+    {
+        static int counter = 0;
+        paths_.push_back("/vsimem/lsdtt_fetch_" + label + "_" + std::to_string(++counter) +
+                         suffix);
+        return paths_.back();
+    }
+
+private:
+    std::vector<std::string> paths_;
+};
+
+// A catalogue file (the collection or a group catalogue) or a cell's Item
+// could not be read, or was not the expected JSON. A skip, as for every other
+// unobtainable catalogue: the message carries the HTTP status (if any) and the
+// masked URL. The one place static-STAC catalogue failures are made, and the
+// link is diagnosed here (a stale link becomes an error).
+lsdtt_fetch_result static_stac_catalogue_failure(const lsdtt_dem_source_info&   info,
+                                                 const lsdtt_fetch_options&     options,
+                                                 const std::string&             what,
+                                                 const std::string&             url,
+                                                 const lsdtt_http_probe_result& reply,
+                                                 const std::string&             detail)
+{
+    std::string why;
+    if (!reply.transport_ok)
+        why = reply.transport_error.empty() ? std::string("no reply") : reply.transport_error;
+    else if (reply.http_status != 200)
+        why = "HTTP " + std::to_string(reply.http_status);
+    else
+        why = "HTTP 200 but not the expected JSON" + (detail.empty() ? std::string() : ": " + detail);
+    lsdtt_fetch_result r = make_skip("lsdtt::fetch_dem: " + info.name + ": could not read the " +
+                                     what + " at " + mask_url_query(url) + " (" + why + ")");
+    r.link_http_status = reply.transport_ok ? reply.http_status : 0;
+    return fetch_detail::diagnose_link_failure(info, options, r);
+}
+
+// A listed cell whose Item is gone (HTTP 404), or an asset href outside the
+// row's allowed prefix: the catalogue is out of step with the files, or has
+// been changed to point elsewhere. An error, never a skip, with the standard
+// stale-link message; no probe is needed (the reply itself shows it).
+lsdtt_fetch_result static_stac_stale_link(const lsdtt_dem_source_info& info,
+                                          const lsdtt_fetch_options&   options,
+                                          const std::string&           what,
+                                          const std::string&           url,
+                                          int                          http_status,
+                                          const std::string&           detail)
+{
+    lsdtt_fetch_result r = make_error("lsdtt::fetch_dem: " + info.name + ": " + what + " at " +
+                                      mask_url_query(url) + ": " + detail);
+    r.link_stale = true;
+    r.link_tested_url = mask_url_query(url);
+    r.link_http_status = http_status;
+    lsdtt_link_diagnosis d;
+    d.outcome = lsdtt_link_outcome::stale;
+    d.tested_url = url;
+    // A 404 is the response; an href outside the prefix was never requested.
+    if (http_status >= 400) d.http_status = http_status;
+    r.message = fetch_detail::link_stale_message(info, options, d,
+                                                 {"The fetch reported: " + r.message});
+    return r;
+}
+
+// The output cells inside the listed cells (`inside`) and how many of them
+// are NoData (`missing`), read row by row; each cell centre is placed in a
+// 1 degree cell by its WGS84 position. False if the output cannot be read.
+bool nodata_inside_cells(const std::string&                          path,
+                         const std::vector<fetch_detail::gem15_cell>& cells,
+                         std::int64_t& inside, std::int64_t& missing)
+{
+    inside = missing = 0;
+    gdal_dataset_guard ds(GDALOpen(path.c_str(), GA_ReadOnly));
+    if (!ds) return false;
+    OGRSpatialReferenceH from = GDALGetSpatialRef(ds.get());
+    if (from == nullptr) return false;
+    OGRSpatialReferenceH from_copy = OSRClone(from);
+    OGRSpatialReferenceH wgs84 = OSRNewSpatialReference(nullptr);
+    OSRImportFromEPSG(wgs84, 4326);
+    OSRSetAxisMappingStrategy(wgs84, OAMS_TRADITIONAL_GIS_ORDER);
+    OSRSetAxisMappingStrategy(from_copy, OAMS_TRADITIONAL_GIS_ORDER);
+    OGRCoordinateTransformationH ct = nullptr;
+    {
+        quiet_gdal_errors quiet;
+        ct = OCTNewCoordinateTransformation(from_copy, wgs84);
+    }
+    OSRDestroySpatialReference(from_copy);
+    OSRDestroySpatialReference(wgs84);
+    if (ct == nullptr) return false;
+
+    double gt[6];
+    GDALGetGeoTransform(ds.get(), gt);
+    GDALRasterBandH band = GDALGetRasterBand(ds.get(), 1);
+    int has_nodata = 0;
+    const double nodata = GDALGetRasterNoDataValue(band, &has_nodata);
+    const int cols = GDALGetRasterXSize(ds.get());
+    const int rows = GDALGetRasterYSize(ds.get());
+    std::vector<float> line(static_cast<std::size_t>(cols));
+    std::vector<double> xs(static_cast<std::size_t>(cols)), ys(xs.size());
+    std::vector<int> ok(xs.size());
+    for (int r = 0; r < rows; ++r)
+    {
+        if (GDALRasterIO(band, GF_Read, 0, r, cols, 1, line.data(), cols, 1, GDT_Float32, 0, 0) !=
+            CE_None)
+        {
+            OCTDestroyCoordinateTransformation(ct);
+            return false;
+        }
+        for (int c = 0; c < cols; ++c)
+        {
+            xs[c] = gt[0] + (c + 0.5) * gt[1] + (r + 0.5) * gt[2];
+            ys[c] = gt[3] + (c + 0.5) * gt[4] + (r + 0.5) * gt[5];
+        }
+        OCTTransformEx(ct, cols, xs.data(), ys.data(), nullptr, ok.data());
+        for (int c = 0; c < cols; ++c)
+        {
+            if (!ok[c]) continue;
+            const int lon = static_cast<int>(std::floor(xs[c]));
+            const int lat = static_cast<int>(std::floor(ys[c]));
+            bool listed = false;
+            for (const auto& cell : cells)
+                if (cell.lon_sw == lon && cell.lat_sw == lat) { listed = true; break; }
+            if (!listed) continue;
+            ++inside;
+            const float v = line[static_cast<std::size_t>(c)];
+            if (std::isnan(v) || (has_nodata && v == static_cast<float>(nodata))) ++missing;
+        }
+    }
+    OCTDestroyCoordinateTransformation(ct);
+    return true;
+}
+
+// Static STAC (gem15): find the cells the area touches, follow the catalogue
+// (collection -> group catalogue -> cell Item) to tell absent cells from
+// listed ones, take each listed cell's asset href, wrap multi-band files as
+// band 1, then the common warp. No request is made for a cell that is not
+// listed; no file is downloaded whole (the warp reads the blocks of the area).
+lsdtt_fetch_result fetch_static_stac_source(const lsdtt_fetch_options&   options,
+                                            const lsdtt_dem_source_info& info,
+                                            double                       res,
+                                            const std::string&           model,
+                                            const std::string&           out_path,
+                                            lsdtt_fetch_result           result)
+{
+    // ---- 1. cells, counted before any request ----
+    std::vector<fetch_detail::gem15_cell> cells;
+    try
+    {
+        const fetch_detail::fetch_extent area =
+            fetch_detail::output_area_wgs84(options, options.use_frame ? 0 : result.epsg);
+        cells = fetch_detail::gem15_cells_for_box(area.x_min, area.y_min, area.x_max, area.y_max);
+    }
+    catch (const std::exception& e)
+    {
+        return make_error(std::string("lsdtt::fetch_dem: ") + e.what());
+    }
+    if (cells.empty())
+        return make_error("lsdtt::fetch_dem: no GEM-15 data in this area: it lies outside the "
+                          "GEM-15 cell grid (coverage: " + info.coverage_text + ")");
+    if (options.max_tiles > 0 && static_cast<int>(cells.size()) > options.max_tiles)
+    {
+        return make_error("lsdtt::fetch_dem: this area needs " + std::to_string(cells.size()) +
+                          " " + info.name + " cells, more than max_tiles (" +
+                          std::to_string(options.max_tiles) + "); raise max_tiles or fetch "
+                          "a smaller area");
+    }
+
+    lsdtt_http_request_options http;
+    http.timeout_seconds = options.http_timeout_seconds;
+    http.connect_timeout_seconds = options.http_connect_timeout_seconds;
+    http.max_retry = options.http_max_retry;
+    int n_requests = 0;
+    auto request = [&](const std::string& url) {
+        if (n_requests++ > 0 && options.request_delay_milliseconds > 0)
+            CPLSleep(options.request_delay_milliseconds / 1000.0);
+        if (static_stac_hook()) return static_stac_hook()(url);
+        return http_probe(url, http, 0, fetch_detail::k_static_stac_max_body_bytes);
+    };
+    auto readable = [](const lsdtt_http_probe_result& reply) {
+        return reply.transport_ok && reply.http_status == 200 && !reply.truncated;
+    };
+    const std::string& root = info.static_stac_root;
+
+    // ---- 2. the collection: which groups exist ----
+    std::set<std::string> groups;
+    {
+        const std::string url = root + "/collection.json";
+        const lsdtt_http_probe_result reply = request(url);
+        if (!readable(reply))
+            return static_stac_catalogue_failure(info, options, "collection", url, reply,
+                                                 reply.truncated ? "body too long" : "");
+        std::vector<std::string> hrefs;
+        std::string error;
+        bool parsed = false;
+        {
+            quiet_gdal_errors quiet;   // GDAL's JSON parser reports to stderr
+            parsed = fetch_detail::parse_stac_link_hrefs(reply.body_head, "child", hrefs, error);
+        }
+        if (!parsed)
+            return static_stac_catalogue_failure(info, options, "collection", url, reply, error);
+        for (const std::string& href : hrefs)
+        {
+            const std::string name = fetch_detail::stac_relative_link_name(href);
+            if (!name.empty()) groups.insert(name);
+        }
+        if (groups.empty())
+            return static_stac_catalogue_failure(info, options, "collection", url, reply,
+                                                 "it lists no group catalogues");
+    }
+
+    // ---- 3. each needed group: which of its cells exist ----
+    std::set<std::string> listed;
+    {
+        std::set<std::string> asked;
+        for (const auto& cell : cells)
+        {
+            if (!groups.count(cell.group) || !asked.insert(cell.group).second) continue;
+            const std::string url = root + "/" + cell.group + "/catalog.json";
+            const lsdtt_http_probe_result reply = request(url);
+            if (!readable(reply))
+                return static_stac_catalogue_failure(info, options, "group catalogue " + cell.group, url,
+                                                     reply, reply.truncated ? "body too long" : "");
+            std::vector<std::string> hrefs;
+            std::string error;
+            bool parsed = false;
+            {
+                quiet_gdal_errors quiet;
+                parsed = fetch_detail::parse_stac_link_hrefs(reply.body_head, "item", hrefs, error);
+            }
+            if (!parsed)
+                return static_stac_catalogue_failure(info, options, "group catalogue " + cell.group, url,
+                                                     reply, error);
+            if (hrefs.empty())
+                return static_stac_catalogue_failure(info, options, "group catalogue " + cell.group, url,
+                                                     reply, "it lists no cells");
+            for (const std::string& href : hrefs)
+            {
+                const std::string name = fetch_detail::stac_relative_link_name(href);
+                if (!name.empty()) listed.insert(name);
+            }
+        }
+    }
+    std::vector<fetch_detail::gem15_cell> present;
+    std::vector<std::string> absent;
+    for (const auto& cell : cells)
+    {
+        if (listed.count(cell.id)) present.push_back(cell);
+        else absent.push_back(cell.id);
+    }
+
+    // ---- 4. no listed cell in the area (not the padding): no data here ----
+    auto names_of = [](const std::vector<std::string>& ids) {
+        std::string out;
+        for (const std::string& id : ids) out += (out.empty() ? "" : ", ") + id;
+        return out;
+    };
+    bool any_in_box = false;
+    for (const auto& cell : present)
+        if (cell.lon_sw < options.east && cell.lon_sw + 1 > options.west &&
+            cell.lat_sw < options.north && cell.lat_sw + 1 > options.south)
+            any_in_box = true;
+    if (!any_in_box)
+    {
+        std::vector<std::string> ids;
+        for (const auto& cell : cells) ids.push_back(cell.id);
+        return make_error("lsdtt::fetch_dem: no GEM-15 data in this area: cell(s) " +
+                          names_of(ids) + (present.empty() ? std::string(" are")
+                                                           : std::string(" lying in it are")) +
+                          " not listed in the GEM-15 v1.1 catalogue (coverage: " +
+                          info.coverage_text + ")");
+    }
+
+    // ---- 5. each listed cell's Item: the asset href and the CRS ----
+    std::vector<std::string> paths;
+    std::string latest_updated;
+    for (const auto& cell : present)
+    {
+        const std::string url = root + "/" + cell.group + "/" + cell.id + "/" + cell.id + ".json";
+        const lsdtt_http_probe_result reply = request(url);
+        if (reply.transport_ok && reply.http_status == 404)
+            return static_stac_stale_link(info, options, "cell " + cell.id +
+                                          " is listed in group catalogue " + cell.group +
+                                          " but its Item", url, 404,
+                                          "HTTP 404 (the catalogue lists a cell whose Item does "
+                                          "not exist)");
+        if (!readable(reply))
+            return static_stac_catalogue_failure(info, options, "Item of cell " + cell.id, url,
+                                                 reply, reply.truncated ? "body too long" : "");
+        fetch_detail::stac_single_item item;
+        std::string error;
+        bool parsed = false;
+        {
+            quiet_gdal_errors quiet;
+            parsed = fetch_detail::parse_stac_single_item(reply.body_head, model, item, error);
+        }
+        if (!parsed)
+            return static_stac_catalogue_failure(info, options, "Item of cell " + cell.id, url,
+                                                 reply, error);
+        if (info.allowed_asset_prefix.empty() ||
+            item.href.compare(0, info.allowed_asset_prefix.size(), info.allowed_asset_prefix) != 0)
+            return static_stac_stale_link(info, options,
+                                          "the " + model + " asset of cell " + cell.id, item.href,
+                                          reply.http_status,
+                                          "the Item points outside " +
+                                          mask_url_query(info.allowed_asset_prefix) +
+                                          " (from " + mask_url_query(url) + ")");
+        if (item.updated > latest_updated) latest_updated = item.updated;
+        const bool remote = item.href.rfind("https://", 0) == 0 || item.href.rfind("http://", 0) == 0;
+        paths.push_back(remote ? "/vsicurl/" + item.href : item.href);
+        result.tiles.push_back(cell.id);
+    }
+
+    // ---- 6. multi-band files (the DSM): band 1 only, staged in /vsimem ----
+    vsimem_staging_guard staging;
+    for (std::string& path : paths)
+    {
+        int n_bands = 0;
+        {
+            quiet_gdal_errors quiet;
+            gdal_dataset_guard probe(GDALOpen(path.c_str(), GA_ReadOnly));
+            if (!probe) continue;   // warp_catalogue_files reports it
+            n_bands = GDALGetRasterCount(probe.get());
+        }
+        if (n_bands <= 1) continue;
+        const std::string vrt = staging.make(info.name + "_band1", ".vrt");
+        std::string error;
+        if (!fetch_detail::stage_band1_vrt(path, vrt, error))
+            return make_error("lsdtt::fetch_dem: " + info.name + ": " + error);
+        path = vrt;
+    }
+
+    // ---- 7. the common warp, then what is NoData inside the listed cells ----
+    std::vector<fetch_detail::stac_item> footprints;
+    for (const auto& cell : present)
+    {
+        fetch_detail::stac_item f;
+        f.bbox[0] = cell.lon_sw; f.bbox[1] = cell.lat_sw;
+        f.bbox[2] = cell.lon_sw + 1.0; f.bbox[3] = cell.lat_sw + 1.0;
+        footprints.push_back(f);
+    }
+    const double coverage = footprint_coverage_percent(options, footprints);
+    if (!absent.empty())
+        result.warnings.push_back(std::to_string(absent.size()) + " GEM-15 cell(s) touched by "
+                                  "this area are not in the catalogue (no data there; they are "
+                                  "NoData in the output): " + names_of(absent));
+    result.provenance.push_back({"LSDTT_SOURCE_DATASET", info.data_version});
+    result.provenance.push_back({"LSDTT_SOURCE_ITEMS_UPDATED", latest_updated});
+    result.provenance.push_back({"LSDTT_SOURCE_CELLS_ABSENT",
+                                 std::to_string(absent.size()) +
+                                 (absent.empty() ? std::string() : " (" + names_of(absent) + ")")});
+
+    lsdtt_fetch_result written = warp_catalogue_files(options, info, res, model, paths, out_path,
+                                                      result, coverage);
+    if (!written.ok) return written;
+    std::int64_t inside = 0, missing = 0;
+    if (nodata_inside_cells(written.path, present, inside, missing) && missing > 0)
+        written.warnings.push_back(
+            format_double(100.0 * static_cast<double>(missing) / static_cast<double>(inside), 2) +
+            " % (" + std::to_string(missing) + " of " + std::to_string(inside) + ") of the output "
+            "cells inside the listed GEM-15 cells are NoData: GEM-15 masks water bodies, salt pans, snow and ice, and some dense forest. "
+            "Holes that do not touch the DEM edge can be filled with lsdtt-raster-preprocessing "
+            "(interior_nodata_method: fill)");
+    return written;
+}
+
 // The catalogue path: discover the source files, warp straight from them onto
 // the snapped target grid, check the result, stamp its provenance.
 lsdtt_fetch_result fetch_catalogue_source(const lsdtt_fetch_options& options,
@@ -3834,6 +4489,8 @@ lsdtt_fetch_result fetch_catalogue_source(const lsdtt_fetch_options& options,
         return fetch_grid_source(options, info, res, model, out_path, result);
     if (!info.xyz_layers.empty())
         return fetch_xyz_source(options, info, res, model, out_path, result);
+    if (!info.static_stac_root.empty())
+        return fetch_static_stac_source(options, info, res, model, out_path, result);
 
     // ---- discovery: STAC search, following rel=next ----
     std::vector<fetch_detail::stac_item> items;
@@ -3851,12 +4508,14 @@ lsdtt_fetch_result fetch_catalogue_source(const lsdtt_fetch_options& options,
             if (!http_request_body(url, body, options.http_timeout_seconds,
                                    options.http_max_retry, response, error))
             {
-                return make_skip("lsdtt::fetch_dem: " + info.name + " search failed: " + error);
+                return fetch_detail::diagnose_link_failure(info, options, make_skip(
+                    "lsdtt::fetch_dem: " + info.name + " search failed: " + error));
             }
             if (!fetch_detail::parse_stac_items(response, asset_key, items, missing_asset,
                                                 next_href, next_body, error, res))
             {
-                return make_skip("lsdtt::fetch_dem: " + info.name + ": " + error);
+                return fetch_detail::diagnose_link_failure(info, options, make_skip(
+                    "lsdtt::fetch_dem: " + info.name + ": " + error));
             }
             if (next_href.empty()) break;
             if (options.max_tiles > 0 &&
@@ -3875,10 +4534,12 @@ lsdtt_fetch_result fetch_catalogue_source(const lsdtt_fetch_options& options,
     if (info.stac_latest_per_tile) items = fetch_detail::latest_stac_item_per_tile(items);
     if (items.empty())
     {
-        return make_error("lsdtt::fetch_dem: no " + info.name + " data at " +
-                          list_of({res}) + " m intersects this area (resolutions "
-                          "found: " + (gsds.empty() ? std::string("none") : list_of(gsds)) +
-                          " m; coverage: " + info.coverage_text + ")");
+        // An empty search is also what a renamed collection returns.
+        return fetch_detail::diagnose_link_failure(info, options, make_error(
+            "lsdtt::fetch_dem: no " + info.name + " data at " + list_of({res}) +
+            " m intersects this area (resolutions found: " +
+            (gsds.empty() ? std::string("none") : list_of(gsds)) +
+            " m; coverage: " + info.coverage_text + ")"));
     }
     if (options.max_tiles > 0 && static_cast<int>(items.size()) > options.max_tiles)
     {
@@ -3905,7 +4566,8 @@ lsdtt_fetch_result fetch_catalogue_source(const lsdtt_fetch_options& options,
         if (!pc_collection_token(info.stac_collection, options.http_timeout_seconds,
                                  options.http_max_retry, token, error))
         {
-            return make_skip("lsdtt::fetch_dem: " + info.name + ": " + error);
+            return fetch_detail::diagnose_link_failure(info, options,
+                                         make_skip("lsdtt::fetch_dem: " + info.name + ": " + error));
         }
     }
     std::vector<std::string> paths;
@@ -3976,8 +4638,12 @@ lsdtt_fetch_result warp_catalogue_files(const lsdtt_fetch_options&      options,
         if (d == nullptr)
         {
             close_all();
-            return make_skip("lsdtt::fetch_dem: could not open " + info.name +
-                             " source file " + name + " -- the host may be unreachable");
+            // Link fine: the catalogue lists a file that is not there (D10).
+            return fetch_detail::diagnose_link_failure(
+                info, options,
+                make_skip("lsdtt::fetch_dem: could not open " + info.name + " source file " +
+                          name + " -- the host may be unreachable"),
+                fetch_detail::link_fine_rule::listed_file_missing, paths[i]);
         }
         std::string unit;
         if (!vertical_units_are_metres(d, unit))
@@ -4012,12 +4678,18 @@ lsdtt_fetch_result warp_catalogue_files(const lsdtt_fetch_options&      options,
     if (!(valid > 0.0))
     {
         VSIUnlink(written.path.c_str());
+        if (!info.static_stac_root.empty())
+            return make_error("lsdtt::fetch_dem: the " + info.name + " output has no valid "
+                              "cells: the area is listed in the GEM-15 catalogue but masked "
+                              "in GEM-15 (water, salt pan, snow/ice or dense forest), not a "
+                              "gap in its coverage");
         return make_error("lsdtt::fetch_dem: the " + info.name + " output has no valid "
                           "cells; the area may lie in a gap of its coverage (" +
                           info.coverage_text + ")");
     }
 
-    if (valid < 99.95)
+    // Static-STAC sources report NoData inside their listed cells themselves.
+    if (valid < 99.95 && info.static_stac_root.empty())
     {
         written.warnings.push_back(format_double(100.0 - valid, 1) + " % of the output "
                                    "cells are NoData (outside " + info.name +
@@ -4131,7 +4803,8 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
         return make_error("lsdtt::fetch_dem: " + error);
     }
 
-    if (!http_available())
+    // Never diagnosed: without curl no probe can be made either.
+    if (!http_available() || simulate_no_http())
     {
         return make_skip(
             "lsdtt::fetch_dem: this GDAL build has no HTTP support (built "
@@ -4232,10 +4905,9 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
                                 download_error))
         {
             // download_error is already masked. Never interpolate `url` here.
-            // Passing the byte limit is the user's limit, not the network.
-            if (download_error.find("max_download_megabytes") != std::string::npos)
-                return make_error("lsdtt::fetch_dem: " + download_error);
-            return make_skip("lsdtt::fetch_dem: " + download_error);
+            // Auth and quota failures keep their text (the CLI's keyless
+            // fallback matches it) and are never diagnosed.
+            return fetch_detail::opentopography_download_failure(options, download_error);
         }
 
         gdal_dataset_guard downloaded;
@@ -4282,8 +4954,10 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
                 return make_error("lsdtt::fetch_dem: " + search_error);
             // Any failure here is "data not obtainable right now" from the
             // caller's point of view, so skip rather than fail: an offline
-            // machine and an empty search look the same to a test.
-            return make_skip("lsdtt::fetch_dem: " + search_error);
+            // machine and an empty search look the same to a test. A
+            // renamed collection also searches empty: diagnosed.
+            return fetch_detail::diagnose_link_failure(dem_source_info(options.source), options,
+                                         make_skip("lsdtt::fetch_dem: " + search_error));
         }
 
         pc_urls.reserve(signed_hrefs.size());
@@ -4357,7 +5031,16 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
         }
         msg << "] -- the host may be unreachable, or the bounding box may lie "
                "outside Copernicus GLO-30 coverage";
-        return make_skip(msg.str());
+        // Link fine: for cop30_aws the tiles do not exist (open ocean).
+        std::string tile_list;
+        for (const std::string& tile : result.tiles)
+            tile_list += (tile_list.empty() ? "" : ", ") + tile;
+        const bool cop30 = options.source == lsdtt_dem_source::cop30_aws;
+        return fetch_detail::diagnose_link_failure(dem_source_info(options.source), options,
+                                     make_skip(msg.str()),
+                                     cop30 ? fetch_detail::link_fine_rule::cop30_no_tiles_here
+                                           : fetch_detail::link_fine_rule::keep_original,
+                                     tile_list);
     }
 
     // ---------------------------------------------------------------------
@@ -4385,9 +5068,10 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
         GDALTranslateOptionsFree(cut_opts);
         if (!cut || usage_error != CE_None)
         {
-            return make_skip(
-                "lsdtt::fetch_dem: windowed read failed -- the connection may "
-                "have dropped mid-transfer");
+            return fetch_detail::diagnose_link_failure(
+                dem_source_info(options.source), options,
+                make_skip("lsdtt::fetch_dem: windowed read failed -- the connection may "
+                          "have dropped mid-transfer"));
         }
     }
     source.reset();
@@ -4543,6 +5227,217 @@ lsdtt_fetch_result fetch_detail::warp_catalogue_files(const lsdtt_fetch_options&
                                          resolved_source_resolution(options, info),
                                          resolved_surface_model(options, info),
                                          paths, out_path, result, 100.0);
+}
+
+fetch_detail::static_stac_request_hook fetch_detail::set_static_stac_request_hook(
+    static_stac_request_hook hook)
+{
+    static_stac_request_hook previous = static_stac_hook();
+    static_stac_hook() = std::move(hook);
+    return previous;
+}
+
+
+double fetch_detail::static_stac_download_megabytes(const lsdtt_fetch_options&   options,
+                                                    const lsdtt_dem_source_info& info,
+                                                    int                          target_epsg)
+{
+    const std::string model = resolved_surface_model(options, info);
+    double bytes_per_cell = 4.0;
+    for (const auto& entry : info.static_stac_bytes_per_cell_by_model)
+        if (entry.first == model) bytes_per_cell = entry.second;
+    const double read_res = effective_read_resolution(resolved_source_resolution(options, info),
+                                                      options.grid_spacing);
+    const double block = k_gem15_block_pixels * read_res;
+
+    const fetch_extent area = output_area_wgs84(options, target_epsg);
+    double blocks = 0.0;
+    for (const gem15_cell& cell :
+         gem15_cells_for_box(area.x_min, area.y_min, area.x_max, area.y_max))
+    {
+        // The file is larger than its cell (NaN padding); 0.5 degrees stands
+        // in for it, so a box near a cell edge counts blocks of both files.
+        const fetch_extent clip{std::max(area.x_min, cell.lon_sw - 0.5),
+                                std::max(area.y_min, cell.lat_sw - 0.5),
+                                std::min(area.x_max, cell.lon_sw + 1.5),
+                                std::min(area.y_max, cell.lat_sw + 1.5)};
+        if (!(clip.x_max > clip.x_min && clip.y_max > clip.y_min)) continue;
+        const int zone_epsg = utm_epsg_for_point(cell.lon_sw + 0.5, cell.lat_sw + 0.5);
+        const fetch_extent e = densified_envelope(clip, 4326, zone_epsg);
+        const double nx = std::ceil(e.x_max / block) - std::floor(e.x_min / block);
+        const double ny = std::ceil(e.y_max / block) - std::floor(e.y_min / block);
+        blocks += std::max(0.0, nx) * std::max(0.0, ny);
+    }
+    return estimate_download_megabytes(
+        blocks * k_gem15_block_pixels * static_cast<double>(k_gem15_block_pixels), bytes_per_cell);
+}
+
+
+bool fetch_detail::stage_band1_vrt(const std::string& src, const std::string& vrt_path,
+                                   std::string& error)
+{
+    gdal_dataset_guard source;
+    {
+        quiet_gdal_errors quiet;
+        source.reset(GDALOpen(src.c_str(), GA_ReadOnly));
+    }
+    if (!source)
+    {
+        error = "could not open " + mask_url_query(src) + " to select band 1";
+        return false;
+    }
+    gdal_string_list_guard args;
+    for (const char* a : {"-b", "1", "-of", "VRT"}) args.add(a);
+    GDALTranslateOptions* opts = GDALTranslateOptionsNew(args.get(), nullptr);
+    if (opts == nullptr)
+    {
+        error = "GDALTranslateOptionsNew failed";
+        return false;
+    }
+    int usage_error = CE_None;
+    gdal_dataset_guard vrt(GDALTranslate(vrt_path.c_str(), source.get(), opts, &usage_error));
+    GDALTranslateOptionsFree(opts);
+    if (!vrt || usage_error != CE_None)
+    {
+        vrt.reset();
+        VSIUnlink(vrt_path.c_str());
+        error = "could not select band 1 of " + mask_url_query(src);
+        return false;
+    }
+    return true;   // closing the guard writes the VRT
+}
+
+
+lsdtt_fetch_result fetch_detail::fetch_static_stac_source(const lsdtt_fetch_options&   options,
+                                                          const lsdtt_dem_source_info& info,
+                                                          const std::string&           out_path)
+{
+    std::string error;
+    if (!validate_options(options, error)) return make_error("lsdtt::fetch_dem: " + error);
+    if (info.static_stac_root.empty())
+        return make_error("lsdtt::fetch_dem: " + info.name + " has no static STAC catalogue");
+    lsdtt_fetch_result result;
+    result.epsg = options.target_epsg > 0
+                ? options.target_epsg
+                : utm_epsg_for_point(0.5 * (options.west + options.east),
+                                     0.5 * (options.south + options.north));
+    result.grid_spacing = options.grid_spacing;
+    return ::lsdtt::fetch_static_stac_source(options, info, resolved_source_resolution(options, info),
+                                             resolved_surface_model(options, info), out_path,
+                                             result);
+}
+
+lsdtt_link_probe_spec fetch_detail::link_probe_for_fetch(const lsdtt_dem_source_info& info,
+                                                         const lsdtt_fetch_options&   options)
+{
+    for (const auto& entry : link_probe_overrides())
+        if (entry.first == info.id) return entry.second;
+    lsdtt_link_probe_spec spec = dem_source_link_probe(info);
+    if (spec.kind != lsdtt_link_probe_kind::json_id || spec.url.empty()) return spec;
+    // A renamed collection is a stale link: probe the one the fetch uses.
+    std::string collection;
+    if (info.id == lsdtt_dem_source::planetary_computer)
+        collection = options.pc_collection;
+    else if (!info.stac_search_url.empty())
+        collection = catalogue_stac_collection(info, resolved_source_resolution(options, info));
+    if (!collection.empty())
+    {
+        spec.url = spec.url.substr(0, spec.url.rfind('/') + 1) + collection;
+        spec.expected = collection;
+    }
+    return spec;
+}
+
+std::string fetch_detail::link_stale_message(const lsdtt_dem_source_info&    info,
+                                             const lsdtt_fetch_options&      options,
+                                             const lsdtt_link_diagnosis&     diagnosis,
+                                             const std::vector<std::string>& extra_lines,
+                                             bool                            void_fill_secondary)
+{
+    // What was being downloaded, from the row and the resolved options.
+    std::string product;
+    const std::string model = resolved_surface_model(options, info);
+    if (!model.empty())
+        product = "surface model " + model;
+    else if (info.id == lsdtt_dem_source::opentopography)
+        product = "dataset " + options.ot_dem_type;
+    else if (info.id == lsdtt_dem_source::planetary_computer)
+        product = "collection " + options.pc_collection;
+    const double res = resolved_source_resolution(options, info);
+    if (res > 0.0) product += (product.empty() ? "" : ", ") + list_of({res}) + " m";
+
+    std::string response = diagnosis.reason;
+    if (response.empty())
+    {
+        if (diagnosis.http_status > 0)
+            response = "HTTP " + std::to_string(diagnosis.http_status);
+        else if (!diagnosis.transport_error.empty())
+            response = "no reply: " + diagnosis.transport_error;
+    }
+    if (diagnosis.provider_maybe_down ||
+        (diagnosis.http_status >= 500 && diagnosis.http_status < 600))
+        response += " (the provider may be temporarily down)";
+
+    std::ostringstream m;
+    m << "the download link for this data product does not appear to be working, "
+         "please check with the provider.\n"
+      << "  You were trying to download"
+      << (void_fill_secondary ? " (as the void-fill secondary)" : "") << ": " << info.title
+      << " (" << info.name << "),\n"
+      << "    " << product << (product.empty() ? "" : ", ") << "from " << info.provider << "\n"
+      << "  Link tested: " << masked_link_url(diagnosis.tested_url, options);
+    if (!response.empty())
+        m << "\n  Response: " << mask_secret(response, options.api_key);
+    if (!diagnosis.reference_host_answered.empty())
+        m << "\n  Other hosts answered, so your connection works; a firewall or proxy blocking "
+          << link_url_host(diagnosis.tested_url) << " would look the same.";
+    for (const std::string& line : extra_lines)
+        m << "\n  " << mask_secret(line, options.api_key);
+    return m.str();
+}
+
+lsdtt_fetch_result fetch_detail::diagnose_link_failure(const lsdtt_dem_source_info& info,
+                                                       const lsdtt_fetch_options&   options,
+                                                       const lsdtt_fetch_result&    original,
+                                                       link_fine_rule               if_fine,
+                                                       const std::string&           detail)
+{
+    return diagnose_link_failure_impl(info, options, original, if_fine, detail);
+}
+
+lsdtt_fetch_result fetch_detail::opentopography_download_failure(
+    const lsdtt_fetch_options& options, const std::string& download_error)
+{
+    // Passing the byte limit is the user's limit, not the network.
+    if (download_error.find("max_download_megabytes") != std::string::npos)
+        return make_error("lsdtt::fetch_dem: " + download_error);
+    const lsdtt_fetch_result skip = make_skip("lsdtt::fetch_dem: " + download_error);
+    if (opentopography_auth_or_quota(download_error)) return skip;
+    return diagnose_link_failure_impl(dem_source_info(lsdtt_dem_source::opentopography),
+                                      options, skip, link_fine_rule::keep_original, "");
+}
+
+lsdtt_link_prober fetch_detail::set_link_prober(lsdtt_link_prober prober)
+{
+    lsdtt_link_prober previous = link_prober_hook();
+    link_prober_hook() = std::move(prober);
+    return previous;
+}
+
+std::vector<std::pair<lsdtt_dem_source, lsdtt_link_probe_spec>>
+fetch_detail::set_link_probe_overrides(
+    std::vector<std::pair<lsdtt_dem_source, lsdtt_link_probe_spec>> overrides)
+{
+    auto previous = link_probe_overrides();
+    link_probe_overrides() = std::move(overrides);
+    return previous;
+}
+
+bool fetch_detail::set_simulate_no_http(bool simulate)
+{
+    const bool previous = simulate_no_http();
+    simulate_no_http() = simulate;
+    return previous;
 }
 
 // -----------------------------------------------------------------------------

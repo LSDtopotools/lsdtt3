@@ -11334,6 +11334,14 @@ add_test(NAME unit_raster_fetch
          COMMAND lsdtt-test-raster-fetch --offline --data-dir=${CMAKE_CURRENT_SOURCE_DIR}/data/bounds)
 lsdtt_set_tests_properties(unit_raster_fetch PROPERTIES LABELS "fetch")
 
+# Link health (lsdtt_http_fetch): stale link vs offline, from canned probe
+# replies, plus real GDAL replies from a loopback server. No network.
+add_executable(lsdtt-test-link-health cpp/test_link_health.cpp)
+target_link_libraries(lsdtt-test-link-health PRIVATE lsdtt3_core)
+target_include_directories(lsdtt-test-link-health PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
+add_test(NAME unit_fetch_link_health COMMAND lsdtt-test-link-health)
+lsdtt_set_tests_properties(unit_fetch_link_health PROPERTIES LABELS "fetch")
+
 add_executable(lsdtt-test-dem-grouping cpp/test_dem_grouping.cpp)
 target_link_libraries(lsdtt-test-dem-grouping PRIVATE lsdtt3_core)
 target_include_directories(lsdtt-test-dem-grouping PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
@@ -11428,6 +11436,18 @@ if(LSDTT_ENABLE_NETWORK_TESTS)
     lsdtt_set_tests_properties(network_raster_fetch
         PROPERTIES LABELS "network;fetch" SKIP_RETURN_CODE 77)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/fetch_test_output)
+
+    # Every DEM source's download link answers with the body it should
+    # (lsdtt-fetch-raster run_source_link_check). A source that is not fine is
+    # checked once more on its own before the test fails; with no source
+    # answering at all (offline) the test is skipped.
+    add_test(NAME network_raster_fetch_source_links
+             COMMAND ${CMAKE_COMMAND}
+                 "-DEXE=$<TARGET_FILE:lsdtt-fetch-raster>"
+                 "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/network_raster_fetch_source_links"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_source_link_check.cmake")
+    lsdtt_set_tests_properties(network_raster_fetch_source_links PROPERTIES
+        LABELS "network;fetch" SKIP_REGULAR_EXPRESSION "LINK CHECK SKIPPED")
 endif()
 
 # Arguments: output dir, Stone sentinel, LSDn sentinel (a SEPARATE file with its

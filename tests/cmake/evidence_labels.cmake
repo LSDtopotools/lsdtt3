@@ -471,6 +471,9 @@ lsdtt_evidence(smoke_flat_resolution_real_terrain_routing system smoke property)
 # network_* CLI runs: the harness flags give smoke and the size/minimum checks.
 # network_raster_fetch is a C++ driver calling the fetch routines in process.
 lsdtt_evidence(network_raster_fetch unit smoke property metamorphic characterisation)
+# network_raster_fetch_source_links runs the CLI's run_source_link_check: every
+# source's probe returns the body its endpoint serves.
+lsdtt_evidence(network_raster_fetch_source_links system smoke property)
 
 # Configure, banners, conventions, packaging
 lsdtt_evidence(configure_contract_native_default system conformance)
@@ -810,6 +813,7 @@ lsdtt_evidence(unit_fluvial_surfaces_band_then_label unit exact_solution propert
 lsdtt_evidence(unit_fluvial_surface_threshold_selection unit exact_solution)
 lsdtt_evidence(unit_basin_outline_metrics unit exact_solution)
 lsdtt_evidence(unit_raster_fetch unit exact_solution negative)
+lsdtt_evidence(unit_fetch_link_health unit exact_solution negative)  # hand-built truth table + loopback replies
 lsdtt_evidence(unit_dem_grouping unit exact_solution)
 lsdtt_evidence(unit_fetch_lithology unit exact_solution)
 lsdtt_evidence(unit_fetch_erosion_rates unit exact_solution)

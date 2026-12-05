@@ -18,7 +18,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace lsdtt
 {
@@ -80,5 +82,139 @@ lsdtt_http_probe_result http_probe(const std::string&                url,
 // and 200 otherwise. 0 when curl_status != 0 and err_buf has no HTTP code (a
 // transport failure). Pure; exposed for the offline tests.
 int http_status_from_gdal_result(int curl_status, const char* err_buf, bool has_content_range);
+
+// =============================================================================
+// Link health: is a download link stale, or is the user offline?
+//
+// A fetch that fails may mean the provider moved or removed the data (a stale
+// link: the catalogue must change) or that the network is down (offline:
+// nothing to fix). One small keyless probe of the provider, plus probes of
+// reference hosts run by other providers, tell the two apart:
+//
+//   fine        the provider probe returned the body the endpoint serves
+//   not_judged  the provider answered 401, 403, 407 or 429 (keys, proxies,
+//               throttling); no reference is consulted
+//   stale       the provider probe failed (404, 410, any other 4xx, a 5xx that
+//               persists after one retry, a transport failure, or a 200/206
+//               whose body is wrong: HTML, a storage <Error>, a JSON with
+//               another id, capabilities without the coverage, a wrong magic
+//               number) WHILE a reference host returned a valid body
+//   offline     the same failures with no reference giving a valid body
+//
+// References count only on a valid body, not on a 200, so a captive portal
+// (every host answers 200 HTML) reads as offline, not stale.
+//
+// Shared by every fetch module (raster, lithology, erosion rates, river
+// lines). Probes never carry a key, a query identifying the user or a custom
+// user agent.
+// =============================================================================
+
+// How a probe reply is judged (link_probe_body_valid).
+//   json_id          a JSON object whose top-level "id" equals `expected`
+//                    (a STAC collection or catalogue)
+//   xml_capabilities an OGC capabilities document (not an exception report)
+//                    listing `expected` as an element value, e.g.
+//                    <wcs:CoverageId>dtm_05m</wcs:CoverageId> or <name>..</name>
+//   range_bytes      the head of a binary file, whose magic number matches
+//                    `expected`: "tiff" (classic or BigTIFF) or "png"
+//   sentinel_object  a fixed object whose existence is the test (e.g. a grid
+//                    bucket's grid_sentinel_key or a published API document):
+//                    any non-empty body that is not HTML and not a storage
+//                    <Error>; `expected` "" checks nothing more, "tiff" or
+//                    "png" checks the magic number, anything else is a literal
+//                    that must appear in the body read
+enum class lsdtt_link_probe_kind { json_id, xml_capabilities, range_bytes, sentinel_object };
+
+struct lsdtt_link_probe_spec
+{
+    std::string           url;              // keyless, no secrets, ever
+    lsdtt_link_probe_kind kind = lsdtt_link_probe_kind::json_id;
+    std::string           expected;         // see lsdtt_link_probe_kind
+    std::int64_t          range_bytes = 0;  // > 0: "Range: bytes=0-(range_bytes-1)"
+    std::size_t           max_body_bytes = 65536;  // most of the body kept and judged
+};
+
+// "json_id", "xml_capabilities", "range_bytes", "sentinel_object".
+std::string link_probe_kind_name(lsdtt_link_probe_kind kind);
+
+// Why `reply` is not the body `spec`'s endpoint serves, as short factual text
+// ("HTML body", "storage error NoSuchKey", "JSON id is 'a', expected 'b'",
+// "not a TIFF", ...); empty when the reply is a 200 or 206 with a valid body.
+// For a non-2xx or no reply: "HTTP <n>" or "no reply". Pure.
+std::string link_probe_body_problem(const lsdtt_link_probe_spec&   spec,
+                                    const lsdtt_http_probe_result& reply);
+
+// link_probe_body_problem(spec, reply).empty(). Pure.
+bool link_probe_body_valid(const lsdtt_link_probe_spec&   spec,
+                           const lsdtt_http_probe_result& reply);
+
+enum class lsdtt_link_outcome { fine, stale, offline, not_judged };
+
+// "fine", "stale", "offline", "not_judged".
+std::string link_outcome_name(lsdtt_link_outcome outcome);
+
+struct lsdtt_link_diagnosis
+{
+    lsdtt_link_outcome outcome = lsdtt_link_outcome::offline;
+    int                http_status = 0;        // the provider's final reply; 0 without one
+    std::string        transport_error;        // the provider's, when it had no reply
+    bool               provider_maybe_down = false;  // the final reply was a 5xx
+                                                     // (after the retry, when one was made)
+    std::string        reason;                 // "HTTP 404", "HTTP 200 but HTML body", ...
+    std::string        tested_url;             // raw; callers mask it before logging
+    std::string        reference_host_answered;  // host of the first reference with a
+                                                 // valid body; empty if none
+};
+
+// A reference host's probe and the reply it got.
+struct lsdtt_link_reference_reply
+{
+    lsdtt_link_probe_spec   spec;
+    lsdtt_http_probe_result reply;
+};
+
+// The pure classifier (the rules above). `reply` is the provider's first
+// probe; `retry`, if not null, the second probe made because the first was a
+// 5xx (it then decides the outcome; it is ignored after any other first
+// reply). `references` are consulted in order; one on the provider's own host
+// is skipped, and the first valid body decides. References are ignored when
+// the outcome is fine or not_judged.
+lsdtt_link_diagnosis classify_link_probe(const lsdtt_link_probe_spec&                   provider,
+                                         const lsdtt_http_probe_result&                 reply,
+                                         const lsdtt_http_probe_result*                 retry,
+                                         const std::vector<lsdtt_link_reference_reply>& references);
+
+// The reference hosts, in the order they are consulted: the GEM-15 STAC
+// catalogue on storage.googleapis.com (json_id), a Copernicus GLO-30 tile head
+// on the AWS bucket (range_bytes, 4096 bytes), and the Planetary Computer STAC
+// root (json_id). Each from a different provider and a different host.
+std::vector<lsdtt_link_probe_spec> link_reference_hosts();
+
+// Probe request options: 5 s connect, 15 s total, no retry (the classifier's
+// one 5xx retry is the only one), GDAL's default user agent.
+lsdtt_http_request_options link_probe_request_options();
+
+// The lower-cased host of a URL ("https://User@Host:8080/x" -> "host"); empty
+// if there is none. Pure.
+std::string link_url_host(const std::string& url);
+
+// Makes one probe. The default is http_probe; tests inject canned replies and
+// count calls.
+using lsdtt_link_prober = std::function<lsdtt_http_probe_result(
+    const std::string& url, const lsdtt_http_request_options& opts,
+    std::int64_t range_bytes, std::size_t max_body_bytes)>;
+
+// Probes the provider; probes it once more only after a 5xx (2 s later with
+// the real prober); if the result is neither fine nor not_judged, probes the
+// reference hosts in order (skipping any on the provider's host), stopping at
+// the first valid body; then classifies. With every host reachable this is
+// one request when the link is fine. Never throws.
+lsdtt_link_diagnosis diagnose_link(const lsdtt_link_probe_spec& provider,
+                                   const lsdtt_link_prober&     prober = {});
+
+// As diagnose_link, with the reference hosts given (tests).
+lsdtt_link_diagnosis diagnose_link(const lsdtt_link_probe_spec&              provider,
+                                   const std::vector<lsdtt_link_probe_spec>& references,
+                                   const lsdtt_link_prober&                  prober);
 
 } // namespace lsdtt

@@ -12,6 +12,7 @@
 #include <cpl_conv.h>
 #include <cpl_error.h>
 #include <cpl_http.h>
+#include <cpl_multiproc.h>   // CPLSleep (the 5xx retry)
 #include <cpl_string.h>
 
 #include "lsdtt_gdal_init.hpp"
@@ -21,6 +22,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 
 namespace lsdtt
 {
@@ -190,6 +192,391 @@ lsdtt_http_probe_result http_probe(const std::string&                url,
     }
     CPLHTTPDestroyResult(response);
     return result;
+}
+
+// =============================================================================
+// Link health
+// =============================================================================
+
+namespace
+{
+
+std::string lower_copy(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+bool is_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+// Index of the first character after a UTF-8 byte-order mark and whitespace.
+std::size_t first_content(const std::string& s)
+{
+    std::size_t i = 0;
+    if (s.compare(0, 3, "\xEF\xBB\xBF") == 0) i = 3;
+    while (i < s.size() && is_space(s[i])) ++i;
+    return i;
+}
+
+// An HTML page (captive portals, error pages, landing pages) rather than data.
+bool looks_like_html(const std::string& body)
+{
+    const std::string head = lower_copy(body.substr(first_content(body), 1024));
+    if (head.rfind("<!doctype html", 0) == 0 || head.rfind("<html", 0) == 0 ||
+        head.rfind("<head", 0) == 0 || head.rfind("<body", 0) == 0)
+        return true;
+    // XHTML behind an XML declaration.
+    return head.rfind("<?xml", 0) == 0 && head.find("<html") != std::string::npos;
+}
+
+// The <Code> of an object-store error document (S3 and GCS NoSuchKey,
+// AccessDenied; Azure BlobNotFound); empty if the body is not one.
+std::string storage_error_code(const std::string& body)
+{
+    const std::size_t start = first_content(body);
+    if (start >= body.size() || body[start] != '<') return "";
+    const std::string head = body.substr(start, 4096);
+    const std::size_t err = head.find("<Error>");
+    if (err == std::string::npos) return "";
+    const std::size_t code = head.find("<Code>", err);
+    if (code == std::string::npos) return "error";
+    const std::size_t from = code + 6;
+    const std::size_t to = head.find('<', from);
+    return to == std::string::npos ? "error" : head.substr(from, to - from);
+}
+
+// Reads the JSON string starting at s[i] == '"'; leaves i after the closing
+// quote. Simple escapes are unescaped; \uXXXX is kept as written.
+std::string read_json_string(const std::string& s, std::size_t& i)
+{
+    std::string out;
+    ++i;
+    while (i < s.size() && s[i] != '"')
+    {
+        if (s[i] == '\\' && i + 1 < s.size())
+        {
+            const char e = s[i + 1];
+            if (e == 'u') out += "\\u";
+            else out += (e == 'n' ? '\n' : e == 't' ? '\t' : e);
+            i += 2;
+            continue;
+        }
+        out += s[i++];
+    }
+    if (i < s.size()) ++i;
+    return out;
+}
+
+// The top-level "id" of a JSON object, read without a full parser so that a
+// body cut off at max_body_bytes still works when the id comes first (STAC
+// puts it near the top). Nested "id"s are ignored. False if there is none.
+bool json_top_level_id(const std::string& s, std::string& id)
+{
+    std::size_t i = first_content(s);
+    int  depth = 0;
+    char last = 0;   // last structural character outside strings
+    while (i < s.size())
+    {
+        const char c = s[i];
+        if (c == '"')
+        {
+            const bool is_key = depth == 1 && (last == '{' || last == ',');
+            const std::string key = read_json_string(s, i);
+            last = '"';
+            if (!is_key || key != "id") continue;
+            while (i < s.size() && is_space(s[i])) ++i;
+            if (i >= s.size() || s[i] != ':') continue;
+            ++i;
+            while (i < s.size() && is_space(s[i])) ++i;
+            if (i >= s.size() || s[i] != '"') return false;   // non-string id
+            id = read_json_string(s, i);
+            return true;
+        }
+        if (c == '{' || c == '[') ++depth;
+        else if (c == '}' || c == ']') --depth;
+        if (!is_space(c)) last = c;
+        if (depth <= 0 && (c == '}' || c == ']')) return false;
+        ++i;
+    }
+    return false;
+}
+
+// True if `value` appears as a whole element value: ">value<", allowing
+// whitespace inside the tags.
+bool xml_has_element_value(const std::string& body, const std::string& value)
+{
+    if (value.empty()) return false;
+    for (std::size_t at = body.find(value); at != std::string::npos;
+         at = body.find(value, at + 1))
+    {
+        std::size_t before = at;
+        while (before > 0 && is_space(body[before - 1])) --before;
+        std::size_t after = at + value.size();
+        while (after < body.size() && is_space(body[after])) ++after;
+        if (before > 0 && body[before - 1] == '>' && after < body.size() && body[after] == '<')
+            return true;
+    }
+    return false;
+}
+
+// Empty if the body starts with the magic number named by `magic` ("tiff" or
+// "png"); else why not.
+std::string magic_problem(const std::string& body, const std::string& magic)
+{
+    if (magic == "tiff")
+    {
+        const bool ok = body.compare(0, 4, std::string("II*\0", 4)) == 0 ||
+                        body.compare(0, 4, std::string("MM\0*", 4)) == 0 ||
+                        body.compare(0, 4, std::string("II+\0", 4)) == 0 ||
+                        body.compare(0, 4, std::string("MM\0+", 4)) == 0;
+        return ok ? "" : "not a TIFF";
+    }
+    if (magic == "png")
+        return body.compare(0, 8, "\x89PNG\r\n\x1A\n") == 0 ? "" : "not a PNG";
+    return "unknown magic '" + magic + "' in the probe";
+}
+
+bool is_not_judged_status(int status)
+{
+    return status == 401 || status == 403 || status == 407 || status == 429;
+}
+
+} // namespace
+
+std::string link_probe_kind_name(lsdtt_link_probe_kind kind)
+{
+    switch (kind)
+    {
+        case lsdtt_link_probe_kind::json_id:          return "json_id";
+        case lsdtt_link_probe_kind::xml_capabilities: return "xml_capabilities";
+        case lsdtt_link_probe_kind::range_bytes:      return "range_bytes";
+        case lsdtt_link_probe_kind::sentinel_object:  return "sentinel_object";
+    }
+    return "unknown";
+}
+
+std::string link_outcome_name(lsdtt_link_outcome outcome)
+{
+    switch (outcome)
+    {
+        case lsdtt_link_outcome::fine:       return "fine";
+        case lsdtt_link_outcome::stale:      return "stale";
+        case lsdtt_link_outcome::offline:    return "offline";
+        case lsdtt_link_outcome::not_judged: return "not_judged";
+    }
+    return "unknown";
+}
+
+std::string link_probe_body_problem(const lsdtt_link_probe_spec&   spec,
+                                    const lsdtt_http_probe_result& reply)
+{
+    if (!reply.transport_ok) return "no reply";
+    if (reply.http_status != 200 && reply.http_status != 206)
+        return "HTTP " + std::to_string(reply.http_status);
+    const std::string& body = reply.body_head;
+    if (body.empty()) return "empty body";
+    if (looks_like_html(body)) return "HTML body";
+    const std::string store = storage_error_code(body);
+    if (!store.empty()) return "storage error " + store;
+
+    switch (spec.kind)
+    {
+        case lsdtt_link_probe_kind::json_id:
+        {
+            const std::size_t start = first_content(body);
+            if (start >= body.size() || body[start] != '{') return "body is not a JSON object";
+            std::string id;
+            if (!json_top_level_id(body, id))
+                return reply.truncated ? "no JSON id in the first " +
+                                         std::to_string(body.size()) + " bytes"
+                                       : "JSON has no id";
+            if (id != spec.expected) return "JSON id is '" + id + "', expected '" + spec.expected + "'";
+            return "";
+        }
+        case lsdtt_link_probe_kind::xml_capabilities:
+        {
+            if (body.find("ExceptionReport") != std::string::npos) return "OGC exception report";
+            if (body.find("Capabilities") == std::string::npos) return "not a capabilities document";
+            if (!xml_has_element_value(body, spec.expected))
+                return "capabilities lack coverage '" + spec.expected + "'" +
+                       (reply.truncated ? " in the first " + std::to_string(body.size()) + " bytes"
+                                        : std::string());
+            return "";
+        }
+        case lsdtt_link_probe_kind::range_bytes:
+            return magic_problem(body, spec.expected);
+        case lsdtt_link_probe_kind::sentinel_object:
+            if (spec.expected.empty()) return "";
+            if (spec.expected == "tiff" || spec.expected == "png")
+                return magic_problem(body, spec.expected);
+            return body.find(spec.expected) == std::string::npos
+                 ? "body lacks '" + spec.expected + "'" : "";
+    }
+    return "unknown probe kind";
+}
+
+bool link_probe_body_valid(const lsdtt_link_probe_spec&   spec,
+                           const lsdtt_http_probe_result& reply)
+{
+    return link_probe_body_problem(spec, reply).empty();
+}
+
+std::string link_url_host(const std::string& url)
+{
+    std::size_t start = url.find("://");
+    start = start == std::string::npos ? 0 : start + 3;
+    std::size_t end = url.find_first_of("/?#", start);
+    if (end == std::string::npos) end = url.size();
+    std::string authority = url.substr(start, end - start);
+    const std::size_t at = authority.rfind('@');
+    if (at != std::string::npos) authority = authority.substr(at + 1);
+    const std::size_t colon = authority.find(':');
+    if (colon != std::string::npos) authority = authority.substr(0, colon);
+    return lower_copy(authority);
+}
+
+lsdtt_link_diagnosis classify_link_probe(const lsdtt_link_probe_spec&                   provider,
+                                         const lsdtt_http_probe_result&                 reply,
+                                         const lsdtt_http_probe_result*                 retry,
+                                         const std::vector<lsdtt_link_reference_reply>& references)
+{
+    lsdtt_link_diagnosis d;
+    d.tested_url = provider.url;
+
+    // A 5xx is retried once; the retry decides.
+    const bool first_5xx = reply.transport_ok && reply.http_status >= 500 && reply.http_status < 600;
+    const lsdtt_http_probe_result& last = (first_5xx && retry != nullptr) ? *retry : reply;
+
+    d.http_status = last.transport_ok ? last.http_status : 0;
+    if (!last.transport_ok) d.transport_error = last.transport_error;
+
+    const std::string problem = link_probe_body_problem(provider, last);
+    if (problem.empty())
+    {
+        d.outcome = lsdtt_link_outcome::fine;
+        d.reason = "HTTP " + std::to_string(last.http_status);
+        return d;
+    }
+    if (last.transport_ok && is_not_judged_status(last.http_status))
+    {
+        d.outcome = lsdtt_link_outcome::not_judged;
+        d.reason = "HTTP " + std::to_string(last.http_status);
+        return d;
+    }
+
+    if (!last.transport_ok)
+        d.reason = "no reply" + (last.transport_error.empty() ? std::string()
+                                                             : ": " + last.transport_error);
+    else if (last.http_status == 200 || last.http_status == 206)
+        d.reason = "HTTP " + std::to_string(last.http_status) + " but " + problem;
+    else
+        d.reason = problem;   // "HTTP <n>"
+    d.provider_maybe_down = last.transport_ok && last.http_status >= 500 && last.http_status < 600;
+
+    const std::string provider_host = link_url_host(provider.url);
+    for (const lsdtt_link_reference_reply& ref : references)
+    {
+        const std::string host = link_url_host(ref.spec.url);
+        if (host == provider_host) continue;
+        if (link_probe_body_valid(ref.spec, ref.reply))
+        {
+            d.reference_host_answered = host;
+            break;
+        }
+    }
+    d.outcome = d.reference_host_answered.empty() ? lsdtt_link_outcome::offline
+                                                  : lsdtt_link_outcome::stale;
+    return d;
+}
+
+std::vector<lsdtt_link_probe_spec> link_reference_hosts()
+{
+    std::vector<lsdtt_link_probe_spec> refs(3);
+    refs[0].url = "https://storage.googleapis.com/climate-and-sustainability/"
+                  "gem-15_v1.1.0/stac/catalog.json";
+    refs[0].kind = lsdtt_link_probe_kind::json_id;
+    refs[0].expected = "gem-15-catalog";
+
+    refs[1].url = "https://copernicus-dem-30m.s3.amazonaws.com/"
+                  "Copernicus_DSM_COG_10_N46_00_E010_00_DEM/"
+                  "Copernicus_DSM_COG_10_N46_00_E010_00_DEM.tif";
+    refs[1].kind = lsdtt_link_probe_kind::range_bytes;
+    refs[1].expected = "tiff";
+    refs[1].range_bytes = 4096;
+
+    refs[2].url = "https://planetarycomputer.microsoft.com/api/stac/v1/";
+    refs[2].kind = lsdtt_link_probe_kind::json_id;
+    refs[2].expected = "microsoft-pc";
+    return refs;
+}
+
+lsdtt_http_request_options link_probe_request_options()
+{
+    lsdtt_http_request_options o;
+    o.connect_timeout_seconds = 5;
+    o.timeout_seconds = 15;
+    o.max_retry = 0;
+    return o;   // user_agent empty: GDAL's default
+}
+
+lsdtt_link_diagnosis diagnose_link(const lsdtt_link_probe_spec&              provider,
+                                   const std::vector<lsdtt_link_probe_spec>& references,
+                                   const lsdtt_link_prober&                  prober)
+{
+    const bool real = !prober;
+    const lsdtt_link_prober probe = real
+        ? lsdtt_link_prober([](const std::string& url, const lsdtt_http_request_options& opts,
+                               std::int64_t range, std::size_t max_body) {
+              return http_probe(url, opts, range, max_body);
+          })
+        : prober;
+    const lsdtt_http_request_options opts = link_probe_request_options();
+
+    try
+    {
+        const lsdtt_http_probe_result first =
+            probe(provider.url, opts, provider.range_bytes, provider.max_body_bytes);
+        lsdtt_http_probe_result second;
+        const lsdtt_http_probe_result* retry = nullptr;
+        if (first.transport_ok && first.http_status >= 500 && first.http_status < 600)
+        {
+            if (real) CPLSleep(2.0);
+            second = probe(provider.url, opts, provider.range_bytes, provider.max_body_bytes);
+            retry = &second;
+        }
+
+        // Classify without references first: fine and not_judged need none.
+        lsdtt_link_diagnosis d = classify_link_probe(provider, first, retry, {});
+        if (d.outcome == lsdtt_link_outcome::fine || d.outcome == lsdtt_link_outcome::not_judged)
+            return d;
+
+        const std::string provider_host = link_url_host(provider.url);
+        std::vector<lsdtt_link_reference_reply> replies;
+        for (const lsdtt_link_probe_spec& ref : references)
+        {
+            if (link_url_host(ref.url) == provider_host) continue;
+            replies.push_back({ref, probe(ref.url, opts, ref.range_bytes, ref.max_body_bytes)});
+            if (link_probe_body_valid(ref, replies.back().reply)) break;
+        }
+        return classify_link_probe(provider, first, retry, replies);
+    }
+    catch (const std::exception& e)
+    {
+        lsdtt_link_diagnosis d;
+        d.tested_url = provider.url;
+        d.reason = std::string("probe failed: ") + e.what();
+        return d;   // offline: nothing could be judged
+    }
+}
+
+lsdtt_link_diagnosis diagnose_link(const lsdtt_link_probe_spec& provider,
+                                   const lsdtt_link_prober&     prober)
+{
+    return diagnose_link(provider, link_reference_hosts(), prober);
 }
 
 } // namespace lsdtt
