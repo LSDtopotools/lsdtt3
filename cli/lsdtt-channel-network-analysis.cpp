@@ -66,6 +66,7 @@
 #include "../src/cpu/lsdtt_channel_bearing_statistics_cpu.hpp"
 #include "../src/cpu/lsdtt_channel_network_grouping_cpu.hpp"
 #include "../src/cpu/lsdtt_junction_network_cpu.hpp"
+#include "../src/cpu/lsdtt_arcmap_d8_cpu.hpp"
 #include "../src/cpu/lsdtt_lithology_channel_stats_cpu.hpp"
 #include "../src/cpu/lsdtt_lithology_map_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
@@ -368,9 +369,35 @@ int main(int argc, char* argv[])
 
     bool_default_map["write_tokunaga_summary_data"] = false;
     help_map["write_tokunaga_summary_data"] = {"bool","false",
-        "Write Tokunaga pair counts, offset statistics, and fit summary to CSV.",
-        "This is a summary-of-network export, not a geometry export.",
+        "Write Tokunaga order counts, pair counts, offset statistics, and fits to CSV.",
+        "Definitions (Tokunaga 1978; Peckham 1995): a channel of order i ending on a "
+        "channel of order j > i is a side tributary unless it is one of the order j - 1 "
+        "channels that meet at that channel's upstream junction to create it (a lower "
+        "order entering at that junction is a side tributary). N_j = order-j channels; "
+        "N_ij = order-i side tributaries of order-j channels; T_ij = N_ij / N_j; for "
+        "offset k = j - i, mean_t = mean over j of T_{j-k,j} (zeros included) and "
+        "pooled_t = sum N_{j-k,j} / sum N_j. Fits of T_k = a c^(k-1): ols = least "
+        "squares of log mean_t on k - 1; poisson = maximum-likelihood Poisson GLM on "
+        "the (i, j) cells, N_ij ~ Poisson(N_j a c^(j-i-1)), with the standard error of "
+        "log c (exponent_se). Files: <write_fname>_tokunaga_summary_order_counts.csv, "
+        "_pair_counts.csv, _offset_stats.csv, _fit.csv. Channels with truncated basins "
+        "are left out unless tokunaga_reject_nodata_edge_channels is false.",
         "Tokunaga outputs", "switch", ""};
+
+    bool_default_map["tokunaga_reject_nodata_edge_channels"] = true;
+    help_map["tokunaga_reject_nodata_edge_channels"] = {"bool","true",
+        "Leave channels whose basin touches the DEM edge or nodata out of the Tokunaga statistics.",
+        "A channel is complete when no cell of the basin draining to its last pixel "
+        "(the one just above its downstream junction) touches an open ('o' or 'b') "
+        "boundary or a nodata cell; 'n' boundaries are closed and 'p' boundaries wrap. "
+        "An incomplete channel may have the wrong order or be missing side tributaries, "
+        "so it is counted neither as a receiving channel nor as a side tributary. "
+        "Channels that leave the DEM are always incomplete, so on a tile the highest "
+        "orders are usually lost; the order-counts table lists what was left out. Set "
+        "false only for a network known to be whole (for example a synthetic domain "
+        "whose edges are true boundaries). The per-channel outputs carry basin_complete "
+        "and side_tributary columns either way.",
+        "Tokunaga outputs", "param", ""};
 
     // --- Junction area-ratio outputs (complement to Tokunaga) ---
     bool_default_map["write_junction_area_ratio_data"] = false;
@@ -696,6 +723,8 @@ int main(int argc, char* argv[])
     // interior_nodata_method, nodata_fill_method_choice, nodata_fill_max_iter
     lsdtt::declare_interior_nodata_parameters(int_default_map, string_default_map, help_map);
     lsdtt::declare_true_north_bearing_parameters(bool_default_map, help_map);
+    // arcmap_d8_flowdirection_fname: route on a supplied D8 direction raster
+    lsdtt::declare_arcmap_d8_flowdirection_input_parameter(string_default_map, help_map);
 
     if (cli_args.help_requested)
     {
@@ -1456,9 +1485,42 @@ int main(int argc, char* argv[])
     }
 
     // -------------------------------------------------------------------------
+    // Imposed routing (arcmap_d8_flowdirection_fname): read and check the codes
+    // against the DEM's grid and valid cells before any routing work.
+    // -------------------------------------------------------------------------
+    const bool imposed_routing = !sf["arcmap_d8_flowdirection_fname"].empty();
+    lsdtt::lsdtt_imposed_d8_directions imposed;
+    if (imposed_routing)
+    {
+        const std::string dir_path =
+            pp.add_read_path_if_needed(sf["arcmap_d8_flowdirection_fname"]);
+        std::cout << "\n--- Imposed D8 routing ---\n";
+        std::cout << "Flow directions: " << dir_path << " (ArcMap D8 codes)\n";
+        try
+        {
+            lsdtt::lsdtt_data_loader dir_loader;
+            dir_loader.open_raster(dir_path);
+            const lsdtt::lsdtt_raster_cpu dir_raster(dir_loader.read_full());
+            imposed = lsdtt::imposed_d8_directions_from_arcmap_raster(dir_raster, dem);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: arcmap_d8_flowdirection_fname: " << e.what() << "\n";
+            return 1;
+        }
+        std::cout << "Cells with a direction : " << imposed.n_direction_cells << "\n";
+        std::cout << "Cells coded as outlets : " << imposed.n_outlet_cells << "\n";
+        std::cout << "The DEM is not filled: routing follows the imposed directions.\n";
+    }
+
+    // -------------------------------------------------------------------------
     // Step 1 - Ensure DEM is ready for routing
     // -------------------------------------------------------------------------
-    if (!bf["raster_is_filled"])
+    if (imposed_routing)
+    {
+        // Nothing to do: routed_dem is the DEM as read.
+    }
+    else if (!bf["raster_is_filled"])
     {
         std::cout << "\n--- Pit filling ---\n";
         std::cout << "Running fill_pits() with minimum slope "
@@ -1529,6 +1591,8 @@ int main(int argc, char* argv[])
     fi_opts.build_topological_order   = true;
     fi_opts.build_s_vector            = true;
     fi_opts.n_threads                 = ifs["n_threads"];
+    if (imposed_routing)
+        fi_opts.imposed_d8_directions = std::move(imposed.codes);
 
     std::unique_ptr<lsdtt::lsdtt_flow_base> flow;
     try
@@ -2792,6 +2856,8 @@ int main(int argc, char* argv[])
             lsdtt::assign_tokunaga_receiver_channels(
                 strahler_network
             );
+            lsdtt::flag_strahler_channel_basin_completeness(
+                strahler_network, *flow);
         }
         catch (const std::exception& e)
         {
@@ -2888,9 +2954,12 @@ int main(int argc, char* argv[])
             lsdtt::lsdtt_tokunaga_self_similarity_test tokunaga_result;
             try
             {
+                lsdtt::lsdtt_tokunaga_options tok_opts;
+                tok_opts.reject_incomplete_channels =
+                    bf["tokunaga_reject_nodata_edge_channels"];
                 tokunaga_result =
                     lsdtt::analyse_tokunaga_self_similarity(
-                        strahler_network
+                        strahler_network, tok_opts
                     );
             }
             catch (const std::exception& e)
@@ -2898,6 +2967,30 @@ int main(int argc, char* argv[])
                 std::cerr << "FATAL: Tokunaga self-similarity analysis failed: "
                           << e.what() << "\n";
                 return 1;
+            }
+
+            std::cout << "Tokunaga statistics (channels with truncated basins "
+                      << (tokunaga_result.rejected_incomplete_channels ? "left out" : "kept")
+                      << "):\n";
+            std::cout << "  order  channels  incomplete  counted (N_j)\n";
+            for (const auto& oc : tokunaga_result.order_counts)
+            {
+                std::cout << "  " << std::setw(5) << oc.order << std::setw(10) << oc.n_channels
+                          << std::setw(12) << oc.n_incomplete << std::setw(15) << oc.n_used
+                          << "\n";
+            }
+            std::cout << "  creator channels (not side tributaries): "
+                      << tokunaga_result.n_creator_channels << "\n";
+            for (const auto* f : {&tokunaga_result.fit, &tokunaga_result.fit_poisson})
+            {
+                const bool ols = (f == &tokunaga_result.fit);
+                std::cout << "  " << (ols ? "ols    " : "poisson") << " fit: ";
+                if (f->valid)
+                    std::cout << "a = " << f->a << ", c = " << f->c << " (log c "
+                              << f->exponent << " +/- " << f->exponent_se << ", "
+                              << f->n_offsets_used << " offsets)\n";
+                else
+                    std::cout << "not valid (too few offsets with side tributaries)\n";
             }
 
             const std::string output_file =

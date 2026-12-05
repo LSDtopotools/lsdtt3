@@ -1544,6 +1544,25 @@ void declare_holder_exponent_parameters(std::map<std::string, int>&         int_
         "Holder exponent", "param", ""};
 }
 
+void declare_arcmap_d8_flowdirection_input_parameter(
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map)
+{
+    string_default_map["arcmap_d8_flowdirection_fname"] = "";
+    help_map["arcmap_d8_flowdirection_fname"] = {"string","",
+        "Route on this D8 flow-direction raster instead of steepest descent on the DEM.",
+        "ArcMap D8 codes: E=1, SE=2, S=4, SW=8, W=16, NW=32, N=64, NE=128, and 0 for an "
+        "outlet (what lsdtt-channel-extraction's write_arcmap_d8_flowdirection_raster and "
+        "lsdtt-synthetic-networks' write_arcmap_d8_flowdirection_raster write). Relative "
+        "to read_path. It must be on the DEM's grid, and every DEM cell with data needs a "
+        "code. The DEM then supplies only the valid cells and the elevations; it is not "
+        "filled, because routing no longer depends on it. A step off the grid through an "
+        "'o' or 'b' boundary, or into nodata, ends at an outlet; through an 'n' boundary it "
+        "is an error; through a 'p' boundary it wraps. A cycle is an error. Empty "
+        "(default): steepest-descent routing on the DEM.",
+        "Flow routing", "param", ""};
+}
+
 void declare_holder_hypsometry_parameters(std::map<std::string, int>&         int_default_map,
                                           std::map<std::string, float>&       float_default_map,
                                           std::map<std::string, std::string>& string_default_map,

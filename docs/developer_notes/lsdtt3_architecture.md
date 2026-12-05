@@ -3121,14 +3121,19 @@ links sharing the same Strahler order. It differs from a compact link.
 
 **Pipeline:**
 1. `build_strahler_channel_network(flow, network, elevation)` — aggregates compact links, computes longitudinal metrics
-2. `assign_tokunaga_receiver_channels(strahler_network)` — populates `receiver_channel_id`, `receiver_order`, `tokunaga_offset`
-3. `analyse_tokunaga_self_similarity(strahler_network)` → `lsdtt_tokunaga_self_similarity_test`
-   - pair counts → offset statistics → fit of T_k = a · c^(k−1)
+2. `assign_tokunaga_receiver_channels(strahler_network)` — populates `receiver_channel_id`, `receiver_order`, `tokunaga_offset`, and `side_tributary` (false for the order j − 1 channels that end at an order-j channel's upstream junction and so create it; a lower order entering there is a side tributary)
+3. `flag_strahler_channel_basin_completeness(strahler_network, flow)` — `basin_complete` is false when the basin of the channel's last own pixel touches an open edge or nodata (`is_influenced_by_invalid`)
+4. `analyse_tokunaga_self_similarity(strahler_network, lsdtt_tokunaga_options)` → `lsdtt_tokunaga_self_similarity_test`
+   - order counts N_j → (i, j) cells N_ij of side tributaries, zeros included → T_ij = N_ij / N_j → per offset k: mean_t (mean over j) and pooled_t (Σ N_ij / Σ N_j) → fits of T_k = a · c^(k−1): ols on log mean_t, and a Poisson GLM on the cells with log N_j as offset (`compute_poisson_log_linear_regression` in `src/utils/lsdtt_regression`)
+   - incomplete channels are left out unless `reject_incomplete_channels` is false
+   - Before 2026-12-05, T_k was the raw pair count divided by the number of order pairs, with creators counted as side tributaries; c came out below 1 on OCNs. The definitions are pinned by `unit_channel_tokunaga_*` (perfect Tokunaga trees and an independent recount on real networks).
 
 **Writers:**
 - `write_strahler_channels(...)` — Strahler-focused attribute schema (order, length, slope)
-- `write_tokunaga_channels(...)` — Tokunaga-focused attribute schema (donor order, receiver order, offset); same geometry
-- `write_tokunaga_summary_data(...)` — pair counts, offset statistics, and fit results to CSV
+- `write_tokunaga_channels(...)` / `write_tokunaga_channel_data(...)` — Tokunaga-focused attributes (donor order, receiver order, offset, side_tributary, basin_complete); same geometry
+- `write_tokunaga_summary_data(...)` — `_order_counts`, `_pair_counts`, `_offset_stats` and `_fit` CSVs
+
+**Imposed routing:** `src/cpu/lsdtt_arcmap_d8_cpu` ingests ArcMap D8 rasters (E=1 … NE=128, outlet 0): `lsdtt_d8_from_arcmap_d8_raster` converts them to lsdtt3's own D8 raster (0–7 clockwise from N, 255 outlet; bitwise what `get_d8_flow_direction_raster` gives), `make_flow_base_from_arcmap_d8` builds a flow object from the raster alone (no DEM), and `imposed_d8_directions_from_arcmap_raster` gives `lsdtt_flowinfo_options::imposed_d8_directions` for routing a DEM's cells. `lsdtt-channel-network-analysis` uses the last (`arcmap_d8_flowdirection_fname`). `lsdtt-synthetic-networks` writes its OCN graph in that format (`write_arcmap_d8_flowdirection_raster`), so Tokunaga statistics can be measured on the generator's own graph rather than on the DEM re-routed by steepest descent.
 
 ---
 

@@ -422,6 +422,74 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "D8 round-trip fidelity (interior)"
 )
 
+# The OCN's own graph as an ArcMap D8 raster (write_arcmap_d8_flowdirection_raster).
+# Every land cell is coded (100 % valid); the engine-level identity (imposed
+# routing reproduces every OCN receiver) is unit_flow_d8_imposed_ocn_graph.
+# Also the fixture for smoke_channel_network_analysis_imposed_ocn.
+add_lsdtt_cli_smoke_test(
+    smoke_synthetic_networks_flow_direction
+    lsdtt-synthetic-networks
+    synthetic_networks_flow_direction.param.in
+    ocnfd_ocn_d8_flow_direction.tif
+    --expect ocnfd_ocn_dem.tif
+    --expect-raster-size ocnfd_ocn_d8_flow_direction.tif:48x48
+    --expect-valid-percent-100 ocnfd_ocn_d8_flow_direction.tif
+    --stdout-contains "(ArcMap D8 codes of the OCN receivers)"
+)
+lsdtt_set_tests_properties(smoke_synthetic_networks_flow_direction PROPERTIES
+    FIXTURES_SETUP ocn_flow_direction_fixture)
+
+# Tokunaga statistics on the OCN's own graph: the direction raster imposed on
+# the DEM with closed edges (nnnn), so no basin is truncated. 2303 cells
+# coded, one outlet; the order table is pinned (characterisation of the
+# fixed-seed OCN; the counts and fits themselves are verified against an
+# independent recount in unit_channel_tokunaga_dem_network).
+add_lsdtt_cli_smoke_test(
+    smoke_channel_network_analysis_imposed_ocn
+    lsdtt-channel-network-analysis
+    channel_network_analysis_imposed_ocn.param.in
+    cnaocn_tokunaga_summary_fit.csv
+    --read-path "${CMAKE_CURRENT_BINARY_DIR}/smoke_synthetic_networks_flow_direction/out"
+    --expect cnaocn_tokunaga_summary_order_counts.csv
+    --expect cnaocn_tokunaga_summary_pair_counts.csv
+    --expect cnaocn_tokunaga_summary_offset_stats.csv
+    --expect cnaocn_tokunaga_channel_data.csv
+    --stdout-contains "Cells with a direction : 2303"
+    --stdout-contains "Cells coded as outlets : 1"
+    --stdout-contains "The DEM is not filled: routing follows the imposed directions."
+    --stdout-contains "      1       145           0            145"
+    --stdout-contains "      2        18           0             18"
+    --stdout-contains "      3         5           0              5"
+    --stdout-contains "      4         1           0              1"
+    --stdout-contains "creator channels (not side tributaries): 53"
+    --expect-file-contains "cnaocn_tokunaga_summary_fit.csv:method,valid,a,c,intercept,exponent,r_squared,n_offsets_used,rmse_log_space,exponent_se,n_pairs_used,n_creator_channels"
+    --expect-file-contains "cnaocn_tokunaga_summary_pair_counts.csv:donor_order,receiver_order,offset,n_side_tributaries,n_receiving_channels,t_ij"
+    --expect-file-contains "cnaocn_tokunaga_summary_offset_stats.csv:offset,n_receiver_orders,n_side_tributaries,n_receiving_channels,mean_t,pooled_t"
+    --expect-file-contains "cnaocn_tokunaga_channel_data.csv:mean_slope,side_tributary,basin_complete"
+)
+lsdtt_set_tests_properties(smoke_channel_network_analysis_imposed_ocn PROPERTIES
+    FIXTURES_REQUIRED ocn_flow_direction_fixture)
+
+# Bad imposed-routing rasters (tests/data/tiny_d8_*.asc on the 5 x 5 tiny DEM).
+foreach(_d8_fail_spec IN ITEMS
+        "bad_code|arcmap_d8_flowdirection_fname: the flow-direction raster value 3 at row 2, col 2 is not an ArcMap D8 code"
+        "cycle|flow routing failed: lsdtt_flowinfo: the imposed D8 directions contain a cycle"
+        "wrong_grid|arcmap_d8_flowdirection_fname: the flow-direction raster is not on the DEM's grid (DEM 5 x 5")
+    string(FIND "${_d8_fail_spec}" "|" _d8_bar)
+    string(SUBSTRING "${_d8_fail_spec}" 0 ${_d8_bar} _d8_case)
+    math(EXPR _d8_bar "${_d8_bar} + 1")
+    string(SUBSTRING "${_d8_fail_spec}" ${_d8_bar} -1 _d8_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_channel_network_analysis_d8_${_d8_case}
+        lsdtt-channel-network-analysis
+        channel_network_analysis_d8_${_d8_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_d8_msg}"
+        --expect-absent cnad8bad_tokunaga_summary_fit.csv
+    )
+endforeach()
+
 # The parameter declarations must all render; -h needs no parameter file.
 add_test(NAME smoke_synthetic_networks_help
          COMMAND lsdtt-synthetic-networks -h)
@@ -3891,7 +3959,10 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Strahler channels           : 6"
     --stderr-contains "'source_pixels_threshold' is deprecated"
     --stderr-contains "use 'threshold_contributing_pixels'"
-    --expect-sha256 cna_legacy_tokunaga_channel_data.csv:dd48f4ace30af5b591dc788c6930bb084da2f8274d6a5403e718f8e65b04d923
+    # Re-frozen 2026-12-05: side_tributary and basin_complete appended (the
+    # Tokunaga correction). Check made then: the first 11 columns of the new
+    # file hash to the old oracle (dd48f4ac...), so nothing else changed.
+    --expect-sha256 cna_legacy_tokunaga_channel_data.csv:5dfe71d1749fc7865559d0b3518e2fc58998cd1999405a84895cf75e7de0ee90
 )
 
 # =============================================================================
@@ -10327,6 +10398,46 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "FATAL: holder_estimator_algorithm_choice must be one of: oscillation, second_difference (got \"wavelet\")"
     --expect-absent holderbad_holder_exponent.tif
 )
+
+# Tokunaga statistics (src/cpu/lsdtt_strahler_tokunaga_analysis_cpu: side
+# tributaries vs creators, basin completeness, T_ij = N_ij / N_j, mean and
+# pooled T_k, ols and Poisson GLM fits) and the Poisson log-linear regression
+# (src/utils/lsdtt_regression). Before 2026-12-05 T_k was a raw pair count
+# over the number of order pairs with creators included (c < 1 on OCNs).
+#   perfect_tree  hand-built perfect Tokunaga trees: T_ij, N_j and both fits
+#                 recover a and c exactly; incomplete subtrees; bad flags throw
+#   dem_network   real D8 networks: every flag, count and fit against an
+#                 independent recount (long double), completeness against
+#                 lsdtt_basin_cpu, Strahler creator invariants
+#   poisson_glm   closed-form two-group MLE and SEs, exact data, invalid cases
+#   offsets       hand mean_t / pooled_t, single-offset invalid
+add_executable(lsdtt-test-tokunaga-statistics cpp/test_tokunaga_statistics.cpp)
+target_link_libraries(lsdtt-test-tokunaga-statistics PRIVATE lsdtt3_cpu)
+foreach(_tok_mode IN ITEMS perfect_tree dem_network poisson_glm offsets)
+    add_test(NAME unit_channel_tokunaga_${_tok_mode}
+             COMMAND lsdtt-test-tokunaga-statistics ${_tok_mode})
+    lsdtt_set_tests_properties(unit_channel_tokunaga_${_tok_mode}
+        PROPERTIES LABELS "network")
+endforeach()
+
+# Imposed D8 routing (lsdtt_flowinfo_options::imposed_d8_directions,
+# src/cpu/lsdtt_arcmap_d8_cpu.*, the OCN generator's direction
+# raster). ArcMap codes are an independent literal table in the driver.
+#   round_trip  steepest descent -> ArcMap codes -> imposed: identical graph
+#               (oooo, nodata hole, popo, opop); identical on a constant DEM
+#   rules       outlet code, 'o' / 'n' / 'p' / 'b' edges, nodata, forced
+#               outlets, bad code, wrong size, cycle
+#   converter   code table, DEM nodata ignored, missing / non-code / grid errors
+#   ocn_graph   OCN receivers imposed: fidelity exactly 1 (rectangle, nnnn,
+#               periodic columns, island)
+add_executable(lsdtt-test-imposed-d8-routing cpp/test_imposed_d8_routing.cpp)
+target_link_libraries(lsdtt-test-imposed-d8-routing PRIVATE lsdtt3_cpu)
+foreach(_imp_mode IN ITEMS round_trip rules converter ocn_graph)
+    add_test(NAME unit_flow_d8_imposed_${_imp_mode}
+             COMMAND lsdtt-test-imposed-d8-routing ${_imp_mode})
+    lsdtt_set_tests_properties(unit_flow_d8_imposed_${_imp_mode}
+        PROPERTIES LABELS "flow")
+endforeach()
 
 # Hölder-conditioned hypsometry (src/cpu/lsdtt_holder_hypsometry_cpu.*, plan WP
 # B1) and the src/utils primitives it uses (compute_moment_stats,

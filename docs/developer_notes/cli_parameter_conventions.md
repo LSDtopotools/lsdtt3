@@ -149,6 +149,10 @@ lsdtt::declare_synthetic_noise_target_stddev_parameter(float_map, help_map);
 lsdtt::declare_synthetic_noise_relief_parameter(float_map, help_map);
 lsdtt::declare_diamond_square_parameters(float_map, help_map);
 
+// Imposed D8 routing from an ArcMap flow-direction raster:
+lsdtt::declare_arcmap_d8_flowdirection_input_parameter(string_map, help_map);
+    // Declares: arcmap_d8_flowdirection_fname
+
 // Pointwise Hölder exponent and Hölder-conditioned hypsometry (the run_*
 // switches and write_* outputs stay with each CLI):
 lsdtt::declare_holder_exponent_parameters(int_map, float_map, string_map, help_map);

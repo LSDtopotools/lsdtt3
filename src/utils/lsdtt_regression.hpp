@@ -186,6 +186,43 @@ double predict_y(
 );
 
 // -----------------------------------------------------------------------------
+// Poisson log-linear regression (a GLM with log link and an exposure offset)
+//
+//   y_i ~ Poisson(mu_i),  log mu_i = offset_i + intercept + slope * x_i
+//
+// y_i are counts (finite, >= 0; need not be integers), offset_i is typically
+// the log of an exposure (empty = all 0). Maximum likelihood by iteratively
+// reweighted least squares with step halving on the deviance, started from
+// slope 0 and intercept log(sum y / sum exp(offset)). Standard errors from the
+// inverse Fisher information at the solution: var(slope) = S0 / D,
+// var(intercept) = S2 / D, with S0 = sum mu, S1 = sum mu x, S2 = sum mu x^2,
+// D = S0 S2 - S1^2. deviance = 2 sum [y log(y / mu) - (y - mu)].
+//
+// valid = false (no throw) when there are fewer than 2 distinct x, sum y = 0,
+// the iteration does not converge in 200 steps, or |slope| > 30 (the maximum
+// likelihood is at infinity, e.g. every positive count at the largest x).
+// Throws std::invalid_argument on mismatched lengths or a negative or
+// non-finite y or offset.
+// -----------------------------------------------------------------------------
+struct lsdtt_poisson_regression_result
+{
+    bool        valid        = false;
+    std::size_t n_points     = 0;
+    int         n_iterations = 0;
+    double intercept    = std::numeric_limits<double>::quiet_NaN();
+    double slope        = std::numeric_limits<double>::quiet_NaN();
+    double intercept_se = std::numeric_limits<double>::quiet_NaN();
+    double slope_se     = std::numeric_limits<double>::quiet_NaN();
+    double deviance     = std::numeric_limits<double>::quiet_NaN();
+};
+
+lsdtt_poisson_regression_result compute_poisson_log_linear_regression(
+    const std::vector<double>& x,
+    const std::vector<double>& y,
+    const std::vector<double>& offset = {}
+);
+
+// -----------------------------------------------------------------------------
 // Core double-precision vector API
 // -----------------------------------------------------------------------------
 

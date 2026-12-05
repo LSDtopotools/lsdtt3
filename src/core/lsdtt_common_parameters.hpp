@@ -618,6 +618,17 @@ void declare_true_north_bearing_parameters(
     lsdtt_help_registry&         help_map);
 
 // -----------------------------------------------------------------------------
+// Imposed D8 routing from a flow-direction raster (ArcMap codes):
+//   arcmap_d8_flowdirection_fname (string "" = steepest descent on the DEM).
+// Read with imposed_d8_directions_from_arcmap_raster
+// (src/cpu/lsdtt_arcmap_d8_cpu.hpp) into
+// lsdtt_flowinfo_options::imposed_d8_directions.
+// -----------------------------------------------------------------------------
+void declare_arcmap_d8_flowdirection_input_parameter(
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map);
+
+// -----------------------------------------------------------------------------
 // Pointwise Hölder exponent and Hölder-conditioned hypsometry (the estimator in
 // lsdtt_holder_exponent_cpu, the hypsometry in lsdtt_holder_hypsometry_cpu;
 // used by lsdtt-spectral-analysis and lsdtt-basin-stats). The run_* switches

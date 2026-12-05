@@ -19,6 +19,8 @@
 //   <write_fname>_ocn_dem.tif             slope-area synthetic elevation (DEM)
 //   <write_fname>_ocn_drainage_cells.tif  OCN drainage area in pixels
 //   <write_fname>_ocn_summary.csv         energy, parameters, routing fidelity
+//   <write_fname>_ocn_d8_flow_direction.tif  the OCN receivers as ArcMap D8
+//                                         codes (write_arcmap_d8_flowdirection_raster)
 //
 // Round-trip note: the DEM reproduces the OCN graph under independent D8 routing
 // only for relaxed (low-T) networks. The summary reports the realised fidelity
@@ -524,6 +526,19 @@ int main(int argc, char* argv[])
         "diagnostic. Output file: <write_fname>_ocn_drainage_cells.tif.",
         "Outputs", "switch", ""};
 
+    bool_default_map["write_arcmap_d8_flowdirection_raster"] = false;
+    help_map["write_arcmap_d8_flowdirection_raster"] = {"bool","false",
+        "Write the OCN's own flow graph as an ArcMap D8 flow-direction raster.",
+        "ArcMap D8 codes, as lsdtt-channel-extraction writes them: E=1, SE=2, S=4, "
+        "SW=8, W=16, NW=32, N=64, NE=128; outlet pixels 0; cells outside the domain "
+        "nodata. These are the generator's receivers, not a re-routing of the DEM: "
+        "pass the file to lsdtt-channel-network-analysis as "
+        "arcmap_d8_flowdirection_fname (with this run's boundary_conditions) to "
+        "measure the network the OCN actually built, independent of how well the "
+        "DEM reproduces it under steepest descent (verify_routing). Output file: "
+        "<write_fname>_ocn_d8_flow_direction.tif.",
+        "Outputs", "switch", ""};
+
     bool_default_map["verify_routing"] = true;
     help_map["verify_routing"] = {"bool","true",
         "Route the synthetic DEM through D8 and report graph fidelity.",
@@ -855,6 +870,21 @@ int main(int argc, char* argv[])
         const std::string o = pp.make_output_path("_ocn_drainage_cells.tif");
         std::cout << "Writing: " << o << "\n";
         loader.write_full(engine->get_drainage_area_cells_raster(), o, out_fmt);
+    }
+
+    if (bf["write_arcmap_d8_flowdirection_raster"])
+    {
+        const std::string o = pp.make_output_path("_ocn_d8_flow_direction.tif");
+        std::cout << "Writing: " << o << "  (ArcMap D8 codes of the OCN receivers)\n";
+        try
+        {
+            loader.write_full(engine->get_arcmap_d8_flowdirection_raster(), o, out_fmt);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: writing the OCN flow directions: " << e.what() << "\n";
+            return 1;
+        }
     }
 
     // -------------------------------------------------------------------------

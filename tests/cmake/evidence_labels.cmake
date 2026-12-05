@@ -571,6 +571,19 @@ lsdtt_evidence(unit_spectral_analysis_significant_2d_seed unit metamorphic)
 # Hölder exponent. Every mode except fbm also checks each cell against a
 # brute-force window reference written in the driver (differential).
 lsdtt_evidence(unit_spectral_analysis_holder_exponent_radii unit exact_solution property negative)
+lsdtt_evidence(unit_flow_d8_imposed_round_trip unit metamorphic)  # imposed = steepest-descent graph
+lsdtt_evidence(unit_channel_tokunaga_perfect_tree unit exact_solution negative)  # known a, c by construction
+lsdtt_evidence(unit_channel_tokunaga_dem_network unit differential property)  # independent recount + basin brute force
+lsdtt_evidence(unit_channel_tokunaga_poisson_glm unit exact_solution negative)  # closed-form two-group MLE
+lsdtt_evidence(unit_channel_tokunaga_offsets unit exact_solution negative)  # hand mean / pooled T_k
+lsdtt_evidence(smoke_synthetic_networks_flow_direction system smoke property)  # every land cell coded
+lsdtt_evidence(smoke_channel_network_analysis_imposed_ocn system smoke characterisation property)  # order table pinned; no incomplete basins with closed edges
+foreach(_t IN ITEMS bad_code cycle wrong_grid)
+    lsdtt_evidence(failure_channel_network_analysis_d8_${_t} system negative)
+endforeach()
+lsdtt_evidence(unit_flow_d8_imposed_rules unit exact_solution negative)  # hand grids
+lsdtt_evidence(unit_flow_d8_imposed_converter unit exact_solution negative)  # literal code table
+lsdtt_evidence(unit_flow_d8_imposed_ocn_graph unit metamorphic property)  # OCN receivers reproduced exactly
 lsdtt_evidence(unit_spectral_analysis_holder_exponent_metres_radii unit exact_solution metamorphic differential negative)  # worked radii; metres = pixel radii; explicit radii vs brute force
 foreach(_t IN ITEMS plane cusp step parabola_ridge)
     lsdtt_evidence(unit_spectral_analysis_holder_exponent_${_t} unit exact_solution differential)
