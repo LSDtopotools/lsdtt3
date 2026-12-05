@@ -28,6 +28,8 @@ table : pandas.DataFrame
 
 Methods
 -------
+holder_hypsometry(dem: Raster, alpha: Raster, planar_mask: object | None = None, normalisation: str = 'percentile', min_percentile: float = 1.0, max_percentile: float = 99.0, n_bands: int = 0, n_threads: int = 0) -> object
+    Return Hölder-conditioned hypsometry for each basin.
 mask(basin_id: int) -> Raster
     Return a 0/1 Raster of one basin.
 membership(row: int, col: int) -> object
@@ -45,6 +47,49 @@ B. Gailleton
 S. M. Mudd
 
 ### Members
+
+#### `holder_hypsometry`
+
+holder_hypsometry(self, dem: lsdtt3.Raster, alpha: lsdtt3.Raster, planar_mask: object | None = None, normalisation: str = 'percentile', min_percentile: float = 1.0, max_percentile: float = 99.0, n_bands: int = 0, n_threads: int = 0) -> object
+
+Return Hölder-conditioned hypsometry for each basin.
+
+The routine ``lsdtt-basin-stats`` runs with ``run_holder_hypsometry``: alpha
+is computed once on the whole DEM (``holder_exponent``), so windows near a
+basin edge see the neighbouring terrain; then, for each basin, z and alpha
+over its cells are normalised to [0, 1] within the basin and split into
+equal-count bands (see ``holder_hypsometry``). A basin with too few cells for
+its bands is not an error: ``holder_valid`` is 0, the reason is in
+``holder_message`` and the statistics are NaN.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m) on the flow grid.
+alpha : Raster
+    ``holder_exponent(dem)["holder_exponent"]`` on the same grid.
+planar_mask : Raster or None, default=None
+    ``holder_exponent(..., compute_planar_mask=True)["planar_mask"]``; when
+    given, alpha nodata cells are split into planar and other exclusions.
+normalisation : {"percentile", "min_max"}, default="percentile"
+min_percentile, max_percentile : float, default=1.0, 99.0
+n_bands : int, default=0
+    0 = automatic (N / 8000 clamped to 20..500).
+n_threads : int, default=0
+
+Returns
+-------
+pandas.DataFrame
+    ``basin_id`` and the ``holder_`` columns of the ``lsdtt-basin-stats``
+    table: ``holder_valid``, ``holder_message``, ``holder_n_cells``,
+    exclusion counts, ``holder_n_bands``, normalisation bounds,
+    ``holder_I_hyp``, ``holder_I_alpha``, and the residual statistics and
+    theta of both profiles. ``holder_n_excluded_alpha_below_floor`` is NaN
+    without ``planar_mask``.
+
+```python
+def holder_hypsometry(self, dem: lsdtt3.Raster, alpha: lsdtt3.Raster, planar_mask: object | None = None, normalisation: str = 'percentile', min_percentile: float = 1.0, max_percentile: float = 99.0, n_bands: int = 0, n_threads: int = 0) -> object
+```
 
 #### `labels`
 
@@ -411,6 +456,8 @@ links() -> object
     Return junction-to-junction links as a pandas DataFrame.
 points_geodataframe() -> object
     Return channel pixels as a GeoPandas point layer.
+tokunaga(dem: Raster, reject_incomplete_channels: bool = True) -> dict
+    Strahler channels and Tokunaga self-similarity statistics of the network.
 
 Authors
 -------
@@ -727,6 +774,48 @@ geopandas.GeoDataFrame
 
 ```python
 def points_geodataframe(self) -> object
+```
+
+#### `tokunaga`
+
+tokunaga(self, dem: lsdtt3.Raster, reject_incomplete_channels: bool = True) -> dict
+
+Strahler channels and Tokunaga self-similarity statistics of the network.
+
+The analysis of ``lsdtt-channel-network-analysis``
+(``write_tokunaga_summary_data``). A *Strahler channel* is a maximal run of
+links of one order. A channel of order i ending on a channel of order j > i
+is a side tributary of it, unless it is one of the order j - 1 channels that
+meet at that channel's upstream junction and create it (a lower order
+entering at that junction is a side tributary). With N_j the order-j
+channels and N_ij the order-i side tributaries of order-j channels,
+T_ij = N_ij / N_j; per offset k = j - i, ``mean_t`` is the mean of
+T_{j-k,j} over j (zeros included) and ``pooled_t`` is
+sum N_{j-k,j} / sum N_j. Two fits of T_k = a c^(k-1) are returned: ``ols``
+(least squares of log mean_t on k - 1) and ``poisson`` (maximum-likelihood
+Poisson GLM on the (i, j) cells with log N_j as offset; ``exponent_se`` is
+the standard error of log c). Tokunaga c is unrelated to the discharge-area
+exponent of hydrology.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m) on the flow grid, for channel lengths, drops and slopes.
+reject_incomplete_channels : bool, default=True
+    Leave out channels whose basin touches an open edge or nodata (CLI
+    ``tokunaga_reject_nodata_edge_channels``): their order or side
+    tributaries may be truncated. Set False only for a network known to be
+    whole.
+
+Returns
+-------
+dict
+    ``channels``, ``order_counts``, ``pair_counts``, ``offset_stats`` and
+    ``fits`` (pandas DataFrames with the columns of the CLI's tables),
+    ``n_creator_channels`` and ``rejected_incomplete_channels``.
+
+```python
+def tokunaga(self, dem: lsdtt3.Raster, reject_incomplete_channels: bool = True) -> dict
 ```
 
 ---
@@ -1273,6 +1362,8 @@ flow_distance_to_outlet() -> Raster
     Return the D8 flow-path length from each pixel to its outlet.
 flow_lines_geodataframe() -> object
     Return all D8 receiver edges as a GeoPandas line layer.
+FlowInfo.from_arcmap_d8(dem: Raster, directions: Raster, boundary_conditions: str = 'oooo', n_threads: int = 0) -> FlowInfo
+    Build flow topology from an ArcMap D8 flow-direction raster.
 height_above_channel(dem: Raster, channels: Raster) -> Raster
     Compute HAND (height above nearest drainage) from an explicit channel raster.
 height_above_channel_with_donor(dem: Raster, channels: Raster) -> dict
@@ -1856,6 +1947,50 @@ geopandas.GeoDataFrame
 
 ```python
 def flow_lines_geodataframe(self) -> object
+```
+
+#### `from_arcmap_d8`
+
+from_arcmap_d8(dem: lsdtt3.Raster, directions: lsdtt3.Raster, boundary_conditions: str = 'oooo', n_threads: int = 0) -> lsdtt3.FlowInfo
+
+Build flow topology from an ArcMap D8 flow-direction raster.
+
+Each cell drains to the neighbour its code names instead of by steepest
+descent, as ``lsdtt-channel-network-analysis`` does with
+``arcmap_d8_flowdirection_fname``. The DEM supplies only which cells are
+valid and the elevations; it is not filled or checked against the
+directions.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m); its valid cells are the cells routed.
+directions : Raster
+    ArcMap D8 codes on the DEM's grid: E=1, SE=2, S=4, SW=8, W=16, NW=32,
+    N=64, NE=128, and 0 for an outlet (``lsdtt-channel-extraction`` and
+    ``lsdtt-synthetic-networks`` write these, and
+    ``SyntheticNetworkResult.arcmap_d8_flow_direction`` holds one). Every DEM
+    cell with data needs a code.
+boundary_conditions : str, default='oooo'
+    North/east/south/west. A step off the grid through ``o`` or ``b`` (or
+    into nodata) ends at an outlet, through ``n`` is an error, and through
+    ``p`` wraps. Use ``'nnnn'`` for a generated network whose only exits are
+    its coded outlets.
+n_threads : int, default=0
+    OpenMP thread count; 0 uses the runtime default.
+
+Returns
+-------
+FlowInfo
+
+Raises
+------
+ValueError
+    A code that is not an ArcMap D8 code, a cell with data but no code, a
+    raster on another grid, a step through an ``n`` edge, or a cycle.
+
+```python
+def from_arcmap_d8(dem: lsdtt3.Raster, directions: lsdtt3.Raster, boundary_conditions: str = 'oooo', n_threads: int = 0) -> lsdtt3.FlowInfo
 ```
 
 #### `height_above_channel`

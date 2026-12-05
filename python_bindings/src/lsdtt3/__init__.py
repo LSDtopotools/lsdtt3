@@ -12,7 +12,8 @@ What it does, and the functions to start with
 Rasters, terrain      Raster.read, Raster.from_numpy, Raster.write, hillshade,
                       multidirectional_hillshade, slope, polyfit_metrics
                       (gradient, curvatures), classify_surface_shape,
-                      mask_to_nodata, reproject, mosaic, spectral_analysis
+                      mask_to_nodata, reproject, mosaic, spectral_analysis,
+                      holder_exponent, holder_hypsometry
 Depressions           fill_pits, breach_depressions, breach_least_cost,
                       depression_hierarchy, find_internal_drainage
 Fetching data         fetch_dem, fetch_dem_for_outlets, bounds_from_vector,
@@ -419,6 +420,8 @@ from ._core import (
     analyse_tidal_skeleton,
     spectral_analysis,
     spectral_available,
+    holder_exponent,
+    holder_hypsometry,
     soil_topographic_index,
     swath_distances,
     swath_profile,
@@ -692,6 +695,8 @@ __all__ = [
     "analyse_tidal_skeleton",
     "spectral_analysis",
     "spectral_available",
+    "holder_exponent",
+    "holder_hypsometry",
     "soil_topographic_index",
     "swath_distances",
     "swath_profile",

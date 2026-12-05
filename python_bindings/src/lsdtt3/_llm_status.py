@@ -184,4 +184,12 @@ EXPERIMENTAL_OVERRIDES = frozenset({
     "FlowInfo.rupture_planes",
     "FlowGraph.dinf_contour_width",
     "FlowGraph.dinf_edge_contaminated_mask",
+    # The Hölder / Tokunaga bindings on ready classes (2026-12-05), experimental
+    # until promoted.
+    "BasinCollection.holder_hypsometry",
+    "ChannelNetwork.tokunaga",
+    "FlowInfo.from_arcmap_d8",
+    "SpectralResult.slope_in_wavelength_band",
+    "SpectralResult.sub_rollover_beta_source",
+    "SyntheticNetworkResult.arcmap_d8_flow_direction",
 })

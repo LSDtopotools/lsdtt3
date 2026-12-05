@@ -422,6 +422,74 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "D8 round-trip fidelity (interior)"
 )
 
+# The OCN's own graph as an ArcMap D8 raster (write_arcmap_d8_flowdirection_raster).
+# Every land cell is coded (100 % valid); the engine-level identity (imposed
+# routing reproduces every OCN receiver) is unit_flow_d8_imposed_ocn_graph.
+# Also the fixture for smoke_channel_network_analysis_imposed_ocn.
+add_lsdtt_cli_smoke_test(
+    smoke_synthetic_networks_flow_direction
+    lsdtt-synthetic-networks
+    synthetic_networks_flow_direction.param.in
+    ocnfd_ocn_d8_flow_direction.tif
+    --expect ocnfd_ocn_dem.tif
+    --expect-raster-size ocnfd_ocn_d8_flow_direction.tif:48x48
+    --expect-valid-percent-100 ocnfd_ocn_d8_flow_direction.tif
+    --stdout-contains "(ArcMap D8 codes of the OCN receivers)"
+)
+lsdtt_set_tests_properties(smoke_synthetic_networks_flow_direction PROPERTIES
+    FIXTURES_SETUP ocn_flow_direction_fixture)
+
+# Tokunaga statistics on the OCN's own graph: the direction raster imposed on
+# the DEM with closed edges (nnnn), so no basin is truncated. 2303 cells
+# coded, one outlet; the order table is pinned (characterisation of the
+# fixed-seed OCN; the counts and fits themselves are verified against an
+# independent recount in unit_channel_tokunaga_dem_network).
+add_lsdtt_cli_smoke_test(
+    smoke_channel_network_analysis_imposed_ocn
+    lsdtt-channel-network-analysis
+    channel_network_analysis_imposed_ocn.param.in
+    cnaocn_tokunaga_summary_fit.csv
+    --read-path "${CMAKE_CURRENT_BINARY_DIR}/smoke_synthetic_networks_flow_direction/out"
+    --expect cnaocn_tokunaga_summary_order_counts.csv
+    --expect cnaocn_tokunaga_summary_pair_counts.csv
+    --expect cnaocn_tokunaga_summary_offset_stats.csv
+    --expect cnaocn_tokunaga_channel_data.csv
+    --stdout-contains "Cells with a direction : 2303"
+    --stdout-contains "Cells coded as outlets : 1"
+    --stdout-contains "The DEM is not filled: routing follows the imposed directions."
+    --stdout-contains "      1       145           0            145"
+    --stdout-contains "      2        18           0             18"
+    --stdout-contains "      3         5           0              5"
+    --stdout-contains "      4         1           0              1"
+    --stdout-contains "creator channels (not side tributaries): 53"
+    --expect-file-contains "cnaocn_tokunaga_summary_fit.csv:method,valid,a,c,intercept,exponent,r_squared,n_offsets_used,rmse_log_space,exponent_se,n_pairs_used,n_creator_channels"
+    --expect-file-contains "cnaocn_tokunaga_summary_pair_counts.csv:donor_order,receiver_order,offset,n_side_tributaries,n_receiving_channels,t_ij"
+    --expect-file-contains "cnaocn_tokunaga_summary_offset_stats.csv:offset,n_receiver_orders,n_side_tributaries,n_receiving_channels,mean_t,pooled_t"
+    --expect-file-contains "cnaocn_tokunaga_channel_data.csv:mean_slope,side_tributary,basin_complete"
+)
+lsdtt_set_tests_properties(smoke_channel_network_analysis_imposed_ocn PROPERTIES
+    FIXTURES_REQUIRED ocn_flow_direction_fixture)
+
+# Bad imposed-routing rasters (tests/data/tiny_d8_*.asc on the 5 x 5 tiny DEM).
+foreach(_d8_fail_spec IN ITEMS
+        "bad_code|arcmap_d8_flowdirection_fname: the flow-direction raster value 3 at row 2, col 2 is not an ArcMap D8 code"
+        "cycle|flow routing failed: lsdtt_flowinfo: the imposed D8 directions contain a cycle"
+        "wrong_grid|arcmap_d8_flowdirection_fname: the flow-direction raster is not on the DEM's grid (DEM 5 x 5")
+    string(FIND "${_d8_fail_spec}" "|" _d8_bar)
+    string(SUBSTRING "${_d8_fail_spec}" 0 ${_d8_bar} _d8_case)
+    math(EXPR _d8_bar "${_d8_bar} + 1")
+    string(SUBSTRING "${_d8_fail_spec}" ${_d8_bar} -1 _d8_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_channel_network_analysis_d8_${_d8_case}
+        lsdtt-channel-network-analysis
+        channel_network_analysis_d8_${_d8_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_d8_msg}"
+        --expect-absent cnad8bad_tokunaga_summary_fit.csv
+    )
+endforeach()
+
 # The parameter declarations must all render; -h needs no parameter file.
 add_test(NAME smoke_synthetic_networks_help
          COMMAND lsdtt-synthetic-networks -h)
@@ -3891,7 +3959,10 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Strahler channels           : 6"
     --stderr-contains "'source_pixels_threshold' is deprecated"
     --stderr-contains "use 'threshold_contributing_pixels'"
-    --expect-sha256 cna_legacy_tokunaga_channel_data.csv:dd48f4ace30af5b591dc788c6930bb084da2f8274d6a5403e718f8e65b04d923
+    # Re-frozen 2026-12-05: side_tributary and basin_complete appended (the
+    # Tokunaga correction). Check made then: the first 11 columns of the new
+    # file hash to the old oracle (dd48f4ac...), so nothing else changed.
+    --expect-sha256 cna_legacy_tokunaga_channel_data.csv:5dfe71d1749fc7865559d0b3518e2fc58998cd1999405a84895cf75e7de0ee90
 )
 
 # =============================================================================
@@ -6912,6 +6983,26 @@ add_test(NAME unit_boundary_conditions COMMAND lsdtt-test-boundary-conditions)
 lsdtt_set_tests_properties(unit_boundary_conditions PROPERTIES
     LABELS "flow")
 
+# Nested 3-point dilation (src/utils/lsdtt_nested_extrema.hpp), the window
+# max/min/OR primitive of the Hölder exponent. brute_force: every requested
+# radius equals a brute-force window max, min and OR bitwise (random fields
+# with nodata, periodic and non-periodic edges, narrow grids, several radius
+# sequences); threads: 1, 3 and 4 threads bitwise identical; invalid: periodic
+# mismatches, steps that are not exact and bad radius lists throw.
+add_executable(lsdtt-test-nested-extrema cpp/test_nested_extrema.cpp)
+target_link_libraries(lsdtt-test-nested-extrema PRIVATE lsdtt3_cpu)
+add_test(NAME unit_raster_nested_extrema_brute_force
+         COMMAND lsdtt-test-nested-extrema brute_force)
+add_test(NAME unit_raster_nested_extrema_thread_invariance
+         COMMAND lsdtt-test-nested-extrema threads)
+add_test(NAME unit_raster_nested_extrema_invalid_input
+         COMMAND lsdtt-test-nested-extrema invalid)
+lsdtt_set_tests_properties(
+    unit_raster_nested_extrema_brute_force
+    unit_raster_nested_extrema_thread_invariance
+    unit_raster_nested_extrema_invalid_input
+    PROPERTIES LABELS "raster")
+
 # Stage 8: open-for-write helper (C14).
 add_executable(lsdtt-test-output-file cpp/test_output_file.cpp)
 # Consolidation C14: open_output_file throws the same exception and message as
@@ -9663,6 +9754,81 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "basin_stats_write_vector_format must be flatgeobuf, gpkg or csv"
 )
 
+# Per-basin Hölder-conditioned hypsometry (plan WP B2) on the basin_stats
+# fixture: alpha once on the whole DEM, each basin's slice passed as a cell
+# list. 16 basins hold the automatic 20 bands x 3 cells; one has 56 usable
+# cells, so its row is kept with holder_valid 0, the reason, and NaN
+# statistics (n_cells 56, 0 DEM nodata, 0 below floor, 44 alpha other, 20
+# bands). The library identities (record = include-mask form, below-floor
+# split) are in unit_spectral_analysis_holder_hypsometry_basin_holder.
+add_lsdtt_cli_smoke_test(
+    smoke_basin_stats_holder_hypsometry
+    lsdtt-basin-stats
+    basin_stats_holder_hypsometry.param.in
+    bshy_basin_stats.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "--- Holder exponent (oscillation estimator, whole DEM) ---"
+    --stdout-contains "Window radii (pixels)   : 1,2,3,4,5,7,11,16"
+    --stdout-contains "Radii from              : holder_min/max_window_radius_pixels"
+    --stdout-contains "Cells given alpha       : 19055"
+    --stdout-contains "Basins valid            : 16"
+    --stdout-contains "Basins invalid          : 1  (reason in holder_message)"
+    --expect-file-contains "bshy_basin_stats.csv:holder_valid,holder_message,holder_n_cells,holder_n_excluded_dem_nodata,holder_n_excluded_alpha_below_floor,holder_n_excluded_alpha_other,holder_n_bands,holder_z_lower_bound,holder_z_upper_bound,holder_alpha_lower_bound,holder_alpha_upper_bound,holder_I_hyp,holder_I_alpha,holder_hyp_residual_sd,holder_hyp_residual_skewness,holder_hyp_residual_excess_kurtosis,holder_hyp_theta,holder_alpha_residual_sd,holder_alpha_residual_skewness,holder_alpha_residual_excess_kurtosis,holder_alpha_theta,holder_n_single_value_alpha_bands,holder_n_single_value_z_bands"
+    # The message holds a semicolon (a CMake list separator), so in two parts.
+    --expect-file-contains "bshy_basin_stats.csv:,0,56 cells for 20 (automatic) bands"
+    --expect-file-contains "bshy_basin_stats.csv:at least 3 cells per band (60 cells) are needed,56,0,0,44,20,"
+    --expect-file-contains "bshy_run_summary.json:\"holder_hypsometry_n_basins_valid\": \"16\""
+    --expect-file-contains "bshy_run_summary.json:\"holder_window_radii_pixels\": \"1,2,3,4,5,7,11,16\""
+)
+lsdtt_set_tests_properties(smoke_basin_stats_holder_hypsometry PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# The same with the radii in metres (decision A10'): 60 to 600 m at 30 m =
+# 2,3,4,5,7,10,14,20 pixels; the wider margin leaves fewer cells with alpha
+# (18019) and a second basin below 60 usable cells.
+add_lsdtt_cli_smoke_test(
+    smoke_basin_stats_holder_hypsometry_metres
+    lsdtt-basin-stats
+    basin_stats_holder_hypsometry_metres.param.in
+    bshym_basin_stats.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Window radii (pixels)   : 2,3,4,5,7,10,14,20"
+    --stdout-contains "Radii from              : holder_min/max_window_radius_metres (60 to 600 m at cell size 30 m)"
+    --stdout-contains "Cells given alpha       : 18019"
+    --stdout-contains "Basins valid            : 15"
+    --stdout-contains "Basins invalid          : 2  (reason in holder_message)"
+    --expect-file-contains "bshym_run_summary.json:\"holder_min_window_radius_metres\": \"60\""
+    --expect-file-contains "bshym_run_summary.json:\"holder_window_radii_metres\": \"60,90,120,150,210,300,420,600\""
+)
+lsdtt_set_tests_properties(smoke_basin_stats_holder_hypsometry_metres PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# Bad Hölder options in lsdtt-basin-stats. All but metres_too_few_radii are
+# refused before the DEM is read; the normalisation name is checked even with
+# run_holder_hypsometry false.
+foreach(_bshy_fail_spec IN ITEMS
+        "metres_one_set|holder_min_window_radius_metres and holder_max_window_radius_metres must be set together: both > 0 for radii in metres, or both 0 (unset) to use the pixel radii (got 60 and 0)"
+        "metres_with_pixels|holder_min_window_radius_pixels and holder_max_window_radius_pixels must stay at their defaults (1 and 16) when holder_min_window_radius_metres and holder_max_window_radius_metres are set (got 1 and 20)"
+        "metres_too_few_radii|holder_min_window_radius_metres and holder_max_window_radius_metres (30 to 150 m): at cell size 30 m the radii round to 1 to 5 pixels, too few for holder_n_window_scales (8) distinct radii"
+        "bad_normalisation_off|holder_hypsometry_normalisation_choice must be percentile or min_max (got 'median')")
+    string(FIND "${_bshy_fail_spec}" "|" _bshy_bar)
+    string(SUBSTRING "${_bshy_fail_spec}" 0 ${_bshy_bar} _bshy_fail_case)
+    math(EXPR _bshy_bar "${_bshy_bar} + 1")
+    string(SUBSTRING "${_bshy_fail_spec}" ${_bshy_bar} -1 _bshy_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_basin_stats_holder_${_bshy_fail_case}
+        lsdtt-basin-stats
+        basin_stats_holder_${_bshy_fail_case}.param.in
+        unused_expected_output
+        --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+        --expect-failure
+        --stderr-contains "FATAL: ${_bshy_fail_msg}"
+        --expect-absent bshybad_basin_stats.csv
+    )
+    lsdtt_set_tests_properties(failure_basin_stats_holder_${_bshy_fail_case} PROPERTIES
+        FIXTURES_REQUIRED basin_stats_fixture)
+endforeach()
+
 # fill_before_routing: false (the two CLIs that have it). The NOTE is the
 # assertion; the router's refusal shows the option really was not applied.
 add_lsdtt_cli_smoke_test(
@@ -9994,6 +10160,514 @@ add_lsdtt_cli_smoke_test(
 lsdtt_set_tests_properties(smoke_spectral_analysis_significant_2d_found PROPERTIES
     FIXTURES_REQUIRED stream_burning_fixture)
 
+# Pointwise Hölder exponent, oscillation estimator (src/cpu/lsdtt_holder_exponent_cpu.*,
+# plan WP A3). Every mode also checks each cell against a brute-force window
+# reference written in the driver (mask exactly, alpha within a float-rounding
+# bound derived in the driver header).
+#   radii           default radii {1,2,3,4,5,7,11,16}, a sweep of valid radius
+#                   sets, every invalid option refused with its message
+#   metres_radii    radii in metres: metres = pixels x cell size reproduce the
+#                   pixel radii (sweep, 5 cell sizes); worked rounding/forcing;
+#                   option errors; square-pixel check; explicit radii bitwise =
+#                   derived, non-derivable radii against brute force
+#   plane           z = ax + by: alpha = 1, r^2 = 1, mask = edge rule
+#   cusp            |x - x0|^h, h = 0.3/0.5/0.7: alpha = h at x0, closed form off it
+#   step            H 1(x > x0): alpha = 0, usable scales delta >= m + 1, nodata below 4
+#   parabola_ridge  x^2: alpha = 2 at the vertex; ridge -y^2 + g x: closed-form slope in (1, 2), falling with g
+#   fbm             fBm (beta = 2H + 2, pppp), 20 seeds: mean median alpha within a measured band (FFTW; 77 without)
+#   threads         1 / 3 / 4 threads bitwise identical (oooo, pppp, popo, with nodata)
+#   nodata          nodata never in a usable window; nodata in -> out; far cells bitwise unchanged
+#   affine          z + c bitwise unchanged, k z within the float-sum bound
+#   fit_paths       precomputed weights vs general fit: one float ulp on full masks
+#   edges           edge rule under several boundary strings and radius sets
+add_executable(lsdtt-test-spectral-analysis-holder-exponent
+               cpp/test_spectral_analysis_holder_exponent.cpp)
+target_link_libraries(lsdtt-test-spectral-analysis-holder-exponent PRIVATE lsdtt3_cpu)
+foreach(_holder_mode IN ITEMS radii metres_radii plane cusp step parabola_ridge fbm threads
+                              nodata affine fit_paths edges)
+    add_test(NAME unit_spectral_analysis_holder_exponent_${_holder_mode}
+             COMMAND lsdtt-test-spectral-analysis-holder-exponent ${_holder_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_holder_exponent_${_holder_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+lsdtt_set_tests_properties(unit_spectral_analysis_holder_exponent_fbm
+    PROPERTIES SKIP_RETURN_CODE 77)
+# At a step cell every usable log O equals log H, an exact zero-variance fit,
+# so r^2 must be 1. syy = S3 - S1^2/n is float rounding noise there (of either
+# sign); the fit treats syy below its rounding bound as zero. The test asserts
+# r^2 = 1 at every fitted cell.
+add_test(NAME unit_spectral_analysis_holder_exponent_step_r2_degenerate
+         COMMAND lsdtt-test-spectral-analysis-holder-exponent step_r2_degenerate)
+lsdtt_set_tests_properties(unit_spectral_analysis_holder_exponent_step_r2_degenerate
+    PROPERTIES LABELS "surface_metrics")
+
+# The CLI end to end on the 200 x 200 stream-burning fixture DEM. With no nodata
+# and no flat window, under oooo a cell at distance d from the nearest edge has
+# the scales delta <= d: the (200 - 2*4)^2 = 36864 cells with d >= 4 have at
+# least the 4 required (92.16 % valid), of which the (200 - 2*16)^2 = 28224 with
+# d >= 16 have all 8. Both rasters are written at the DEM's size.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_exponent
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_exponent.param.in
+    holder_holder_exponent.tif
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --expect holder_holder_fit_r2.tif
+    --stdout-contains "--- Holder exponent (oscillation estimator) ---"
+    --stdout-contains "Window radii (pixels)   : 1,2,3,4,5,7,11,16"
+    --stdout-contains "Cells given alpha       : 36864  (28224 with all scales usable)"
+    --expect-raster-size holder_holder_exponent.tif:200x200
+    --expect-raster-size holder_holder_fit_r2.tif:200x200
+    --expect-valid-percent holder_holder_exponent.tif:92.16
+    --expect-valid-percent holder_holder_fit_r2.tif:92.16
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_exponent PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# run_spectral_analysis: false skips the periodogram and the background spectrum:
+# the Hölder raster is identical in content to the full run's (same counts), and
+# none of the spectral outputs written by default are produced.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_only
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_only.param.in
+    holderonly_holder_exponent.tif
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --stdout-contains "Cells given alpha       : 36864  (28224 with all scales usable)"
+    --stdout-contains "run_spectral_analysis is false: periodogram, background spectrum and spectral outputs skipped."
+    --expect-absent holderonly_psd_2d.tif
+    --expect-absent holderonly_significant_frequencies.csv
+    --expect-absent holderonly_significant_frequencies_2d.csv
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_only PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+foreach(_nospec_fail_spec IN ITEMS
+        "no_analysis|run_spectral_analysis is false and no other analysis is switched on"
+        "band_without_spectrum|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres need run_spectral_analysis: true")
+    string(FIND "${_nospec_fail_spec}" "|" _nospec_bar)
+    string(SUBSTRING "${_nospec_fail_spec}" 0 ${_nospec_bar} _nospec_case)
+    math(EXPR _nospec_bar "${_nospec_bar} + 1")
+    string(SUBSTRING "${_nospec_fail_spec}" ${_nospec_bar} -1 _nospec_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_${_nospec_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_${_nospec_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_nospec_msg}"
+    )
+endforeach()
+
+# Bad Hölder options are refused before the DEM is read, with the message naming
+# the option. Each parameter file changes one option from a valid run.
+foreach(_holder_fail_spec IN ITEMS
+        "min_valid_scales_low|holder_min_valid_scales must be between 3 and holder_n_window_scales (8), got 2"
+        "min_valid_scales_high|holder_min_valid_scales must be between 3 and holder_n_window_scales (8), got 9"
+        "n_window_scales_high|holder_n_window_scales must be between 2 and 16 (got 17)"
+        "scales_exceed_radii|holder_max_window_radius_pixels (5) must exceed holder_min_window_radius_pixels (1) by at least holder_n_window_scales - 1 (5)"
+        "min_radius_zero|holder_min_window_radius_pixels must be >= 1 (got 0)"
+        "max_below_min|holder_max_window_radius_pixels (3) must exceed holder_min_window_radius_pixels (6)"
+        "negative_min_oscillation|holder_min_oscillation_metres must be finite and >= 0"
+        "periodic_mismatch|boundary_conditions \"pooo\": north and south must both be periodic (p) or both non-periodic")
+    string(FIND "${_holder_fail_spec}" "|" _holder_bar)
+    string(SUBSTRING "${_holder_fail_spec}" 0 ${_holder_bar} _holder_fail_case)
+    math(EXPR _holder_bar "${_holder_bar} + 1")
+    string(SUBSTRING "${_holder_fail_spec}" ${_holder_bar} -1 _holder_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_holder_${_holder_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_holder_${_holder_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_holder_fail_msg}"
+        --expect-absent holderbad_holder_exponent.tif
+    )
+endforeach()
+
+# Pointwise Hölder exponent, second-difference estimator (plan WP A4), and the
+# below-floor (planar / flat) bookkeeping of both estimators. Every mode also
+# checks each cell against a brute-force second-difference reference written in
+# the driver (usable-scale and below-floor masks exactly, alpha within the
+# float-rounding bound derived in the driver header).
+#   plane       z = ax + by: D = 0, alpha nodata, planar flag at every cell with
+#               >= 4 scales inside the grid; oscillation flags none (and flags a
+#               constant surface)
+#   parabola    x^2 and x^2 + y^2: alpha = 2 at every cell (oscillation printed beside)
+#   cusp        |x - x0|^h, h = 0.3/0.5/0.7: alpha = h at x0, closed form off it
+#   ridge       -y^2 + g x, g up to 1024: alpha = 2 on the crest for every g
+#   hillslope   C - x^2/64: alpha = 2; planar hillslope of the same relief: planar flag
+#   fbm         fBm (beta = 2H + 2, pppp), 20 seeds: mean median alpha within a measured band (FFTW; 77 without)
+#   threads     1 / 3 / 4 threads bitwise identical (oooo, pppp, popo, nodata, planar block)
+#   nodata      nodata never in a usable stencil; nodata in -> out; unchanged cells bitwise unchanged
+#   affine      z + c bitwise unchanged, k z within the float-sum bound
+#   fit_paths   precomputed weights vs general fit: one float ulp on full masks
+#   below_floor_oscillation
+#               oscillation flat flags vs a brute-force window reference; alpha and
+#               r^2 bitwise unchanged by requesting the mask (both estimators)
+add_executable(lsdtt-test-spectral-analysis-holder-second-difference
+               cpp/test_spectral_analysis_holder_second_difference.cpp)
+target_link_libraries(lsdtt-test-spectral-analysis-holder-second-difference PRIVATE lsdtt3_cpu)
+foreach(_holder_sd_mode IN ITEMS plane parabola cusp ridge hillslope fbm threads
+                                 nodata affine fit_paths below_floor_oscillation)
+    add_test(NAME unit_spectral_analysis_holder_second_difference_${_holder_sd_mode}
+             COMMAND lsdtt-test-spectral-analysis-holder-second-difference ${_holder_sd_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_holder_second_difference_${_holder_sd_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+lsdtt_set_tests_properties(unit_spectral_analysis_holder_second_difference_fbm
+    PROPERTIES SKIP_RETURN_CODE 77)
+
+# The CLI with holder_estimator_algorithm_choice: second_difference on the
+# stream-burning fixture DEM (200 x 200, no nodata, oooo). Same edge rule as
+# the oscillation smoke test (the stencil reaches delta along both axes): 36864
+# cells with alpha, 28224 with all 8 scales. The fixture is a diamond-square
+# surface with no planar patch, so the planar count is 0 and the byte planar
+# mask is 0 at all 40000 cells (100 % valid; 255 is its nodata).
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_second_difference
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_second_difference.param.in
+    holdersd_holder_exponent.tif
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --expect holdersd_holder_fit_r2.tif
+    --expect holdersd_holder_planar_mask.tif
+    --stdout-contains "--- Holder exponent (second_difference estimator) ---"
+    --stdout-contains "Window radii (pixels)   : 1,2,3,4,5,7,11,16"
+    --stdout-contains "Cells given alpha       : 36864  (28224 with all scales usable)"
+    --stdout-contains "Cells below the floor   : 0  (planar: D <= floor at too many scales)"
+    --expect-file-contains "holdersd_run_summary.json:\"holder_estimator_algorithm_choice\": \"second_difference\""
+    --expect-raster-size holdersd_holder_exponent.tif:200x200
+    --expect-raster-size holdersd_holder_fit_r2.tif:200x200
+    --expect-raster-size holdersd_holder_planar_mask.tif:200x200
+    --expect-valid-percent holdersd_holder_exponent.tif:92.16
+    --expect-valid-percent holdersd_holder_fit_r2.tif:92.16
+    --expect-valid-percent holdersd_holder_planar_mask.tif:100
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_second_difference PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# Window radii in metres (decision A10'): 60 to 600 m at 30 m on the
+# stream-burning fixture = 2,3,4,5,7,10,14,20 pixels (round(2 x 10^(k/7))).
+# Alpha needs the 4 smallest scales inside the grid: (200 - 10)^2 = 36100
+# cells; all 8: (200 - 40)^2 = 25600. The metres are recorded in the summary.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_metres
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_metres.param.in
+    holderm_holder_hypsometry.csv
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --stdout-contains "Window radii (pixels)   : 2,3,4,5,7,10,14,20"
+    --stdout-contains "Window radii (metres)   : 60,90,120,150,210,300,420,600"
+    --stdout-contains "Radii from              : holder_min/max_window_radius_metres (60 to 600 m at cell size 30 m)"
+    --stdout-contains "Cells given alpha       : 36100  (25600 with all scales usable)"
+    --stdout-contains "Cells used              : 36100"
+    --expect-file-contains "holderm_run_summary.json:\"holder_min_window_radius_metres\": \"60\""
+    --expect-file-contains "holderm_run_summary.json:\"holder_max_window_radius_metres\": \"600\""
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_metres PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# Bad metre radii: pixel radii changed alongside is refused before the DEM is
+# read; radii that cannot be distinct at the DEM's cell size once it is read.
+foreach(_holder_m_fail_spec IN ITEMS
+        "metres_with_pixels|holder_min_window_radius_pixels and holder_max_window_radius_pixels must stay at their defaults (1 and 16) when holder_min_window_radius_metres and holder_max_window_radius_metres are set (got 2 and 16)"
+        "metres_too_few_radii|holder_min_window_radius_metres and holder_max_window_radius_metres (1 to 5 m): at cell size 1 m the radii round to 1 to 5 pixels, too few for holder_n_window_scales (8) distinct radii")
+    string(FIND "${_holder_m_fail_spec}" "|" _holder_m_bar)
+    string(SUBSTRING "${_holder_m_fail_spec}" 0 ${_holder_m_bar} _holder_m_fail_case)
+    math(EXPR _holder_m_bar "${_holder_m_bar} + 1")
+    string(SUBSTRING "${_holder_m_fail_spec}" ${_holder_m_bar} -1 _holder_m_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_holder_${_holder_m_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_holder_${_holder_m_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_holder_m_fail_msg}"
+        --expect-absent holderbad_holder_exponent.tif
+    )
+endforeach()
+
+# An unknown estimator is refused before the DEM is read.
+add_lsdtt_cli_smoke_test(
+    failure_spectral_analysis_holder_bad_estimator
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_bad_estimator.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: holder_estimator_algorithm_choice must be one of: oscillation, second_difference (got \"wavelet\")"
+    --expect-absent holderbad_holder_exponent.tif
+)
+
+# Tokunaga statistics (src/cpu/lsdtt_strahler_tokunaga_analysis_cpu: side
+# tributaries vs creators, basin completeness, T_ij = N_ij / N_j, mean and
+# pooled T_k, ols and Poisson GLM fits) and the Poisson log-linear regression
+# (src/utils/lsdtt_regression). Before 2026-12-05 T_k was a raw pair count
+# over the number of order pairs with creators included (c < 1 on OCNs).
+#   perfect_tree  hand-built perfect Tokunaga trees: T_ij, N_j and both fits
+#                 recover a and c exactly; incomplete subtrees; bad flags throw
+#   dem_network   real D8 networks: every flag, count and fit against an
+#                 independent recount (long double), completeness against
+#                 lsdtt_basin_cpu, Strahler creator invariants
+#   poisson_glm   closed-form two-group MLE and SEs, exact data, invalid cases
+#   offsets       hand mean_t / pooled_t, single-offset invalid
+add_executable(lsdtt-test-tokunaga-statistics cpp/test_tokunaga_statistics.cpp)
+target_link_libraries(lsdtt-test-tokunaga-statistics PRIVATE lsdtt3_cpu)
+foreach(_tok_mode IN ITEMS perfect_tree dem_network poisson_glm offsets)
+    add_test(NAME unit_channel_tokunaga_${_tok_mode}
+             COMMAND lsdtt-test-tokunaga-statistics ${_tok_mode})
+    lsdtt_set_tests_properties(unit_channel_tokunaga_${_tok_mode}
+        PROPERTIES LABELS "network")
+endforeach()
+
+# Imposed D8 routing (lsdtt_flowinfo_options::imposed_d8_directions,
+# src/cpu/lsdtt_arcmap_d8_cpu.*, the OCN generator's direction
+# raster). ArcMap codes are an independent literal table in the driver.
+#   round_trip  steepest descent -> ArcMap codes -> imposed: identical graph
+#               (oooo, nodata hole, popo, opop); identical on a constant DEM
+#   rules       outlet code, 'o' / 'n' / 'p' / 'b' edges, nodata, forced
+#               outlets, bad code, wrong size, cycle
+#   converter   code table, DEM nodata ignored, missing / non-code / grid errors
+#   ocn_graph   OCN receivers imposed: fidelity exactly 1 (rectangle, nnnn,
+#               periodic columns, island)
+add_executable(lsdtt-test-imposed-d8-routing cpp/test_imposed_d8_routing.cpp)
+target_link_libraries(lsdtt-test-imposed-d8-routing PRIVATE lsdtt3_cpu)
+foreach(_imp_mode IN ITEMS round_trip rules converter ocn_graph)
+    add_test(NAME unit_flow_d8_imposed_${_imp_mode}
+             COMMAND lsdtt-test-imposed-d8-routing ${_imp_mode})
+    lsdtt_set_tests_properties(unit_flow_d8_imposed_${_imp_mode}
+        PROPERTIES LABELS "flow")
+endforeach()
+
+# Hölder-conditioned hypsometry (src/cpu/lsdtt_holder_hypsometry_cpu.*, plan WP
+# B1) and the src/utils primitives it uses (compute_moment_stats,
+# compute_equal_count_bands, compute_histogram_2d). Every expected value is
+# computed in the driver from the definitions (long double sums, stable sort,
+# integer band edges); tolerances are derived in the driver header.
+#   moments      compute_moment_stats vs hand values, long double; n = 0, 1, all equal
+#   bands        compute_equal_count_bands: edges floor(b n / n_bands), tie rule
+#                (ascending index), medians, single-value flags, throws
+#   histogram2d  compute_histogram_2d: upper bound in last bin, outside / NaN, throws
+#   identity     sum n_b mean_b / N = I_hyp and I_alpha (N = 300007, uneven bands)
+#   basin_stats  I_hyp (min_max, basin via include) = compute_basin_stats HI on
+#                one D8-routed basin of a filled red-noise DEM
+#   cell_list    cell-list form = full-grid / include-mask forms bitwise
+#                (scrambled, duplicated, padded lists); min_cells_per_band
+#   basin_holder compute_basin_stats with the Hölder stage (WP B2): record =
+#                include-mask form on the basin; below-floor split; small
+#                basin invalid; throw recorded on the basin
+#   independent  alpha a random permutation: |theta| <= 4 SE, B sigma_r^2 / s^2
+#                inside the chi-square(B-1) 0.05-99.95 % band (5 fixed seeds)
+#   monotone     alpha strictly decreasing in z: band means, medians, theta =
+#                values worked out from the construction
+#   determinism  1 / 3 / 4 threads and repeats bitwise; z + c bitwise (min_max),
+#                <= 1e-12 (percentile)
+#   ties         alpha in {0.5, 1, 2}: (alpha*, cell) band membership,
+#                single-value bands, clamped tails
+#   include      include mask = compacted vectors; NaN / nodata / mask
+#                exclusions; raster = vector form; degenerate -> invalid; throws
+# The driver's `timing` mode (wall time and peak RSS at given sizes) is
+# deliberately not registered.
+add_executable(lsdtt-test-holder-hypsometry cpp/test_holder_hypsometry.cpp)
+target_link_libraries(lsdtt-test-holder-hypsometry PRIVATE lsdtt3_cpu)
+foreach(_holder_hy_mode IN ITEMS moments bands histogram2d identity basin_stats
+                                 cell_list basin_holder independent monotone determinism ties include)
+    add_test(NAME unit_spectral_analysis_holder_hypsometry_${_holder_hy_mode}
+             COMMAND lsdtt-test-holder-hypsometry ${_holder_hy_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_holder_hypsometry_${_holder_hy_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+
+# The CLI end to end on the stream-burning fixture DEM, with each estimator.
+# 36864 cells have alpha (the edge rule, as in the Hölder smoke tests) and
+# none is below the floor, so 40000 - 36864 = 3136 are excluded as "alpha
+# other"; automatic bands = clamp(36864 / 8000, 20, 500) = 20. The profiles
+# file holds 2 x 20 rows (band_index 0..19 for each profile) and the joint
+# histogram 50 x 50 rows (bin indices 0..49).
+foreach(_holder_hy_spec IN ITEMS
+        "oscillation|spectral_analysis_holder_hypsometry.param.in|holderhy|percentile,1,99"
+        "second_difference|spectral_analysis_holder_hypsometry_second_difference.param.in|holderhysd|min_max,,")
+    string(REPLACE "|" ";" _holder_hy_parts "${_holder_hy_spec}")
+    list(GET _holder_hy_parts 0 _holder_hy_est)
+    list(GET _holder_hy_parts 1 _holder_hy_param)
+    list(GET _holder_hy_parts 2 _holder_hy_pfx)
+    list(GET _holder_hy_parts 3 _holder_hy_norm)
+    add_lsdtt_cli_smoke_test(
+        smoke_spectral_analysis_holder_hypsometry_${_holder_hy_est}
+        lsdtt-spectral-analysis
+        ${_holder_hy_param}
+        ${_holder_hy_pfx}_holder_hypsometry.csv
+        --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+        --expect ${_holder_hy_pfx}_holder_hypsometry_profiles.csv
+        --expect ${_holder_hy_pfx}_holder_joint_histogram.csv
+        --stdout-contains "--- Holder-conditioned hypsometry ---"
+        --stdout-contains "Cells used              : 36864"
+        --stdout-contains "Bands                   : 20  (automatic)"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry.csv:estimator,normalisation_choice,min_percentile,max_percentile,z_lower_bound,z_upper_bound,alpha_lower_bound,alpha_upper_bound,n_cells,n_excluded_dem_nodata,n_excluded_alpha_below_floor,n_excluded_alpha_other,n_bands,I_hyp,I_alpha,hyp_residual_sd,hyp_residual_skewness,hyp_residual_excess_kurtosis,hyp_theta,alpha_residual_sd,alpha_residual_skewness,alpha_residual_excess_kurtosis,alpha_theta,n_single_value_alpha_bands,n_single_value_z_bands"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry.csv:${_holder_hy_est},${_holder_hy_norm},"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry.csv:,36864,0,0,3136,20,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_hypsometry.csv:nan"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:profile,band_index,band_median,band_mean,n_cells"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:hyp_given_alpha,19,"
+        --expect-file-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:alpha_given_z,19,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:hyp_given_alpha,20,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_hypsometry_profiles.csv:alpha_given_z,20,"
+        --expect-file-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:alpha_bin_index,z_bin_index,alpha_star_lower,alpha_star_upper,z_star_lower,z_star_upper,n_cells"
+        --expect-file-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:49,49,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:49,50,"
+        --expect-file-not-contains "${_holder_hy_pfx}_holder_joint_histogram.csv:50,0,"
+    )
+    lsdtt_set_tests_properties(smoke_spectral_analysis_holder_hypsometry_${_holder_hy_est} PROPERTIES
+        FIXTURES_REQUIRED stream_burning_fixture)
+endforeach()
+
+# Bad hypsometry options are refused before the DEM is read and no summary is
+# written. Each parameter file changes one option from a valid run.
+foreach(_holder_hy_fail_spec IN ITEMS
+        "no_exponent|run_holder_hypsometry requires run_holder_exponent: true"
+        "bad_normalisation|holder_hypsometry_normalisation_choice must be percentile or min_max (got 'median')"
+        "percentiles_reversed|holder_hypsometry_normalisation_min_percentile and holder_hypsometry_normalisation_max_percentile must satisfy 0 <= min < max <= 100 (got 99 and 1)"
+        "percentile_above_100|holder_hypsometry_normalisation_min_percentile and holder_hypsometry_normalisation_max_percentile must satisfy 0 <= min < max <= 100 (got 1 and 101)"
+        "percentile_negative|holder_hypsometry_normalisation_min_percentile and holder_hypsometry_normalisation_max_percentile must satisfy 0 <= min < max <= 100 (got -1 and 99)")
+    string(FIND "${_holder_hy_fail_spec}" "|" _holder_hy_bar)
+    string(SUBSTRING "${_holder_hy_fail_spec}" 0 ${_holder_hy_bar} _holder_hy_fail_case)
+    math(EXPR _holder_hy_bar "${_holder_hy_bar} + 1")
+    string(SUBSTRING "${_holder_hy_fail_spec}" ${_holder_hy_bar} -1 _holder_hy_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_holder_hypsometry_${_holder_hy_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_holder_hypsometry_${_holder_hy_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_holder_hy_fail_msg}"
+        --expect-absent holderhybad_holder_hypsometry.csv
+        --expect-absent holderhybad_holder_exponent.tif
+    )
+endforeach()
+# The n_bands message, "holder_hypsometry_n_bands must be >= 0 (0 = automatic;
+# got -1)", contains a semicolon, which a CMake list would split: pinned as the
+# two pieces either side of it.
+add_lsdtt_cli_smoke_test(
+    failure_spectral_analysis_holder_hypsometry_negative_bands
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_hypsometry_negative_bands.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: holder_hypsometry_n_bands must be >= 0 (0 = automatic"
+    --stderr-contains " got -1)"
+    --expect-absent holderhybad_holder_hypsometry.csv
+    --expect-absent holderhybad_holder_exponent.tif
+)
+
+# Spectral slope -> Hurst exponent H = (beta - 2)/2 and fractal dimension
+# D_f = 3 - H, and the optional wavelength-band spectral-slope fit
+# (lsdtt_raster_spectral_cpu.*, plan WP A5).
+#   formulas    H and D_f bitwise equal to their expressions, not clamped
+#   exact       PSD = C f^-beta exactly: beta to 1e-12, r^2 = 1, n_bins = the
+#               bins in the band (edges inclusive), < 3 bins -> NaN + n_bins
+#   validation  min >= max, non-positive, non-finite refused with messages
+#   fbm         fBm (beta = 2H + 2), 20 seeds, band 4-64 m: mean fitted beta
+#               within a measured band, increasing with H (FFTW; 77 without)
+#   threads     band fit bitwise identical at 1 / 4 threads and with another
+#               background (it reads only the observed binned PSD) (FFTW; 77 without)
+add_executable(lsdtt-test-spectral-slope-band cpp/test_spectral_slope_band.cpp)
+target_link_libraries(lsdtt-test-spectral-slope-band PRIVATE lsdtt3_cpu)
+foreach(_slope_band_mode IN ITEMS formulas exact validation fbm threads)
+    add_test(NAME unit_spectral_analysis_slope_band_${_slope_band_mode}
+             COMMAND lsdtt-test-spectral-slope-band ${_slope_band_mode})
+    lsdtt_set_tests_properties(unit_spectral_analysis_slope_band_${_slope_band_mode}
+        PROPERTIES LABELS "surface_metrics")
+endforeach()
+lsdtt_set_tests_properties(unit_spectral_analysis_slope_band_fbm
+                           unit_spectral_analysis_slope_band_threads
+    PROPERTIES SKIP_RETURN_CODE 77)
+
+# The CLI with both band options on the stream-burning fixture DEM (200 x 200
+# at 30 m; band 120-1920 m = 4-64 cells). Checks the console lines, the '#'
+# lines added to _significant_frequencies.csv, the two columns appended to the
+# radial spectrum header (last on the line), and the run-summary provenance.
+# n_bins = 24 is pinned as measured (spectral_log_bin_width 0.05 on this grid);
+# beta is not pinned.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_slope_band
+    lsdtt-spectral-analysis
+    spectral_analysis_slope_band.param.in
+    slopeband_radial_spectrum.csv
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --expect slopeband_significant_frequencies.csv
+    --stdout-contains "Sub-rollover beta source: "
+    --stdout-contains "Rollover H, D_f    : "
+    --stdout-contains "Sub-rollover H, D_f: "
+    --stdout-contains "--- Spectral slope over a wavelength band ---"
+    --stdout-contains "  Band requested      : 120 to 1920 m"
+    --stdout-contains "  Band beta           : "
+    --stdout-contains "  Band H, D_f         : "
+    --expect-file-contains "slopeband_radial_spectrum.csv:frequency_cycles_per_m,wavelength_m,psd,background_psd,normalised_psd,beta_by_bin,r_sq_by_bin,hurst_exponent_by_bin,fractal_dimension_by_bin"
+    --expect-file-not-contains "slopeband_radial_spectrum.csv:fractal_dimension_by_bin,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# n_significant_frequencies,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# rollover_hurst_exponent,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# rollover_fractal_dimension,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# sub_rollover_beta_source,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# sub_rollover_hurst_exponent,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# sub_rollover_fractal_dimension,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_min_wavelength_metres,120"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_max_wavelength_metres,1920"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_n_bins,24"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_beta,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_beta_standard_error,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_r_squared,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_hurst_exponent,"
+    --expect-file-contains "slopeband_significant_frequencies.csv:# spectral_slope_band_fractal_dimension,"
+    --expect-file-contains "slopeband_run_summary.json:\"rollover_hurst_exponent\": "
+    --expect-file-contains "slopeband_run_summary.json:\"sub_rollover_beta_source\": "
+    --expect-file-contains "slopeband_run_summary.json:\"spectral_slope_band_beta\": "
+    --expect-file-contains "slopeband_run_summary.json:\"spectral_slope_band_n_bins\": "
+    --expect-file-contains "slopeband_run_summary.json:\"spectral_slope_band_fractal_dimension\": "
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_slope_band PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# A band too narrow for a fit (1000-1100 m, fewer than 3 bins) warns, reports
+# NaN values and still completes.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_slope_band_few_bins
+    lsdtt-spectral-analysis
+    spectral_analysis_slope_band_few_bins.param.in
+    slopebandfew_significant_frequencies.csv
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --stderr-contains "WARNING: only "
+    --stderr-contains "the band fit needs 3, so its values are NaN"
+    --expect-file-contains "slopebandfew_significant_frequencies.csv:# spectral_slope_band_beta,nan"
+    --expect-file-contains "slopebandfew_significant_frequencies.csv:# spectral_slope_band_hurst_exponent,nan"
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_slope_band_few_bins PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# Bad band options are refused before the DEM is read, with the message naming
+# the option. 0 is the unset default, so min 0 with max 120 is refused as only
+# one limit set (an explicit 0 cannot be told from the default: the ingested
+# parameter file writes every default).
+foreach(_slope_band_fail_spec IN ITEMS
+        "min_not_less|spectral_slope_min_wavelength_metres (1920) must be less than spectral_slope_max_wavelength_metres (120)"
+        "min_zero|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres must be set together: both > 0 for a band fit, or both 0 (unset) for none (got 0 and 120)"
+        "max_negative|spectral_slope_max_wavelength_metres must be finite and > 0 (got -120)"
+        "only_min|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres must be set together: both > 0 for a band fit, or both 0 (unset) for none (got 120 and 0)"
+        "only_max|spectral_slope_min_wavelength_metres and spectral_slope_max_wavelength_metres must be set together: both > 0 for a band fit, or both 0 (unset) for none (got 0 and 1920)")
+    string(FIND "${_slope_band_fail_spec}" "|" _slope_band_bar)
+    string(SUBSTRING "${_slope_band_fail_spec}" 0 ${_slope_band_bar} _slope_band_fail_case)
+    math(EXPR _slope_band_bar "${_slope_band_bar} + 1")
+    string(SUBSTRING "${_slope_band_fail_spec}" ${_slope_band_bar} -1 _slope_band_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_slope_band_${_slope_band_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_slope_band_${_slope_band_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_slope_band_fail_msg}"
+        --expect-absent slopebandbad_significant_frequencies.csv
+    )
+endforeach()
+
 # The old key valley_spacing_m still works, with a deprecation warning, and is
 # recorded as valley_spacing_area_exponent 0.37 in the ingested parameters.
 add_lsdtt_cli_smoke_test(
@@ -10220,6 +10894,26 @@ if(LSDTT_ENABLE_PERF_TESTS)
                      ${CMAKE_CURRENT_BINARY_DIR}/perf_output --performance)
     lsdtt_set_tests_properties(performance_hillslope_implicit
         PROPERTIES LABELS "hillslope" SKIP_RETURN_CODE 77 TIMEOUT 1800)
+
+    # Pointwise Hölder exponent: wall time per window scale and in total at
+    # 2000^2 and 3200^2 cells (~4e6 and ~1e7), K = 8, 1 and 4 threads, from the
+    # same driver as unit_spectral_analysis_holder_exponent_*. REPORTED, NEVER
+    # ASSERTED; skips (77) in a build without NDEBUG. About 25 B per cell beyond
+    # the DEM, so ~300 MB at 1e7 cells.
+    add_test(NAME performance_spectral_analysis_holder_exponent
+             COMMAND lsdtt-test-spectral-analysis-holder-exponent performance)
+    lsdtt_set_tests_properties(performance_spectral_analysis_holder_exponent
+        PROPERTIES LABELS "surface_metrics" SKIP_RETURN_CODE 77 TIMEOUT 1800)
+
+    # Hölder exponent, BOTH estimators (oscillation and second_difference) on the
+    # same 3200^2 (~1e7-cell) DEM, 1 and 4 threads: wall time per scale and in
+    # total, from the same driver as
+    # unit_spectral_analysis_holder_second_difference_*. REPORTED, NEVER
+    # ASSERTED; skips (77) in a build without NDEBUG.
+    add_test(NAME performance_spectral_analysis_holder_second_difference
+             COMMAND lsdtt-test-spectral-analysis-holder-second-difference performance)
+    lsdtt_set_tests_properties(performance_spectral_analysis_holder_second_difference
+        PROPERTIES LABELS "surface_metrics" SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
     # Surface-metrics timing sweep: every comparison, plus the
     # marginal-cost-per-extra-metric and window-size (O(n)) studies.

@@ -1446,6 +1446,161 @@ void declare_true_north_bearing_parameters(
         "Orientations", "param", ""};
 }
 
+void declare_holder_exponent_parameters(std::map<std::string, int>&         int_default_map,
+                                        std::map<std::string, float>&       float_default_map,
+                                        std::map<std::string, std::string>& string_default_map,
+                                        lsdtt_help_registry&                help_map)
+{
+    int_default_map["holder_min_window_radius_pixels"] = 1;
+    help_map["holder_min_window_radius_pixels"] = {"int","1",
+        "Smallest window half-width delta_1 (pixels).",
+        "The window is the (2 delta + 1) x (2 delta + 1) square centred on the "
+        "cell. Must be >= 1. Must stay at its default when the radii are given "
+        "in metres (holder_min_window_radius_metres).",
+        "Holder exponent", "param", ""};
+
+    int_default_map["holder_max_window_radius_pixels"] = 16;
+    help_map["holder_max_window_radius_pixels"] = {"int","16",
+        "Largest window half-width delta_K (pixels).",
+        "Must exceed holder_min_window_radius_pixels by at least "
+        "holder_n_window_scales - 1. Cells closer than this to a non-periodic "
+        "edge lose the largest scales. Must stay at its default when the radii "
+        "are given in metres (holder_max_window_radius_metres).",
+        "Holder exponent", "param", ""};
+
+    // 0 (the default) = unset. An explicit 0 is the same as unset: parameter
+    // files written from a run carry every default, so a re-run from one
+    // supplies both keys, and the parser cannot tell a request from the default.
+    float_default_map["holder_min_window_radius_metres"] = 0.0f;
+    help_map["holder_min_window_radius_metres"] = {"float","0",
+        "Smallest window half-width delta_1 in metres; unset (0) = use the pixel radii.",
+        "Set together with holder_max_window_radius_metres to give the window "
+        "radii in metres, so DEMs of different resolution are compared over the "
+        "same physical scales. The holder_n_window_scales radii are spaced "
+        "geometrically in metres from the minimum to the maximum, each "
+        "converted to pixels with round(radius / dx), where dx is the DEM's x "
+        "cell size (the x and y cell sizes must agree to 1e-4 relative), then "
+        "forced to distinct increasing integers with the last equal to "
+        "round(maximum / dx), as for the pixel radii; so 30 to 480 m on a 30 m "
+        "DEM gives the pixel defaults 1, 2, 3, 4, 5, 7, 11, 16. 0 (the default) "
+        "means unset; both 0 = the pixel options apply. Otherwise both must be "
+        "set, finite and > 0, with the minimum less than the maximum, and "
+        "holder_min_window_radius_pixels and holder_max_window_radius_pixels "
+        "must stay at their defaults; one set and the other 0 is refused. Once "
+        "the DEM is read, a range that rounds to a minimum below 1 pixel, or to "
+        "fewer than holder_n_window_scales distinct pixel radii, is refused.",
+        "Holder exponent", "param", ""};
+
+    float_default_map["holder_max_window_radius_metres"] = 0.0f;
+    help_map["holder_max_window_radius_metres"] = {"float","0",
+        "Largest window half-width delta_K in metres; unset (0) = use the pixel radii.",
+        "See holder_min_window_radius_metres. 0 (the default) means unset; when "
+        "set, must be finite, > 0 and greater than the minimum.",
+        "Holder exponent", "param", ""};
+
+    int_default_map["holder_n_window_scales"] = 8;
+    help_map["holder_n_window_scales"] = {"int","8",
+        "Number of window scales K, spaced geometrically (2 to 16).",
+        "Radii are round(delta_1 r^(k-1)) with r = (delta_K/delta_1)^(1/(K-1)), "
+        "forced to distinct increasing integers, the last equal to delta_K "
+        "(in pixels, or in metres converted to pixels; see "
+        "holder_min_window_radius_metres). The defaults give 1, 2, 3, 4, 5, 7, "
+        "11, 16. The radii used are printed and recorded in the run summary.",
+        "Holder exponent", "param", ""};
+
+    int_default_map["holder_min_valid_scales"] = 4;
+    help_map["holder_min_valid_scales"] = {"int","4",
+        "Fewest usable scales for a cell to get an alpha (3 to holder_n_window_scales).",
+        "Two scales always fit a line exactly, so 3 is the floor.",
+        "Holder exponent", "param", ""};
+
+    float_default_map["holder_min_oscillation_metres"] = 1.0e-6f;
+    help_map["holder_min_oscillation_metres"] = {"float","1e-06",
+        "Oscillation O, or second difference D (metres), at or below which a scale is unusable at a cell.",
+        "The floor of both estimators. Flat windows have O = 0 and planes have "
+        "D = 0, with no logarithm. The default is a fixed "
+        "1e-6 m because the DEM's vertical resolution cannot be read from the "
+        "raster; set it to the vertical resolution (e.g. 0.01 for centimetre "
+        "DEMs) to keep quantisation steps out of the fit.",
+        "Holder exponent", "param", ""};
+
+    string_default_map["holder_estimator_algorithm_choice"] = "oscillation";
+    help_map["holder_estimator_algorithm_choice"] = {"string","oscillation",
+        "Holder estimator. Allowed values: oscillation, second_difference.",
+        "oscillation: O = max z - min z over the square window of each radius "
+        "delta, and alpha is the slope of log O against log delta (Kolwankar "
+        "and Levy Vehel 2002; Keylock et al.). "
+        "second_difference: at each radius delta, D = the largest of "
+        "|z(x + delta e) - 2 z(x) + z(x - delta e)| along the row and the "
+        "column and half of it along the two diagonals (whose points are "
+        "sqrt(2) delta away), and alpha is the slope of log D against log "
+        "delta. A linear trend cancels, so curved smooth surfaces give alpha "
+        "near 2 wherever they are curved, not only at stationary points, and "
+        "planes give D = 0: no usable scale, alpha nodata (counted as cells "
+        "below the floor). A scale is skipped when any of its "
+        "9 points is nodata or beyond a non-periodic edge, or D <= "
+        "holder_min_oscillation_metres. Not in Keylock et al.; noisier than "
+        "the oscillation (one lag per direction, not a window extreme).",
+        "Holder exponent", "param", ""};
+}
+
+void declare_arcmap_d8_flowdirection_input_parameter(
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map)
+{
+    string_default_map["arcmap_d8_flowdirection_fname"] = "";
+    help_map["arcmap_d8_flowdirection_fname"] = {"string","",
+        "Route on this D8 flow-direction raster instead of steepest descent on the DEM.",
+        "ArcMap D8 codes: E=1, SE=2, S=4, SW=8, W=16, NW=32, N=64, NE=128, and 0 for an "
+        "outlet (what lsdtt-channel-extraction's write_arcmap_d8_flowdirection_raster and "
+        "lsdtt-synthetic-networks' write_arcmap_d8_flowdirection_raster write). Relative "
+        "to read_path. It must be on the DEM's grid, and every DEM cell with data needs a "
+        "code. The DEM then supplies only the valid cells and the elevations; it is not "
+        "filled, because routing no longer depends on it. A step off the grid through an "
+        "'o' or 'b' boundary, or into nodata, ends at an outlet; through an 'n' boundary it "
+        "is an error; through a 'p' boundary it wraps. A cycle is an error. Empty "
+        "(default): steepest-descent routing on the DEM.",
+        "Flow routing", "param", ""};
+}
+
+void declare_holder_hypsometry_parameters(std::map<std::string, int>&         int_default_map,
+                                          std::map<std::string, float>&       float_default_map,
+                                          std::map<std::string, std::string>& string_default_map,
+                                          lsdtt_help_registry&                help_map)
+{
+    string_default_map["holder_hypsometry_normalisation_choice"] = "percentile";
+    help_map["holder_hypsometry_normalisation_choice"] = {"string","percentile",
+        "How z and alpha are normalised to [0, 1]. Allowed values: percentile, min_max.",
+        "percentile: (v - lo) / (hi - lo) clamped to [0, 1], with lo and hi the "
+        "holder_hypsometry_normalisation_min_percentile and _max_percentile "
+        "percentiles of the used cells; resists extreme alpha at edges, flats "
+        "and single-cell spikes. min_max: lo and hi are the minimum and maximum "
+        "(Keylock et al. 2020, eqs 1-2).",
+        "Holder hypsometry", "param", ""};
+
+    float_default_map["holder_hypsometry_normalisation_min_percentile"] = 1.0f;
+    help_map["holder_hypsometry_normalisation_min_percentile"] = {"float","1",
+        "Lower percentile bound of the percentile normalisation.",
+        "Percentiles interpolate linearly between sorted values. Must satisfy 0 <= "
+        "min < max <= 100 (checked under either normalisation; ignored by min_max).",
+        "Holder hypsometry", "param", ""};
+
+    float_default_map["holder_hypsometry_normalisation_max_percentile"] = 99.0f;
+    help_map["holder_hypsometry_normalisation_max_percentile"] = {"float","99",
+        "Upper percentile bound of the percentile normalisation.",
+        "Must satisfy 0 <= min < max <= 100 (checked under either normalisation; "
+        "ignored by min_max).",
+        "Holder hypsometry", "param", ""};
+
+    int_default_map["holder_hypsometry_n_bands"] = 0;
+    help_map["holder_hypsometry_n_bands"] = {"int","0",
+        "Number of equal-count bands of alpha* and of z*; 0 = automatic.",
+        "Automatic: N / 8000 (integer division) clamped to 20..500, and at most N, "
+        "for N usable cells, so a band holds about 8000 cells (Keylock et al. "
+        "used 500 bands on a 2048 x 2048 DEM). A value above N is an error.",
+        "Holder hypsometry", "param", ""};
+}
+
 void declare_http_request_parameters(std::map<std::string, int>& int_default_map,
                                      lsdtt_help_registry&        help_map)
 {

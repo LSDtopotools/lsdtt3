@@ -504,6 +504,9 @@ lsdtt_evidence(unit_internal_drainage unit exact_solution property negative)
 lsdtt_evidence(unit_internal_drainage_detect unit exact_solution metamorphic)
 lsdtt_evidence(unit_drainage_injection_weights unit characterisation)  # removed loops kept verbatim
 lsdtt_evidence(unit_boundary_conditions unit characterisation)
+lsdtt_evidence(unit_raster_nested_extrema_brute_force unit differential)  # brute-force window reference
+lsdtt_evidence(unit_raster_nested_extrema_thread_invariance unit metamorphic)
+lsdtt_evidence(unit_raster_nested_extrema_invalid_input unit negative)
 lsdtt_evidence(unit_junction_graph_orders unit characterisation)
 foreach(_t IN ITEMS circular summaries comparisons junction_angles trellis grouping)
     lsdtt_evidence(unit_channel_bearing_statistics_${_t} unit exact_solution)
@@ -565,6 +568,86 @@ foreach(_t IN ITEMS align bearings edges)
     lsdtt_evidence(unit_spectral_analysis_significant_2d_${_t} unit exact_solution)
 endforeach()
 lsdtt_evidence(unit_spectral_analysis_significant_2d_seed unit metamorphic)
+# Hölder exponent. Every mode except fbm also checks each cell against a
+# brute-force window reference written in the driver (differential).
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_radii unit exact_solution property negative)
+lsdtt_evidence(unit_flow_d8_imposed_round_trip unit metamorphic)  # imposed = steepest-descent graph
+lsdtt_evidence(unit_channel_tokunaga_perfect_tree unit exact_solution negative)  # known a, c by construction
+lsdtt_evidence(unit_channel_tokunaga_dem_network unit differential property)  # independent recount + basin brute force
+lsdtt_evidence(unit_channel_tokunaga_poisson_glm unit exact_solution negative)  # closed-form two-group MLE
+lsdtt_evidence(unit_channel_tokunaga_offsets unit exact_solution negative)  # hand mean / pooled T_k
+lsdtt_evidence(smoke_synthetic_networks_flow_direction system smoke property)  # every land cell coded
+lsdtt_evidence(smoke_channel_network_analysis_imposed_ocn system smoke characterisation property)  # order table pinned; no incomplete basins with closed edges
+foreach(_t IN ITEMS bad_code cycle wrong_grid)
+    lsdtt_evidence(failure_channel_network_analysis_d8_${_t} system negative)
+endforeach()
+lsdtt_evidence(unit_flow_d8_imposed_rules unit exact_solution negative)  # hand grids
+lsdtt_evidence(unit_flow_d8_imposed_converter unit exact_solution negative)  # literal code table
+lsdtt_evidence(unit_flow_d8_imposed_ocn_graph unit metamorphic property)  # OCN receivers reproduced exactly
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_metres_radii unit exact_solution metamorphic differential negative)  # worked radii; metres = pixel radii; explicit radii vs brute force
+foreach(_t IN ITEMS plane cusp step parabola_ridge)
+    lsdtt_evidence(unit_spectral_analysis_holder_exponent_${_t} unit exact_solution differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_fbm unit characterisation)  # measured band, 20 seeds
+foreach(_t IN ITEMS threads nodata affine fit_paths)
+    lsdtt_evidence(unit_spectral_analysis_holder_exponent_${_t} unit metamorphic differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_edges unit exact_solution differential)
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_step_r2_degenerate unit exact_solution)  # r^2 = 1 on zero-variance fits
+lsdtt_evidence(smoke_spectral_analysis_holder_exponent system smoke property)  # alpha count = edge rule
+lsdtt_evidence(smoke_spectral_analysis_holder_only system smoke property)  # spectral outputs absent, same alpha counts
+lsdtt_evidence(smoke_spectral_analysis_holder_metres system smoke exact_solution property)  # radii worked from the metres; alpha count = edge rule
+foreach(_t IN ITEMS metres_with_pixels metres_too_few_radii)
+    lsdtt_evidence(failure_spectral_analysis_holder_${_t} system negative)
+endforeach()
+lsdtt_evidence(smoke_basin_stats_holder_hypsometry system smoke property)  # columns, valid/invalid basin counts, invalid-row reason
+lsdtt_evidence(smoke_basin_stats_holder_hypsometry_metres system smoke exact_solution)  # radii worked from the metres
+foreach(_t IN ITEMS metres_one_set metres_with_pixels metres_too_few_radii bad_normalisation_off)
+    lsdtt_evidence(failure_basin_stats_holder_${_t} system negative)
+endforeach()
+lsdtt_evidence(failure_spectral_analysis_no_analysis system negative)
+lsdtt_evidence(failure_spectral_analysis_band_without_spectrum system negative)
+# Hölder second-difference estimator: every mode except fbm also checks each
+# cell against a brute-force second-difference reference (differential).
+foreach(_t IN ITEMS plane parabola cusp ridge hillslope)
+    lsdtt_evidence(unit_spectral_analysis_holder_second_difference_${_t} unit exact_solution differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_second_difference_fbm unit characterisation)  # measured band, 20 seeds
+foreach(_t IN ITEMS threads nodata affine fit_paths)
+    lsdtt_evidence(unit_spectral_analysis_holder_second_difference_${_t} unit metamorphic differential)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_holder_second_difference_below_floor_oscillation unit metamorphic differential negative)
+lsdtt_evidence(smoke_spectral_analysis_holder_second_difference system smoke property)  # alpha / planar counts
+# Hölder-conditioned hypsometry (WP B1). Expected values are worked out in the
+# driver from the definitions (long double, stable sort, integer band edges).
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_moments unit exact_solution differential)  # hand values + long double two-pass
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_bands unit exact_solution differential negative)  # hand cases + stable-sort reference
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_histogram2d unit exact_solution property negative)
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_identity unit property differential)  # sum n_b mean_b / N = I; per-band reference
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_basin_stats unit metamorphic)  # I_hyp = basin-stats HI on the same cells
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_cell_list unit metamorphic exact_solution negative)  # list = mask form; 59/60-cell boundary
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_basin_holder unit metamorphic property negative)  # basin record = mask form; direct counts
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_independent unit property)  # theta, sigma_r within derived sampling bands
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_monotone unit exact_solution)  # theta from the construction
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_determinism unit metamorphic)  # threads, repeats, z + c
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_ties unit exact_solution differential)  # tie rule, single-value bands
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_include unit metamorphic exact_solution negative)  # mask = compaction; counts; throws
+foreach(_t IN ITEMS oscillation second_difference)
+    lsdtt_evidence(smoke_spectral_analysis_holder_hypsometry_${_t} system smoke property)  # cell / band / row counts from the edge rule
+endforeach()
+foreach(_t IN ITEMS no_exponent bad_normalisation percentiles_reversed percentile_above_100
+                    percentile_negative negative_bands)
+    lsdtt_evidence(failure_spectral_analysis_holder_hypsometry_${_t} system negative)
+endforeach()
+# Spectral slope -> H, D_f and the wavelength-band slope fit (WP A5).
+foreach(_t IN ITEMS formulas exact)
+    lsdtt_evidence(unit_spectral_analysis_slope_band_${_t} unit exact_solution)
+endforeach()
+lsdtt_evidence(unit_spectral_analysis_slope_band_validation unit negative)
+lsdtt_evidence(unit_spectral_analysis_slope_band_fbm unit characterisation)  # measured band, 20 seeds
+lsdtt_evidence(unit_spectral_analysis_slope_band_threads unit metamorphic)
+lsdtt_evidence(smoke_spectral_analysis_slope_band system smoke characterisation)  # n_bins pinned
+lsdtt_evidence(smoke_spectral_analysis_slope_band_few_bins system smoke property)  # < 3 bins -> NaN, run completes
 lsdtt_evidence(unit_vertical_units unit exact_solution property negative)
 # Consolidation characterisation: the removed copies kept verbatim.
 foreach(_t IN ITEMS raster_cell_predicates raster_sampling grid_neighbours
@@ -801,6 +884,8 @@ lsdtt_evidence(performance_flow_routines unit performance)
 lsdtt_evidence(performance_hillslope_implicit unit performance)
 lsdtt_evidence(perf_cosmo_lsdn_production unit performance)
 lsdtt_evidence(performance_surface_metrics system performance)
+lsdtt_evidence(performance_spectral_analysis_holder_exponent unit performance)
+lsdtt_evidence(performance_spectral_analysis_holder_second_difference unit performance)
 lsdtt_evidence(performance_hype_model unit performance property)  # fails on water balance only
 
 # =============================================================================

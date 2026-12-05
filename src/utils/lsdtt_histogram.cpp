@@ -23,6 +23,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lsdtt {
@@ -1183,6 +1184,103 @@ log_binned_density compute_log_binned_density(const std::vector<double>& values,
         out.width.push_back(w);
         out.count.push_back(c);
         out.density.push_back(c / (n * w));
+    }
+    return out;
+}
+
+// -----------------------------------------------------------------------------
+// compute_equal_count_bands
+// -----------------------------------------------------------------------------
+lsdtt_equal_count_bands compute_equal_count_bands(const std::vector<double>& values,
+                                                  std::size_t n_bands)
+{
+    const std::size_t n = values.size();
+    if (n_bands < 1)
+        throw std::invalid_argument("compute_equal_count_bands: n_bands must be >= 1");
+    if (n_bands > n)
+        throw std::invalid_argument(
+            "compute_equal_count_bands: n_bands (" + std::to_string(n_bands) +
+            ") exceeds the number of values (" + std::to_string(n) + ")");
+    for (const double v : values)
+        if (std::isnan(v))
+            throw std::invalid_argument("compute_equal_count_bands: values must not be NaN");
+
+    // Sort (value, index) lexicographically: a total order, so std::sort is
+    // deterministic and ties are broken by ascending index.
+    std::vector<std::pair<double, std::size_t>> keyed(n);
+    for (std::size_t i = 0; i < n; ++i) keyed[i] = {values[i], i};
+    std::sort(keyed.begin(), keyed.end());
+
+    lsdtt_equal_count_bands out;
+    out.n_values = n;
+    out.n_bands  = n_bands;
+    out.band_start.resize(n_bands + 1);
+    const std::size_t q = n / n_bands;
+    const std::size_t r = n % n_bands;
+    for (std::size_t b = 0; b <= n_bands; ++b)
+        out.band_start[b] = b * q + (b * r) / n_bands;   // floor(b n / n_bands)
+
+    out.band_count.resize(n_bands);
+    out.band_median.resize(n_bands);
+    out.band_single_value.resize(n_bands);
+    for (std::size_t b = 0; b < n_bands; ++b)
+    {
+        const std::size_t s = out.band_start[b];
+        const std::size_t e = out.band_start[b + 1];
+        const std::size_t c = e - s;
+        out.band_count[b] = c;
+        const std::size_t mid = s + c / 2;
+        out.band_median[b] = (c % 2 == 1)
+            ? keyed[mid].first
+            : 0.5 * (keyed[mid - 1].first + keyed[mid].first);
+        out.band_single_value[b] = (keyed[s].first == keyed[e - 1].first) ? 1 : 0;
+    }
+
+    out.order.resize(n);
+    for (std::size_t k = 0; k < n; ++k) out.order[k] = keyed[k].second;
+    return out;
+}
+
+// -----------------------------------------------------------------------------
+// compute_histogram_2d
+// -----------------------------------------------------------------------------
+lsdtt_histogram_2d compute_histogram_2d(const std::vector<double>& x,
+                                        const std::vector<double>& y,
+                                        std::size_t nx, std::size_t ny,
+                                        double x_lower, double x_upper,
+                                        double y_lower, double y_upper)
+{
+    if (x.size() != y.size())
+        throw std::invalid_argument("compute_histogram_2d: x and y differ in size");
+    if (nx < 1 || ny < 1)
+        throw std::invalid_argument("compute_histogram_2d: nx and ny must be >= 1");
+    if (!std::isfinite(x_lower) || !std::isfinite(x_upper) ||
+        !std::isfinite(y_lower) || !std::isfinite(y_upper))
+        throw std::invalid_argument("compute_histogram_2d: bounds must be finite");
+    if (!(x_lower < x_upper) || !(y_lower < y_upper))
+        throw std::invalid_argument("compute_histogram_2d: each lower bound must be < its upper bound");
+
+    lsdtt_histogram_2d out;
+    out.nx = nx;
+    out.ny = ny;
+    out.x_edges = compute_equal_width_bin_edges(x_lower, x_upper, nx);
+    out.y_edges = compute_equal_width_bin_edges(y_lower, y_upper, ny);
+    out.counts.assign(nx * ny, 0);
+
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        const double xv = x[i];
+        const double yv = y[i];
+        // Written so NaN fails the test and counts as outside.
+        if (!(xv >= x_lower && xv <= x_upper && yv >= y_lower && yv <= y_upper))
+        {
+            ++out.n_outside;
+            continue;
+        }
+        const std::size_t ix = find_bin_index_unchecked(xv, out.x_edges);
+        const std::size_t iy = find_bin_index_unchecked(yv, out.y_edges);
+        ++out.counts[ix * ny + iy];
+        ++out.n_counted;
     }
     return out;
 }

@@ -283,7 +283,7 @@ edge (see ``RasterMeta``). Typical round trip::
     out = lsdtt3.Raster.from_numpy(z * 2, dem.mask_numpy(), dem.metadata)
     out.write("doubled.tif")
 
-Not constructible directly; create one with ``Raster.from_numpy()`` or ``Raster.read()``. It is also returned by ``add()``, ``add_uniform_noise()``, ``aspect()``, ``breach_depressions()`` and 285 more.
+Not constructible directly; create one with ``Raster.from_numpy()`` or ``Raster.read()``. It is also returned by ``add()``, ``add_uniform_noise()``, ``aspect()``, ``breach_depressions()`` and 286 more.
 
 Attributes
 ----------
@@ -984,7 +984,14 @@ rollover_beta : float
 rollover_frequency : float
 rollover_wavelength : float
 sub_rollover_beta : float
+sub_rollover_beta_source : str
+    Where ``sub_rollover_beta`` came from: ``'sub_rollover_fit'`` (a measured fit), or the fallbacks ``'rollover_beta'`` or ``'default_value'``.
 wavelength : numpy.ndarray
+
+Methods
+-------
+slope_in_wavelength_band(min_wavelength_metres: float, max_wavelength_metres: float) -> dict
+    Fit the spectral slope over a wavelength band.
 
 Authors
 -------
@@ -1044,9 +1051,43 @@ psd_2d(self) -> numpy.ndarray
 
 (self) -> float
 
+#### `slope_in_wavelength_band`
+
+slope_in_wavelength_band(self, min_wavelength_metres: float, max_wavelength_metres: float) -> dict
+
+Fit the spectral slope over a wavelength band.
+
+The fit of ``lsdtt-spectral-analysis`` ``spectral_slope_min_wavelength_metres``
+and ``spectral_slope_max_wavelength_metres``: beta = -(slope of log10 PSD
+against log10 frequency) over the bins of the log-binned observed spectrum
+whose wavelength lies in [min, max], ends included. Use it to compare the
+spectral slope with the Hölder exponent over the same scales.
+
+Parameters
+----------
+min_wavelength_metres, max_wavelength_metres : float
+    The band (m); both > 0 and min < max.
+
+Returns
+-------
+dict
+    ``beta``, ``beta_standard_error``, ``r_squared``, ``n_bins``, the
+    frequency and wavelength range of the bins used, and
+    ``hurst_exponent`` = (beta - 2) / 2 and ``fractal_dimension`` = 3 - H
+    (meaningful for a self-affine surface, 2 < beta < 4). Fewer than 3 bins
+    gives NaN values.
+
+```python
+def slope_in_wavelength_band(self, min_wavelength_metres: float, max_wavelength_metres: float) -> dict
+```
+
 #### `sub_rollover_beta`
 
 (self) -> float
+
+#### `sub_rollover_beta_source`
+
+Where ``sub_rollover_beta`` came from: ``'sub_rollover_fit'`` (a measured fit), or the fallbacks ``'rollover_beta'`` or ``'default_value'``.
 
 #### `wavelength`
 
@@ -2527,6 +2568,114 @@ B. Gailleton
 
 ```python
 def hillshade(raster: lsdtt3.Raster, azimuth: float = 315.0, altitude: float = 45.0, z_factor: float = 1.0) -> lsdtt3.Raster
+```
+
+---
+
+## `holder_exponent`
+
+Pointwise Hölder exponent alpha of a DEM.
+
+The routine of ``lsdtt-spectral-analysis`` ``run_holder_exponent`` and of
+``lsdtt-basin-stats`` ``run_holder_hypsometry`` (after Keylock et al. 2020).
+At each cell a local measure of variation in square windows of several
+half-widths is regressed on window size in log-log space; the slope is alpha.
+
+Parameters
+----------
+dem : Raster
+    Elevation raster (m) in a projected metre CRS.
+estimator : {"oscillation", "second_difference"}, default="oscillation"
+    Local measure: the elevation range (max - min) in the window, or the
+    largest absolute second difference (CLI
+    ``holder_estimator_algorithm_choice``).
+min_window_radius_pixels, max_window_radius_pixels : int, default=1, 16
+    Smallest and largest window half-width (the window is
+    ``(2 r + 1) x (2 r + 1)``).
+min_window_radius_metres, max_window_radius_metres : float, default=0.0
+    Give the radii in metres instead; set both (> 0) and leave the pixel
+    radii at their defaults. Converted with the DEM's x cell size.
+n_window_scales : int, default=8
+    Number of window sizes, spaced geometrically.
+min_valid_scales : int, default=4
+    Cells with fewer usable scales get no alpha (nodata).
+min_oscillation_metres : float, default=1e-6
+    A scale whose measure is below this is not usable (planar windows).
+boundary_conditions : str, default="oooo"
+    North/east/south/west; ``p`` wraps windows across that edge, any other
+    character truncates them.
+compute_fit_r2 : bool, default=False
+    Also return the r² of each cell's fit.
+compute_planar_mask : bool, default=False
+    Also return a byte raster that is 1 where alpha is nodata because the
+    windows were planar (below ``min_oscillation_metres``).
+n_threads : int, default=0
+    OpenMP thread count; 0 uses the runtime default.
+
+Returns
+-------
+dict
+    ``holder_exponent`` (Raster), ``fit_r2`` (Raster or None),
+    ``planar_mask`` (Raster or None), ``estimator``,
+    ``window_radii_pixels``, ``n_alpha_cells``, ``n_planar_cells``.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def holder_exponent(dem: lsdtt3.Raster, estimator: str = 'oscillation', min_window_radius_pixels: int = 1, max_window_radius_pixels: int = 16, min_window_radius_metres: float = 0.0, max_window_radius_metres: float = 0.0, n_window_scales: int = 8, min_valid_scales: int = 4, min_oscillation_metres: float = 1e-06, boundary_conditions: str = 'oooo', compute_fit_r2: bool = False, compute_planar_mask: bool = False, n_threads: int = 0) -> dict
+```
+
+---
+
+## `holder_hypsometry`
+
+Hölder-conditioned hypsometry over a whole DEM.
+
+The routine of ``lsdtt-spectral-analysis`` ``run_holder_hypsometry``. Over
+the cells with both an elevation and an alpha, z and alpha are normalised to
+z* and alpha* in [0, 1] and split into equal-count bands. ``I_hyp`` is the
+mean z*, ``I_alpha`` the mean alpha*; the profiles z* given alpha* and
+alpha* given z* give the residual standard deviation, skewness, excess
+kurtosis and slope theta. For per-basin values use
+``BasinCollection.holder_hypsometry``.
+
+Parameters
+----------
+dem : Raster
+    Elevation (m).
+alpha : Raster
+    Hölder exponent on the same grid (``holder_exponent(dem)["holder_exponent"]``).
+normalisation : {"percentile", "min_max"}, default="percentile"
+    ``percentile`` clamps to the ``min_percentile`` and ``max_percentile``
+    percentiles of the used cells; ``min_max`` uses the extremes (Keylock
+    et al. 2020, eqs 1-2).
+min_percentile, max_percentile : float, default=1.0, 99.0
+    Bounds of the percentile normalisation.
+n_bands : int, default=0
+    Number of bands; 0 = N / 8000 clamped to 20..500 for N usable cells.
+compute_joint_histogram : bool, default=False
+    Also return the 50 x 50 joint histogram of (alpha*, z*).
+n_threads : int, default=0
+    OpenMP thread count; 0 uses the runtime default.
+
+Returns
+-------
+dict
+    Summary values (``valid``, ``message``, ``n_cells``, bounds,
+    ``I_hyp``, ``I_alpha``, ``hyp_*`` and ``alpha_*`` profile statistics),
+    ``hyp_given_alpha`` and ``alpha_given_z`` (pandas DataFrames, one row
+    per band) and ``joint_histogram`` (DataFrame or None). An invalid
+    result (too few cells, equal bounds) has ``valid`` False, the reason in
+    ``message`` and NaN statistics.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def holder_hypsometry(dem: lsdtt3.Raster, alpha: lsdtt3.Raster, normalisation: str = 'percentile', min_percentile: float = 1.0, max_percentile: float = 99.0, n_bands: int = 0, compute_joint_histogram: bool = False, n_threads: int = 0) -> dict
 ```
 
 ---
