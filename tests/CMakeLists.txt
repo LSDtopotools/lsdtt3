@@ -9683,6 +9683,81 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "basin_stats_write_vector_format must be flatgeobuf, gpkg or csv"
 )
 
+# Per-basin Hölder-conditioned hypsometry (plan WP B2) on the basin_stats
+# fixture: alpha once on the whole DEM, each basin's slice passed as a cell
+# list. 16 basins hold the automatic 20 bands x 3 cells; one has 56 usable
+# cells, so its row is kept with holder_valid 0, the reason, and NaN
+# statistics (n_cells 56, 0 DEM nodata, 0 below floor, 44 alpha other, 20
+# bands). The library identities (record = include-mask form, below-floor
+# split) are in unit_spectral_analysis_holder_hypsometry_basin_holder.
+add_lsdtt_cli_smoke_test(
+    smoke_basin_stats_holder_hypsometry
+    lsdtt-basin-stats
+    basin_stats_holder_hypsometry.param.in
+    bshy_basin_stats.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "--- Holder exponent (oscillation estimator, whole DEM) ---"
+    --stdout-contains "Window radii (pixels)   : 1,2,3,4,5,7,11,16"
+    --stdout-contains "Radii from              : holder_min/max_window_radius_pixels"
+    --stdout-contains "Cells given alpha       : 19055"
+    --stdout-contains "Basins valid            : 16"
+    --stdout-contains "Basins invalid          : 1  (reason in holder_message)"
+    --expect-file-contains "bshy_basin_stats.csv:holder_valid,holder_message,holder_n_cells,holder_n_excluded_dem_nodata,holder_n_excluded_alpha_below_floor,holder_n_excluded_alpha_other,holder_n_bands,holder_z_lower_bound,holder_z_upper_bound,holder_alpha_lower_bound,holder_alpha_upper_bound,holder_I_hyp,holder_I_alpha,holder_hyp_residual_sd,holder_hyp_residual_skewness,holder_hyp_residual_excess_kurtosis,holder_hyp_theta,holder_alpha_residual_sd,holder_alpha_residual_skewness,holder_alpha_residual_excess_kurtosis,holder_alpha_theta,holder_n_single_value_alpha_bands,holder_n_single_value_z_bands"
+    # The message holds a semicolon (a CMake list separator), so in two parts.
+    --expect-file-contains "bshy_basin_stats.csv:,0,56 cells for 20 (automatic) bands"
+    --expect-file-contains "bshy_basin_stats.csv:at least 3 cells per band (60 cells) are needed,56,0,0,44,20,"
+    --expect-file-contains "bshy_run_summary.json:\"holder_hypsometry_n_basins_valid\": \"16\""
+    --expect-file-contains "bshy_run_summary.json:\"holder_window_radii_pixels\": \"1,2,3,4,5,7,11,16\""
+)
+lsdtt_set_tests_properties(smoke_basin_stats_holder_hypsometry PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# The same with the radii in metres (decision A10'): 60 to 600 m at 30 m =
+# 2,3,4,5,7,10,14,20 pixels; the wider margin leaves fewer cells with alpha
+# (18019) and a second basin below 60 usable cells.
+add_lsdtt_cli_smoke_test(
+    smoke_basin_stats_holder_hypsometry_metres
+    lsdtt-basin-stats
+    basin_stats_holder_hypsometry_metres.param.in
+    bshym_basin_stats.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Window radii (pixels)   : 2,3,4,5,7,10,14,20"
+    --stdout-contains "Radii from              : holder_min/max_window_radius_metres (60 to 600 m at cell size 30 m)"
+    --stdout-contains "Cells given alpha       : 18019"
+    --stdout-contains "Basins valid            : 15"
+    --stdout-contains "Basins invalid          : 2  (reason in holder_message)"
+    --expect-file-contains "bshym_run_summary.json:\"holder_min_window_radius_metres\": \"60\""
+    --expect-file-contains "bshym_run_summary.json:\"holder_window_radii_metres\": \"60,90,120,150,210,300,420,600\""
+)
+lsdtt_set_tests_properties(smoke_basin_stats_holder_hypsometry_metres PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# Bad Hölder options in lsdtt-basin-stats. All but metres_too_few_radii are
+# refused before the DEM is read; the normalisation name is checked even with
+# run_holder_hypsometry false.
+foreach(_bshy_fail_spec IN ITEMS
+        "metres_one_set|holder_min_window_radius_metres and holder_max_window_radius_metres must be set together: both > 0 for radii in metres, or both 0 (unset) to use the pixel radii (got 60 and 0)"
+        "metres_with_pixels|holder_min_window_radius_pixels and holder_max_window_radius_pixels must stay at their defaults (1 and 16) when holder_min_window_radius_metres and holder_max_window_radius_metres are set (got 1 and 20)"
+        "metres_too_few_radii|holder_min_window_radius_metres and holder_max_window_radius_metres (30 to 150 m): at cell size 30 m the radii round to 1 to 5 pixels, too few for holder_n_window_scales (8) distinct radii"
+        "bad_normalisation_off|holder_hypsometry_normalisation_choice must be percentile or min_max (got 'median')")
+    string(FIND "${_bshy_fail_spec}" "|" _bshy_bar)
+    string(SUBSTRING "${_bshy_fail_spec}" 0 ${_bshy_bar} _bshy_fail_case)
+    math(EXPR _bshy_bar "${_bshy_bar} + 1")
+    string(SUBSTRING "${_bshy_fail_spec}" ${_bshy_bar} -1 _bshy_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_basin_stats_holder_${_bshy_fail_case}
+        lsdtt-basin-stats
+        basin_stats_holder_${_bshy_fail_case}.param.in
+        unused_expected_output
+        --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+        --expect-failure
+        --stderr-contains "FATAL: ${_bshy_fail_msg}"
+        --expect-absent bshybad_basin_stats.csv
+    )
+    lsdtt_set_tests_properties(failure_basin_stats_holder_${_bshy_fail_case} PROPERTIES
+        FIXTURES_REQUIRED basin_stats_fixture)
+endforeach()
+
 # fill_before_routing: false (the two CLIs that have it). The NOTE is the
 # assertion; the router's refusal shows the option really was not applied.
 add_lsdtt_cli_smoke_test(
@@ -10020,6 +10095,10 @@ lsdtt_set_tests_properties(smoke_spectral_analysis_significant_2d_found PROPERTI
 # bound derived in the driver header).
 #   radii           default radii {1,2,3,4,5,7,11,16}, a sweep of valid radius
 #                   sets, every invalid option refused with its message
+#   metres_radii    radii in metres: metres = pixels x cell size reproduce the
+#                   pixel radii (sweep, 5 cell sizes); worked rounding/forcing;
+#                   option errors; square-pixel check; explicit radii bitwise =
+#                   derived, non-derivable radii against brute force
 #   plane           z = ax + by: alpha = 1, r^2 = 1, mask = edge rule
 #   cusp            |x - x0|^h, h = 0.3/0.5/0.7: alpha = h at x0, closed form off it
 #   step            H 1(x > x0): alpha = 0, usable scales delta >= m + 1, nodata below 4
@@ -10033,7 +10112,7 @@ lsdtt_set_tests_properties(smoke_spectral_analysis_significant_2d_found PROPERTI
 add_executable(lsdtt-test-spectral-analysis-holder-exponent
                cpp/test_spectral_analysis_holder_exponent.cpp)
 target_link_libraries(lsdtt-test-spectral-analysis-holder-exponent PRIVATE lsdtt3_cpu)
-foreach(_holder_mode IN ITEMS radii plane cusp step parabola_ridge fbm threads
+foreach(_holder_mode IN ITEMS radii metres_radii plane cusp step parabola_ridge fbm threads
                               nodata affine fit_paths edges)
     add_test(NAME unit_spectral_analysis_holder_exponent_${_holder_mode}
              COMMAND lsdtt-test-spectral-analysis-holder-exponent ${_holder_mode})
@@ -10197,6 +10276,47 @@ add_lsdtt_cli_smoke_test(
 lsdtt_set_tests_properties(smoke_spectral_analysis_holder_second_difference PROPERTIES
     FIXTURES_REQUIRED stream_burning_fixture)
 
+# Window radii in metres (decision A10'): 60 to 600 m at 30 m on the
+# stream-burning fixture = 2,3,4,5,7,10,14,20 pixels (round(2 x 10^(k/7))).
+# Alpha needs the 4 smallest scales inside the grid: (200 - 10)^2 = 36100
+# cells; all 8: (200 - 40)^2 = 25600. The metres are recorded in the summary.
+add_lsdtt_cli_smoke_test(
+    smoke_spectral_analysis_holder_metres
+    lsdtt-spectral-analysis
+    spectral_analysis_holder_metres.param.in
+    holderm_holder_hypsometry.csv
+    --read-path "${LSDTT_STREAM_BURNING_FIXTURE_DIR}/out"
+    --stdout-contains "Window radii (pixels)   : 2,3,4,5,7,10,14,20"
+    --stdout-contains "Window radii (metres)   : 60,90,120,150,210,300,420,600"
+    --stdout-contains "Radii from              : holder_min/max_window_radius_metres (60 to 600 m at cell size 30 m)"
+    --stdout-contains "Cells given alpha       : 36100  (25600 with all scales usable)"
+    --stdout-contains "Cells used              : 36100"
+    --expect-file-contains "holderm_run_summary.json:\"holder_min_window_radius_metres\": \"60\""
+    --expect-file-contains "holderm_run_summary.json:\"holder_max_window_radius_metres\": \"600\""
+)
+lsdtt_set_tests_properties(smoke_spectral_analysis_holder_metres PROPERTIES
+    FIXTURES_REQUIRED stream_burning_fixture)
+
+# Bad metre radii: pixel radii changed alongside is refused before the DEM is
+# read; radii that cannot be distinct at the DEM's cell size once it is read.
+foreach(_holder_m_fail_spec IN ITEMS
+        "metres_with_pixels|holder_min_window_radius_pixels and holder_max_window_radius_pixels must stay at their defaults (1 and 16) when holder_min_window_radius_metres and holder_max_window_radius_metres are set (got 2 and 16)"
+        "metres_too_few_radii|holder_min_window_radius_metres and holder_max_window_radius_metres (1 to 5 m): at cell size 1 m the radii round to 1 to 5 pixels, too few for holder_n_window_scales (8) distinct radii")
+    string(FIND "${_holder_m_fail_spec}" "|" _holder_m_bar)
+    string(SUBSTRING "${_holder_m_fail_spec}" 0 ${_holder_m_bar} _holder_m_fail_case)
+    math(EXPR _holder_m_bar "${_holder_m_bar} + 1")
+    string(SUBSTRING "${_holder_m_fail_spec}" ${_holder_m_bar} -1 _holder_m_fail_msg)
+    add_lsdtt_cli_smoke_test(
+        failure_spectral_analysis_holder_${_holder_m_fail_case}
+        lsdtt-spectral-analysis
+        spectral_analysis_holder_${_holder_m_fail_case}.param.in
+        unused_expected_output
+        --expect-failure
+        --stderr-contains "FATAL: ${_holder_m_fail_msg}"
+        --expect-absent holderbad_holder_exponent.tif
+    )
+endforeach()
+
 # An unknown estimator is refused before the DEM is read.
 add_lsdtt_cli_smoke_test(
     failure_spectral_analysis_holder_bad_estimator
@@ -10220,6 +10340,11 @@ add_lsdtt_cli_smoke_test(
 #   identity     sum n_b mean_b / N = I_hyp and I_alpha (N = 300007, uneven bands)
 #   basin_stats  I_hyp (min_max, basin via include) = compute_basin_stats HI on
 #                one D8-routed basin of a filled red-noise DEM
+#   cell_list    cell-list form = full-grid / include-mask forms bitwise
+#                (scrambled, duplicated, padded lists); min_cells_per_band
+#   basin_holder compute_basin_stats with the Hölder stage (WP B2): record =
+#                include-mask form on the basin; below-floor split; small
+#                basin invalid; throw recorded on the basin
 #   independent  alpha a random permutation: |theta| <= 4 SE, B sigma_r^2 / s^2
 #                inside the chi-square(B-1) 0.05-99.95 % band (5 fixed seeds)
 #   monotone     alpha strictly decreasing in z: band means, medians, theta =
@@ -10235,7 +10360,7 @@ add_lsdtt_cli_smoke_test(
 add_executable(lsdtt-test-holder-hypsometry cpp/test_holder_hypsometry.cpp)
 target_link_libraries(lsdtt-test-holder-hypsometry PRIVATE lsdtt3_cpu)
 foreach(_holder_hy_mode IN ITEMS moments bands histogram2d identity basin_stats
-                                 independent monotone determinism ties include)
+                                 cell_list basin_holder independent monotone determinism ties include)
     add_test(NAME unit_spectral_analysis_holder_hypsometry_${_holder_hy_mode}
              COMMAND lsdtt-test-holder-hypsometry ${_holder_hy_mode})
     lsdtt_set_tests_properties(unit_spectral_analysis_holder_hypsometry_${_holder_hy_mode}

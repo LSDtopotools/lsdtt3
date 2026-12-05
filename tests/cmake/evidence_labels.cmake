@@ -571,6 +571,7 @@ lsdtt_evidence(unit_spectral_analysis_significant_2d_seed unit metamorphic)
 # Hölder exponent. Every mode except fbm also checks each cell against a
 # brute-force window reference written in the driver (differential).
 lsdtt_evidence(unit_spectral_analysis_holder_exponent_radii unit exact_solution property negative)
+lsdtt_evidence(unit_spectral_analysis_holder_exponent_metres_radii unit exact_solution metamorphic differential negative)  # worked radii; metres = pixel radii; explicit radii vs brute force
 foreach(_t IN ITEMS plane cusp step parabola_ridge)
     lsdtt_evidence(unit_spectral_analysis_holder_exponent_${_t} unit exact_solution differential)
 endforeach()
@@ -582,6 +583,15 @@ lsdtt_evidence(unit_spectral_analysis_holder_exponent_edges unit exact_solution 
 lsdtt_evidence(unit_spectral_analysis_holder_exponent_step_r2_degenerate unit exact_solution)  # r^2 = 1 on zero-variance fits
 lsdtt_evidence(smoke_spectral_analysis_holder_exponent system smoke property)  # alpha count = edge rule
 lsdtt_evidence(smoke_spectral_analysis_holder_only system smoke property)  # spectral outputs absent, same alpha counts
+lsdtt_evidence(smoke_spectral_analysis_holder_metres system smoke exact_solution property)  # radii worked from the metres; alpha count = edge rule
+foreach(_t IN ITEMS metres_with_pixels metres_too_few_radii)
+    lsdtt_evidence(failure_spectral_analysis_holder_${_t} system negative)
+endforeach()
+lsdtt_evidence(smoke_basin_stats_holder_hypsometry system smoke property)  # columns, valid/invalid basin counts, invalid-row reason
+lsdtt_evidence(smoke_basin_stats_holder_hypsometry_metres system smoke exact_solution)  # radii worked from the metres
+foreach(_t IN ITEMS metres_one_set metres_with_pixels metres_too_few_radii bad_normalisation_off)
+    lsdtt_evidence(failure_basin_stats_holder_${_t} system negative)
+endforeach()
 lsdtt_evidence(failure_spectral_analysis_no_analysis system negative)
 lsdtt_evidence(failure_spectral_analysis_band_without_spectrum system negative)
 # Hölder second-difference estimator: every mode except fbm also checks each
@@ -602,6 +612,8 @@ lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_bands unit exact_solutio
 lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_histogram2d unit exact_solution property negative)
 lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_identity unit property differential)  # sum n_b mean_b / N = I; per-band reference
 lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_basin_stats unit metamorphic)  # I_hyp = basin-stats HI on the same cells
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_cell_list unit metamorphic exact_solution negative)  # list = mask form; 59/60-cell boundary
+lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_basin_holder unit metamorphic property negative)  # basin record = mask form; direct counts
 lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_independent unit property)  # theta, sigma_r within derived sampling bands
 lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_monotone unit exact_solution)  # theta from the construction
 lsdtt_evidence(unit_spectral_analysis_holder_hypsometry_determinism unit metamorphic)  # threads, repeats, z + c

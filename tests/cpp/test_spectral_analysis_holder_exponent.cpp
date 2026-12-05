@@ -38,6 +38,13 @@
 //   radii          holder_window_radii: the documented default {1,2,3,4,5,7,11,16},
 //                  strictly increasing / pinned ends over a sweep, and every
 //                  invalid option refused with its message.
+//   metres_radii   radii in metres (holder_window_radii_from_metres): metres =
+//                  pixel radii x cell size reproduce holder_window_radii over a
+//                  sweep and 5 cell sizes; the same metres at 10 and 5 m;
+//                  half-away rounding and forcing as worked out; every option
+//                  error refused with its message; holder_cell_size_metres
+//                  (square pixels only); explicit window_radii_pixels bitwise =
+//                  derived radii, and non-derivable radii against brute force.
 //   plane          z = a x + b y (incl. b = 0, a = 0, a non-dyadic case): O =
 //                  2 delta (|a| + |b|) dx, alpha = 1, r^2 = 1, mask = edge rule.
 //   cusp           z = |x - x0|^h, h = 0.3, 0.5, 0.7: alpha = h at x0; at
@@ -585,6 +592,200 @@ void run_radii()
     }
     catch (...) { nb_ok = false; }
     check(nb_ok, "boundary_conditions nbon (no periodic axis) accepted");
+}
+
+// =============================================================================
+// metres_radii (decision A10': window radii given in metres)
+// =============================================================================
+bool same_bits(const std::vector<float>& a, const std::vector<float>& b);   // defined below
+
+void run_metres_radii()
+{
+    // 1. Metres equal to pixel radii times the cell size give holder_window_radii
+    //    exactly, over a sweep of (min, max, K) and several cell sizes (dyadic
+    //    and not).
+    bool sweep_ok = true;
+    long long n_combos = 0;
+    for (const double cs : {1.0, 0.5, 2.5, 30.0, 0.3})
+        for (int lo = 1; lo <= 5; ++lo)
+            for (int hi = lo + 1; hi <= 60; ++hi)
+                for (int K = 2; K <= 16 && K <= hi - lo + 1; ++K)
+                {
+                    ++n_combos;
+                    const std::vector<int> px = holder_window_radii(lo, hi, K);
+                    const std::vector<int> m =
+                        holder_window_radii_from_metres(lo * cs, hi * cs, K, cs);
+                    if (m != px && sweep_ok)
+                    {
+                        std::cout << "  cs " << cs << " (" << lo << "," << hi << "," << K
+                                  << "): metres gave";
+                        for (int v : m) std::cout << " " << v;
+                        std::cout << ", pixels gave";
+                        for (int v : px) std::cout << " " << v;
+                        std::cout << "\n";
+                    }
+                    sweep_ok = sweep_ok && (m == px);
+                }
+    check(sweep_ok, "holder_window_radii_from_metres(lo cs, hi cs, K, cs) = holder_window_radii(lo, hi, K) over " +
+                        std::to_string(n_combos) + " combinations and 5 cell sizes");
+    check(holder_window_radii_from_metres(30.0, 480.0, 8, 30.0) ==
+              std::vector<int>({1, 2, 3, 4, 5, 7, 11, 16}),
+          "30 to 480 m at 30 m = the pixel defaults {1,2,3,4,5,7,11,16}");
+
+    // 2. The same metres at two resolutions: the radii in metres stay near the
+    //    same physical scales. 10 to 160 m: {1..16} px at 10 m, {2..32} px at 5 m;
+    //    pixels x cell size within half a cell of the geometric sequence except
+    //    where forced apart.
+    const std::vector<int> r10 = holder_window_radii_from_metres(10.0, 160.0, 8, 10.0);
+    const std::vector<int> r5  = holder_window_radii_from_metres(10.0, 160.0, 8, 5.0);
+    check(r10 == std::vector<int>({1, 2, 3, 4, 5, 7, 11, 16}), "10-160 m at 10 m = {1,2,3,4,5,7,11,16}");
+    {
+        // At 5 m: round(2 x 16^(k/7)) = round(2, 2.97, 4.42, 6.56, 9.75, 14.49, 21.53, 32)
+        // = 2, 3, 4, 7, 10, 14, 22, 32 (no forcing needed).
+        std::vector<int> expect;
+        for (int k = 0; k < 8; ++k)
+            expect.push_back(static_cast<int>(std::lround(10.0 * std::pow(16.0, k / 7.0) / 5.0)));
+        check(r5 == expect, "10-160 m at 5 m = round(10 x 16^(k/7) / 5)");
+        check(r5 == std::vector<int>({2, 3, 4, 7, 10, 14, 22, 32}), "10-160 m at 5 m = {2,3,4,7,10,14,22,32}");
+        bool half_cell = true;
+        for (int k = 0; k < 8; ++k)
+            half_cell = half_cell &&
+                std::fabs(r5[k] * 5.0 - 10.0 * std::pow(16.0, k / 7.0)) <= 2.5 + 1e-9;
+        check(half_cell, "10-160 m at 5 m: every radius within half a cell of the metre scale");
+    }
+
+    // 3. Rounding is half away from zero (std::lround): 15 m at 30 m = 0.5 px -> 1.
+    {
+        const std::vector<int> r = holder_window_radii_from_metres(15.0, 480.0, 8, 30.0);
+        check(r.front() == 1 && r.back() == 16, "15-480 m at 30 m: 0.5 px rounds to 1, 16 px at the top");
+        bool inc = true;
+        for (std::size_t k = 1; k < r.size(); ++k) inc = inc && r[k] > r[k - 1];
+        check(inc && r.size() == 8, "15-480 m at 30 m: 8 strictly increasing radii");
+    }
+    // Forcing: 30 to 300 m at 30 m with 8 scales: 1..10 rounded {1,1,2,3,4,5,7,10}
+    // forced to {1,2,3,4,5,6,7,10}? Worked out: ratio 10^(1/7);
+    // round(10^(k/7)) = 1,1,2,3,4,5,7,10 -> forced 1,2,3,4,5,6,7,10.
+    {
+        std::vector<int> raw;
+        for (int k = 0; k < 8; ++k) raw.push_back(static_cast<int>(std::lround(std::pow(10.0, k / 7.0))));
+        check(raw == std::vector<int>({1, 1, 2, 3, 4, 5, 7, 10}), "raw rounding of 10^(k/7) as worked out");
+        check(holder_window_radii_from_metres(30.0, 300.0, 8, 30.0) ==
+                  std::vector<int>({1, 2, 3, 4, 5, 6, 7, 10}),
+              "30-300 m at 30 m: forced strictly increasing = {1,2,3,4,5,6,7,10}");
+    }
+
+    // 4. The option checks.
+    check(!validate_holder_window_radius_metres_options(1, 16, 8, 0.0, 0.0),
+          "both metres 0: unset (false)");
+    check(validate_holder_window_radius_metres_options(1, 16, 8, 30.0, 480.0),
+          "both metres set: true");
+    check(!validate_holder_window_radius_metres_options(3, 40, 8, 0.0, 0.0),
+          "both metres 0 with non-default pixel radii: unset, no throw");
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    expect_throw([] { (void)validate_holder_window_radius_metres_options(1, 16, 8, 30.0, 0.0); },
+                 "must be set together", "only min set");
+    expect_throw([] { (void)validate_holder_window_radius_metres_options(1, 16, 8, 0.0, 480.0); },
+                 "must be set together", "only max set");
+    expect_throw([] { (void)validate_holder_window_radius_metres_options(1, 16, 8, -30.0, 480.0); },
+                 "must be finite and > 0 (got -30 and 480)", "negative min");
+    expect_throw([&] { (void)validate_holder_window_radius_metres_options(1, 16, 8, 30.0, nan); },
+                 "must be finite and > 0", "NaN max");
+    expect_throw([] { (void)validate_holder_window_radius_metres_options(1, 16, 8, 480.0, 30.0); },
+                 "holder_min_window_radius_metres (480) must be less than holder_max_window_radius_metres (30)",
+                 "min > max");
+    expect_throw([] { (void)validate_holder_window_radius_metres_options(1, 16, 8, 30.0, 30.0); },
+                 "must be less than", "min = max");
+    expect_throw([] { (void)validate_holder_window_radius_metres_options(2, 16, 8, 30.0, 480.0); },
+                 "must stay at their defaults (1 and 16)", "pixel min away from default");
+    expect_throw([] { (void)validate_holder_window_radius_metres_options(1, 20, 8, 30.0, 480.0); },
+                 "(got 1 and 20)", "pixel max away from default");
+    expect_throw([] { (void)validate_holder_window_radius_metres_options(1, 16, 17, 30.0, 480.0); },
+                 "holder_n_window_scales must be between 2 and 16 (got 17)", "K = 17");
+    expect_throw([] { (void)holder_window_radii_from_metres(0.0, 0.0, 8, 30.0); },
+                 "are not set (both 0)", "from_metres with both unset");
+    expect_throw([] { (void)holder_window_radii_from_metres(30.0, 480.0, 8, 0.0); },
+                 "need a cell size that is finite and > 0 (got 0)", "cell size 0");
+    expect_throw([&] { (void)holder_window_radii_from_metres(30.0, 480.0, 8, nan); },
+                 "need a cell size that is finite and > 0", "cell size NaN");
+    expect_throw([] { (void)holder_window_radii_from_metres(14.9, 480.0, 8, 30.0); },
+                 "the smallest radius must be at least 1 pixel", "min rounds to 0 px");
+    expect_throw([] { (void)holder_window_radii_from_metres(30.0, 150.0, 8, 30.0); },
+                 "at cell size 30 m the radii round to 1 to 5 pixels, too few for holder_n_window_scales (8) distinct radii",
+                 "1..5 px for 8 scales");
+    expect_throw([] { (void)holder_window_radii_from_metres(1.0, 1.0e12, 8, 1.0); },
+                 "is more than 1e9 pixels", "radius beyond int range");
+    // Boundary: exactly K distinct pixels is allowed (1..8 for 8 scales).
+    check(holder_window_radii_from_metres(30.0, 240.0, 8, 30.0) ==
+              std::vector<int>({1, 2, 3, 4, 5, 6, 7, 8}),
+          "30-240 m at 30 m, 8 scales: exactly 1..8");
+
+    // 5. holder_cell_size_metres: |dx|, square pixels only.
+    {
+        lsdtt_raster_meta m;
+        m.n_rows = 4; m.n_cols = 4; m.cell_size = 30.0;
+        check(holder_cell_size_metres(m) == 30.0, "cell size 30 (cell_size_y unset)");
+        m.cell_size_y = 30.0 * (1.0 + 0.5e-4);
+        check(holder_cell_size_metres(m) == 30.0, "dy within 1e-4 relative: accepted, returns dx");
+        m.cell_size_y = 30.0 * (1.0 + 2.0e-4);
+        expect_throw([&] { (void)holder_cell_size_metres(m); }, "need square pixels", "dy 2e-4 off");
+        m.cell_size_y = 0.0;
+        m.cell_size = -30.0;
+        check(holder_cell_size_metres(m) == 30.0, "negative cell size: |dx|");
+        m.cell_size = 0.0;
+        expect_throw([&] { (void)holder_cell_size_metres(m); }, "finite and > 0", "cell size 0");
+    }
+
+    // 6. Explicit window_radii_pixels in compute_holder_exponent.
+    const test_field f = make_random(61, 57, 21);
+    const lsdtt_raster_cpu dem = to_raster(f);
+    {
+        // Explicit = the derived defaults: bitwise identical output.
+        lsdtt_holder_exponent_options o = default_opts("oooo");
+        const lsdtt_holder_exponent_result r_def = compute_holder_exponent(dem, o);
+        o.window_radii_pixels = holder_window_radii(1, 16, 8);
+        o.min_window_radius_pixels = 4;   // ignored when explicit radii are given
+        o.max_window_radius_pixels = 9;
+        const lsdtt_holder_exponent_result r_exp = compute_holder_exponent(dem, o);
+        check(r_exp.diagnostics.radii_pixels == holder_window_radii(1, 16, 8),
+              "explicit radii reported in diagnostics; pixel min/max ignored");
+        check(same_bits(r_def.holder_exponent.get_data(), r_exp.holder_exponent.get_data()) &&
+                  r_def.holder_exponent.get_mask() == r_exp.holder_exponent.get_mask() &&
+                  same_bits(r_def.fit_r2.get_data(), r_exp.fit_r2.get_data()) &&
+                  r_def.usable_scale_mask == r_exp.usable_scale_mask,
+              "explicit radii = derived defaults: alpha, r^2 and scale mask bitwise identical");
+    }
+    {
+        // Explicit radii that holder_window_radii cannot produce: against the
+        // brute-force reference (which takes the radii directly).
+        const std::vector<int> radii{2, 3, 5, 8, 13};
+        lsdtt_holder_exponent_options o = default_opts("oooo");
+        o.n_window_scales = 5;
+        o.min_valid_scales = 3;
+        o.window_radii_pixels = radii;
+        const lsdtt_holder_exponent_result res = compute_holder_exponent(dem, o);
+        check(res.diagnostics.radii_pixels == radii, "explicit {2,3,5,8,13}: diagnostics");
+        const reference ref = brute_reference(f, radii, false, false, o.min_oscillation_metres,
+                                              o.min_valid_scales);
+        compare_with_reference(res, ref, radii, "explicit radii {2,3,5,8,13}");
+    }
+    {
+        lsdtt_holder_exponent_options o;
+        o.window_radii_pixels = {1, 2, 3};
+        expect_throw([&] { (void)validate_holder_exponent_options(o); },
+                     "3 radii given for holder_n_window_scales (8)", "explicit radii: wrong count");
+        o.n_window_scales = 3;
+        o.min_valid_scales = 3;
+        o.window_radii_pixels = {0, 2, 3};
+        expect_throw([&] { (void)validate_holder_exponent_options(o); },
+                     "must be >= 1 pixel (got 0)", "explicit radii: 0");
+        o.window_radii_pixels = {1, 3, 3};
+        expect_throw([&] { (void)validate_holder_exponent_options(o); },
+                     "strictly increasing (got 3 then 3)", "explicit radii: repeat");
+        o.n_window_scales = 17;
+        o.window_radii_pixels.assign(17, 1);
+        expect_throw([&] { (void)validate_holder_exponent_options(o); },
+                     "holder_n_window_scales must be between 2 and 16 (got 17)", "explicit radii: K 17");
+    }
 }
 
 // =============================================================================
@@ -1438,6 +1639,7 @@ int main(int argc, char* argv[])
     try
     {
         if (mode == "radii")               run_radii();
+        else if (mode == "metres_radii")   run_metres_radii();
         else if (mode == "plane")          run_plane();
         else if (mode == "cusp")           run_cusp();
         else if (mode == "step")           run_step();
@@ -1463,7 +1665,7 @@ int main(int argc, char* argv[])
         else
         {
             std::cerr << "Usage: lsdtt-test-spectral-analysis-holder-exponent "
-                         "<radii|plane|cusp|step|step_r2_degenerate|parabola_ridge|fbm|threads|nodata|"
+                         "<radii|metres_radii|plane|cusp|step|step_r2_degenerate|parabola_ridge|fbm|threads|nodata|"
                          "affine|fit_paths|edges|performance [sizes...]>\n";
             return 2;
         }

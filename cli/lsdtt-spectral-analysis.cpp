@@ -345,7 +345,8 @@ int main(int argc, char* argv[])
     help_map["run_holder_exponent"] = {"bool","false",
         "Compute the pointwise Holder exponent alpha.",
         "With the default oscillation estimator, O = max z - min z over square "
-        "windows of half-width delta (pixels) at several scales, and alpha is "
+        "windows of half-width delta (pixels, or metres converted to pixels: "
+        "holder_min_window_radius_metres) at several scales, and alpha is "
         "the least-squares slope of log O against log delta (Kolwankar and Levy "
         "Vehel 2002; Keylock et al.). Any surface with a gradient at the window "
         "scale (planar, convex or concave) gives alpha near 1; cliffs, "
@@ -359,62 +360,10 @@ int main(int argc, char* argv[])
         "estimator instead.",
         "Holder exponent", "switch", ""};
 
-    int_default_map["holder_min_window_radius_pixels"] = 1;
-    help_map["holder_min_window_radius_pixels"] = {"int","1",
-        "Smallest window half-width delta_1 (pixels).",
-        "The window is the (2 delta + 1) x (2 delta + 1) square centred on the "
-        "cell. Must be >= 1.",
-        "Holder exponent", "param", ""};
-
-    int_default_map["holder_max_window_radius_pixels"] = 16;
-    help_map["holder_max_window_radius_pixels"] = {"int","16",
-        "Largest window half-width delta_K (pixels).",
-        "Must exceed holder_min_window_radius_pixels by at least "
-        "holder_n_window_scales - 1. Cells closer than this to a non-periodic "
-        "edge lose the largest scales.",
-        "Holder exponent", "param", ""};
-
-    int_default_map["holder_n_window_scales"] = 8;
-    help_map["holder_n_window_scales"] = {"int","8",
-        "Number of window scales K, spaced geometrically (2 to 16).",
-        "Radii are round(delta_1 r^(k-1)) with r = (delta_K/delta_1)^(1/(K-1)), "
-        "forced to distinct increasing integers, the last equal to delta_K. "
-        "The defaults give 1, 2, 3, 4, 5, 7, 11, 16. The radii used are printed "
-        "and recorded in the run summary.",
-        "Holder exponent", "param", ""};
-
-    int_default_map["holder_min_valid_scales"] = 4;
-    help_map["holder_min_valid_scales"] = {"int","4",
-        "Fewest usable scales for a cell to get an alpha (3 to holder_n_window_scales).",
-        "Two scales always fit a line exactly, so 3 is the floor.",
-        "Holder exponent", "param", ""};
-
-    float_default_map["holder_min_oscillation_metres"] = 1.0e-6f;
-    help_map["holder_min_oscillation_metres"] = {"float","1e-06",
-        "Oscillation O, or second difference D (metres), at or below which a scale is unusable at a cell.",
-        "The floor of both estimators. Flat windows have O = 0 and planes have "
-        "D = 0, with no logarithm. The default is a fixed "
-        "1e-6 m because the DEM's vertical resolution cannot be read from the "
-        "raster; set it to the vertical resolution (e.g. 0.01 for centimetre "
-        "DEMs) to keep quantisation steps out of the fit.",
-        "Holder exponent", "param", ""};
-
-    string_default_map["holder_estimator_algorithm_choice"] = "oscillation";
-    help_map["holder_estimator_algorithm_choice"] = {"string","oscillation",
-        "Holder estimator. Allowed values: oscillation, second_difference.",
-        "oscillation: the window oscillation O above (Keylock et al.). "
-        "second_difference: at each radius delta, D = the largest of "
-        "|z(x + delta e) - 2 z(x) + z(x - delta e)| along the row and the "
-        "column and half of it along the two diagonals (whose points are "
-        "sqrt(2) delta away), and alpha is the slope of log D against log "
-        "delta. A linear trend cancels, so curved smooth surfaces give alpha "
-        "near 2 wherever they are curved, not only at stationary points, and "
-        "planes give D = 0: no usable scale, alpha nodata (see "
-        "write_holder_planar_mask_raster). A scale is skipped when any of its "
-        "9 points is nodata or beyond a non-periodic edge, or D <= "
-        "holder_min_oscillation_metres. Not in Keylock et al.; noisier than "
-        "the oscillation (one lag per direction, not a window extreme).",
-        "Holder exponent", "param", ""};
+    // The shared Hölder options (radii in pixels or metres, scales, floor,
+    // estimator), declared once for every CLI that computes alpha.
+    lsdtt::declare_holder_exponent_parameters(
+        int_default_map, float_default_map, string_default_map, help_map);
 
     bool_default_map["write_holder_exponent_raster"] = true;
     help_map["write_holder_exponent_raster"] = {"bool","true",
@@ -461,37 +410,8 @@ int main(int argc, char* argv[])
         "lower and upper bounds.",
         "Holder hypsometry", "switch", ""};
 
-    string_default_map["holder_hypsometry_normalisation_choice"] = "percentile";
-    help_map["holder_hypsometry_normalisation_choice"] = {"string","percentile",
-        "How z and alpha are normalised to [0, 1]. Allowed values: percentile, min_max.",
-        "percentile: (v - lo) / (hi - lo) clamped to [0, 1], with lo and hi the "
-        "holder_hypsometry_normalisation_min_percentile and _max_percentile "
-        "percentiles of the used cells; resists extreme alpha at edges, flats "
-        "and single-cell spikes. min_max: lo and hi are the minimum and maximum "
-        "(Keylock et al. 2020, eqs 1-2).",
-        "Holder hypsometry", "param", ""};
-
-    float_default_map["holder_hypsometry_normalisation_min_percentile"] = 1.0f;
-    help_map["holder_hypsometry_normalisation_min_percentile"] = {"float","1",
-        "Lower percentile bound of the percentile normalisation.",
-        "Percentiles interpolate linearly between sorted values. Must satisfy 0 <= "
-        "min < max <= 100 (checked under either normalisation; ignored by min_max).",
-        "Holder hypsometry", "param", ""};
-
-    float_default_map["holder_hypsometry_normalisation_max_percentile"] = 99.0f;
-    help_map["holder_hypsometry_normalisation_max_percentile"] = {"float","99",
-        "Upper percentile bound of the percentile normalisation.",
-        "Must satisfy 0 <= min < max <= 100 (checked under either normalisation; "
-        "ignored by min_max).",
-        "Holder hypsometry", "param", ""};
-
-    int_default_map["holder_hypsometry_n_bands"] = 0;
-    help_map["holder_hypsometry_n_bands"] = {"int","0",
-        "Number of equal-count bands of alpha* and of z*; 0 = automatic.",
-        "Automatic: N / 8000 (integer division) clamped to 20..500, and at most N, "
-        "for N usable cells, so a band holds about 8000 cells (Keylock et al. "
-        "used 500 bands on a 2048 x 2048 DEM). A value above N is an error.",
-        "Holder hypsometry", "param", ""};
+    lsdtt::declare_holder_hypsometry_parameters(
+        int_default_map, float_default_map, string_default_map, help_map);
 
     bool_default_map["write_holder_hypsometry_profiles_csv"] = false;
     help_map["write_holder_hypsometry_profiles_csv"] = {"bool","false",
@@ -594,6 +514,11 @@ int main(int argc, char* argv[])
         }
     }
 
+    // Float options typed as decimals: rounding to 7 decimals restores the
+    // value the user typed (0.1, not 0.100000001), as for the 2D confidence.
+    const auto typed_value = [](float v)
+    { return std::round(static_cast<double>(v) * 1.0e7) / 1.0e7; };
+
     // Validate the boundary conditions and Hölder options before any analysis.
     lsdtt::lsdtt_holder_exponent_options hopts;
     hopts.boundary_conditions      = sf["boundary_conditions"];
@@ -606,6 +531,12 @@ int main(int argc, char* argv[])
     hopts.compute_fit_r2           = bf["write_holder_fit_r2_raster"];
     hopts.compute_below_floor_mask = bf["write_holder_planar_mask_raster"];
     hopts.n_threads                = ifs["n_threads"];
+    // Window radii in metres: 0 = unset, as for the spectral-slope band.
+    const double holder_min_radius_metres =
+        typed_value(ff["holder_min_window_radius_metres"]);
+    const double holder_max_radius_metres =
+        typed_value(ff["holder_max_window_radius_metres"]);
+    bool holder_radii_in_metres = false;
     try
     {
         hopts.estimator_choice = lsdtt::holder_estimator_from_name(
@@ -613,7 +544,16 @@ int main(int argc, char* argv[])
         (void)lsdtt::nested_extrema_wrap_from_boundary_conditions(
             hopts.boundary_conditions);
         if (bf["run_holder_exponent"])
+        {
+            holder_radii_in_metres = lsdtt::validate_holder_window_radius_metres_options(
+                hopts.min_window_radius_pixels, hopts.max_window_radius_pixels,
+                hopts.n_window_scales, holder_min_radius_metres,
+                holder_max_radius_metres);
+            // With radii in metres the pixel options are at their defaults
+            // (1 to 16, room for any 2 to 16 scales), so this checks the other
+            // options; the radii themselves are checked once the DEM is read.
             (void)lsdtt::validate_holder_exponent_options(hopts);
+        }
     }
     catch (const std::exception& e)
     {
@@ -625,8 +565,6 @@ int main(int argc, char* argv[])
     // The percentiles are read as floats; rounding to 7 decimals restores the
     // value the user typed (0.1, not 0.100000001), as for the 2D confidence.
     lsdtt::lsdtt_holder_hypsometry_options hyopts;
-    const auto typed_value = [](float v)
-    { return std::round(static_cast<double>(v) * 1.0e7) / 1.0e7; };
     hyopts.min_percentile =
         typed_value(ff["holder_hypsometry_normalisation_min_percentile"]);
     hyopts.max_percentile =
@@ -759,6 +697,30 @@ int main(int argc, char* argv[])
     }
 
     // -------------------------------------------------------------------------
+    // Hölder window radii in metres -> pixels. An exception to validating every
+    // option before the DEM is read: the conversion needs the DEM's cell size
+    // (x cell size; x and y must agree to 1e-4 relative). It runs before any
+    // analysis, so a refusal leaves no outputs.
+    // -------------------------------------------------------------------------
+    double holder_cell_size = std::fabs(dem.get_meta().cell_size);
+    if (bf["run_holder_exponent"] && holder_radii_in_metres)
+    {
+        try
+        {
+            holder_cell_size = lsdtt::holder_cell_size_metres(dem.get_meta());
+            hopts.window_radii_pixels = lsdtt::holder_window_radii_from_metres(
+                holder_min_radius_metres, holder_max_radius_metres,
+                hopts.n_window_scales, holder_cell_size);
+            (void)lsdtt::validate_holder_exponent_options(hopts);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "\nFATAL: " << e.what() << "\n";
+            return 1;
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Run spectral analysis
     // -------------------------------------------------------------------------
     std::cout << "\n--- Spectral analysis ---\n";
@@ -873,14 +835,33 @@ int main(int argc, char* argv[])
         }
 
         const lsdtt::lsdtt_holder_exponent_diagnostics& hd = hr.diagnostics;
-        std::ostringstream radii_text;
+        // Radii in pixels and in metres (radius x the x cell size): comma
+        // separated for the console and run summary, ';' separated for the CSV.
+        std::ostringstream radii_text, radii_metres_text;
+        std::ostringstream radii_csv, radii_metres_csv;
         for (std::size_t k = 0; k < hd.radii_pixels.size(); ++k)
-            radii_text << (k ? "," : "") << hd.radii_pixels[k];
+        {
+            const std::string metres = lsdtt::csv_number(
+                static_cast<double>(hd.radii_pixels[k]) * holder_cell_size);
+            radii_text        << (k ? "," : "") << hd.radii_pixels[k];
+            radii_metres_text << (k ? "," : "") << metres;
+            radii_csv         << (k ? ";" : "") << hd.radii_pixels[k];
+            radii_metres_csv  << (k ? ";" : "") << metres;
+        }
         std::ostringstream chain_text;
         for (std::size_t k = 0; k < hd.chain_radii_pixels.size(); ++k)
             chain_text << (k ? "," : "") << hd.chain_radii_pixels[k];
 
         std::cout << "  Window radii (pixels)   : " << radii_text.str() << "\n";
+        std::cout << "  Window radii (metres)   : " << radii_metres_text.str() << "\n";
+        if (holder_radii_in_metres)
+            std::cout << "  Radii from              : holder_min/max_window_radius_metres ("
+                      << lsdtt::csv_number(holder_min_radius_metres) << " to "
+                      << lsdtt::csv_number(holder_max_radius_metres)
+                      << " m at cell size " << lsdtt::csv_number(holder_cell_size)
+                      << " m)\n";
+        else
+            std::cout << "  Radii from              : holder_min/max_window_radius_pixels\n";
         if (hd.chain_radii_pixels.size() != hd.radii_pixels.size())
             std::cout << "  Dilation chain (pixels) : " << chain_text.str()
                       << "  (intermediate radii not fitted)\n";
@@ -899,6 +880,17 @@ int main(int argc, char* argv[])
                                                 estimator_name);
         lsdtt::lsdtt_run_record::add_provenance("holder_window_radii_pixels",
                                                 radii_text.str());
+        lsdtt::lsdtt_run_record::add_provenance("holder_window_radii_metres",
+                                                radii_metres_text.str());
+        if (holder_radii_in_metres)
+        {
+            lsdtt::lsdtt_run_record::add_provenance(
+                "holder_min_window_radius_metres",
+                lsdtt::csv_number(holder_min_radius_metres));
+            lsdtt::lsdtt_run_record::add_provenance(
+                "holder_max_window_radius_metres",
+                lsdtt::csv_number(holder_max_radius_metres));
+        }
         lsdtt::lsdtt_run_record::add_provenance("holder_n_alpha_cells",
                                                 std::to_string(hd.n_alpha_cells));
         lsdtt::lsdtt_run_record::add_provenance("holder_n_below_floor_cells",
@@ -1063,7 +1055,8 @@ int main(int argc, char* argv[])
                      "hyp_residual_sd,hyp_residual_skewness,hyp_residual_excess_kurtosis,"
                      "hyp_theta,alpha_residual_sd,alpha_residual_skewness,"
                      "alpha_residual_excess_kurtosis,alpha_theta,"
-                     "n_single_value_alpha_bands,n_single_value_z_bands\n";
+                     "n_single_value_alpha_bands,n_single_value_z_bands,"
+                     "holder_window_radii_pixels,holder_window_radii_metres\n";
                 f << estimator_name << "," << norm_name << ","
                   << (percentile_norm ? csv_number(hyopts.min_percentile) : "") << ","
                   << (percentile_norm ? csv_number(hyopts.max_percentile) : "") << ","
@@ -1077,7 +1070,8 @@ int main(int argc, char* argv[])
                   << csv_number(ha.residual_excess_kurtosis) << "," << csv_number(ha.theta) << ","
                   << csv_number(az.residual_sd) << "," << csv_number(az.residual_skewness) << ","
                   << csv_number(az.residual_excess_kurtosis) << "," << csv_number(az.theta) << ","
-                  << ha.n_single_value_bands << "," << az.n_single_value_bands << "\n";
+                  << ha.n_single_value_bands << "," << az.n_single_value_bands << ","
+                  << radii_csv.str() << "," << radii_metres_csv.str() << "\n";
                 std::cout << "Wrote: " << o << "\n";
             }
 

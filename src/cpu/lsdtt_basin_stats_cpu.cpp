@@ -207,6 +207,56 @@ std::vector<basin_stats_outlet_result> compute_basin_stats(
             const lsdtt_descriptive_stats elev_stats =
                 compute_descriptive_stats(elev_values);
 
+            // Hölder-conditioned hypsometry on this basin's slice, as a cell
+            // list. Not fatal: an invalid basin (too few cells for its bands,
+            // equal bounds) or a throw is recorded on the record and the basin
+            // is still returned.
+            if (options.holder_hypsometry != nullptr && options.holder_alpha != nullptr)
+            {
+                basin_stats_record& hrec = out.record;
+                hrec.holder_hypsometry_computed = true;
+                try
+                {
+                    hrec.holder_hypsometry = compute_holder_hypsometry(
+                        dem, *options.holder_alpha, upslope.begin(), upslope.end(),
+                        *options.holder_hypsometry);
+
+                    // Below-floor cells have data and a nodata alpha, so each
+                    // is among the alpha exclusions. Counted with the same DEM
+                    // validity rule as the hypsometry (the slice holds no
+                    // duplicates; negative entries are padding).
+                    if (options.holder_below_floor_mask != nullptr)
+                    {
+                        const std::vector<float>&        zd = dem.get_data();
+                        const std::vector<std::uint8_t>& zm = dem.get_mask();
+                        const std::vector<float>&        bd =
+                            options.holder_below_floor_mask->get_data();
+                        const std::vector<std::uint8_t>& bm =
+                            options.holder_below_floor_mask->get_mask();
+                        std::int64_t n_bf = 0;
+                        for (const std::int64_t* it = upslope.begin();
+                             it != upslope.end(); ++it)
+                        {
+                            if (*it < 0) continue;
+                            const std::size_t i = static_cast<std::size_t>(*it);
+                            if (i >= zd.size() || i >= bd.size()) continue;
+                            const float z = zd[i];
+                            if ((!zm.empty() && zm[i] == 0) || !std::isfinite(z) ||
+                                meta.is_nodata(z))
+                                continue;
+                            if ((bm.empty() || bm[i] != 0) && bd[i] == 1.0f) ++n_bf;
+                        }
+                        hrec.holder_n_excluded_alpha_below_floor = n_bf;
+                    }
+                }
+                catch (const std::exception& e)
+                {
+                    hrec.holder_hypsometry       = lsdtt_holder_hypsometry_result{};
+                    hrec.holder_hypsometry.valid = false;
+                    hrec.holder_hypsometry.message = e.what();
+                }
+            }
+
             double s25 = 0.0, s50 = 0.0, s75 = 0.0;
             if (!slope_values.empty())
             {

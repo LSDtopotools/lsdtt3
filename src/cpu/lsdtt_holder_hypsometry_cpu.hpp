@@ -49,7 +49,10 @@
 //   are typically single-valued once a band holds fewer than N / 100 cells).
 // n_bands = 0 (automatic): clamp(N / 8000, 20, 500) (integer division), then
 // min(that, N), so a band holds about 8000 cells (Keylock: 500 bands on a
-// 2048^2 DEM). A requested n_bands > N gives an invalid result.
+// 2048^2 DEM). A requested n_bands > N gives an invalid result, and so does
+// n_bands x min_cells_per_band > N (min_cells_per_band = 1 by default, when
+// the two rules coincide; lsdtt-basin-stats sets 3, so an automatic 20 bands
+// need at least 60 used cells).
 //
 // PROFILES.
 //   hyp_given_alpha[b] = mean z* over alpha*-band b, abscissa = the median
@@ -77,7 +80,8 @@
 //
 // DEGENERATE INPUT. Fewer than 3 used cells, z_hi <= z_lo or a_hi <= a_lo (for
 // example a flat tile, or more than max_percentile - min_percentile percent of
-// the cells on one value), or n_bands > N give valid = false with a message;
+// the cells on one value), n_bands > N or n_bands x min_cells_per_band > N give
+// valid = false with a message;
 // nothing is thrown, so a per-basin caller can skip the basin. Only invalid
 // options throw (std::invalid_argument).
 //
@@ -93,6 +97,15 @@
 // 8 B more for its sorted copy (at most 24 B in all, while it runs). The bands
 // of the two variables are built one after the other. Nothing per cell of the
 // full grid is allocated (validity is tested in place, twice).
+//
+// CELL LISTS. The cell-list overload (rasters plus a list of flat indices, e.g.
+// one basin) works on the listed cells only: it sorts a copy of the list
+// ascending (O(L log L)) and drops negative entries and duplicates, then runs
+// the same computation as the include-mask form, so it neither allocates nor
+// scans anything per cell of the full grid. Because cells are taken in
+// ascending flat index, a list of every cell gives a result bitwise identical
+// to the full-grid form with an empty include, and a list of the cells where
+// include != 0 one bitwise identical to that include.
 // =============================================================================
 
 #ifndef LSDTT_HOLDER_HYPSOMETRY_CPU_HPP
@@ -124,6 +137,10 @@ struct lsdtt_holder_hypsometry_options
 
     // Number of equal-count bands; 0 = automatic (see the file header).
     int n_bands = 0;
+
+    // Fewest used cells per band (>= 1): n_bands x min_cells_per_band > N
+    // gives an invalid result. 1 (the default) is the plain n_bands > N rule.
+    int min_cells_per_band = 1;
 
     // Return the per-band profiles (the summary statistics are always
     // computed; this only keeps the per-band vectors in the result).
@@ -240,7 +257,8 @@ holder_hypsometry_normalisation_from_name(const std::string& name);
 // min_percentile and max_percentile finite with 0 <= min < max <= 100 (checked
 // whatever the normalisation; named holder_hypsometry_normalisation_min_percentile
 // / _max_percentile), n_bands >= 0 (holder_hypsometry_n_bands),
-// joint_histogram_bins >= 1, and a known normalisation.
+// min_cells_per_band >= 1, joint_histogram_bins >= 1, and a known
+// normalisation.
 // -----------------------------------------------------------------------------
 void validate_holder_hypsometry_options(const lsdtt_holder_hypsometry_options& opts);
 
@@ -271,6 +289,25 @@ void validate_holder_hypsometry_options(const lsdtt_holder_hypsometry_options& o
     const lsdtt_raster_cpu&                 dem,
     const lsdtt_raster_cpu&                 alpha,
     const std::vector<std::uint8_t>&        include,
+    const lsdtt_holder_hypsometry_options&  opts);
+
+// -----------------------------------------------------------------------------
+// compute_holder_hypsometry (rasters, cell list)
+//
+// As the raster form, on the cells listed in [cells_begin, cells_end): flat
+// (row-major) indices into the rasters, in any order. Negative entries are
+// skipped (a basin's upslope slice can hold them) and duplicates count once;
+// the list is copied and sorted ascending (see CELL LISTS in the file header),
+// and the sort is included in total_seconds. n_cells_considered is the number
+// of distinct non-negative entries. An entry >= the number of cells throws
+// std::invalid_argument, as do bad options and mismatched shapes. An empty
+// list gives valid = false.
+// -----------------------------------------------------------------------------
+[[nodiscard]] lsdtt_holder_hypsometry_result compute_holder_hypsometry(
+    const lsdtt_raster_cpu&                 dem,
+    const lsdtt_raster_cpu&                 alpha,
+    const std::int64_t*                     cells_begin,
+    const std::int64_t*                     cells_end,
     const lsdtt_holder_hypsometry_options&  opts);
 
 } // namespace lsdtt

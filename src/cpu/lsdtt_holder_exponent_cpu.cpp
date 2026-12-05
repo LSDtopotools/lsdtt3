@@ -18,7 +18,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -45,6 +47,43 @@ template <typename T>
 void release(std::vector<T>& v)
 {
     std::vector<T>().swap(v);
+}
+
+// -----------------------------------------------------------------------------
+// force_distinct_window_radii
+//
+// The forcing rule shared by holder_window_radii and
+// holder_window_radii_from_metres: rounded radii are forced strictly
+// increasing (delta_k = max(delta_k, delta_{k-1} + 1)), the last is pinned to
+// max_radius, and earlier ones are lowered if forcing pushed them up to or
+// past it. The caller guarantees radii.size() <= max_radius - radii[0] + 1,
+// so the result stays >= radii[0].
+// -----------------------------------------------------------------------------
+void force_distinct_window_radii(std::vector<int>& radii, int max_radius)
+{
+    const int n = static_cast<int>(radii.size());
+    for (int k = 1; k < n; ++k)
+        radii[k] = std::max(radii[k], radii[k - 1] + 1);
+    radii.back() = max_radius;
+    for (int k = n - 2; k >= 0; --k)
+        radii[k] = std::min(radii[k], radii[k + 1] - 1);
+}
+
+// The n_window_scales range check, with the message the failure tests pin.
+void check_holder_n_window_scales(int n_scales)
+{
+    if (n_scales < 2 || n_scales > 16)
+        throw std::invalid_argument(
+            "holder_n_window_scales must be between 2 and 16 (got " +
+            std::to_string(n_scales) + ")");
+}
+
+// A number for an error message: shortest round-trip text (30, 0.5, 1e-05).
+std::string message_number(double v)
+{
+    std::ostringstream os;
+    os << std::setprecision(10) << v;
+    return os.str();
 }
 
 int count_bits(std::uint16_t m)
@@ -197,10 +236,7 @@ std::vector<int> holder_window_radii(int min_radius_pixels,
         throw std::invalid_argument(
             "holder_min_window_radius_pixels must be >= 1 (got " +
             std::to_string(min_radius_pixels) + ")");
-    if (n_scales < 2 || n_scales > 16)
-        throw std::invalid_argument(
-            "holder_n_window_scales must be between 2 and 16 (got " +
-            std::to_string(n_scales) + ")");
+    check_holder_n_window_scales(n_scales);
     if (max_radius_pixels < min_radius_pixels ||
         static_cast<long long>(max_radius_pixels) - min_radius_pixels + 1 < n_scales)
         throw std::invalid_argument(
@@ -215,19 +251,129 @@ std::vector<int> holder_window_radii(int min_radius_pixels,
                                   1.0 / static_cast<double>(n_scales - 1));
     std::vector<int> radii(static_cast<std::size_t>(n_scales));
     for (int k = 0; k < n_scales; ++k)
-    {
-        int r = static_cast<int>(std::lround(
+        radii[k] = static_cast<int>(std::lround(
             static_cast<double>(min_radius_pixels) * std::pow(ratio, k)));
-        if (k > 0) r = std::max(r, radii[k - 1] + 1);
-        radii[k] = r;
-    }
-    radii.back() = max_radius_pixels;
-    // Forcing may have pushed an earlier radius up to or past the last; lower
-    // them so the sequence stays strictly increasing (possible because
-    // n_scales <= max - min + 1).
-    for (int k = n_scales - 2; k >= 0; --k)
-        radii[k] = std::min(radii[k], radii[k + 1] - 1);
+    // Possible because n_scales <= max - min + 1.
+    force_distinct_window_radii(radii, max_radius_pixels);
     return radii;
+}
+
+// -----------------------------------------------------------------------------
+// validate_holder_window_radius_metres_options
+// -----------------------------------------------------------------------------
+bool validate_holder_window_radius_metres_options(int    min_radius_pixels,
+                                                  int    max_radius_pixels,
+                                                  int    n_scales,
+                                                  double min_radius_metres,
+                                                  double max_radius_metres)
+{
+    // 0 = unset; anything else (negative, NaN) counts as set and is then
+    // refused below, as for the spectral-slope band.
+    const bool min_set = (min_radius_metres != 0.0);
+    const bool max_set = (max_radius_metres != 0.0);
+    if (!min_set && !max_set) return false;
+    if (min_set != max_set)
+        throw std::invalid_argument(
+            "holder_min_window_radius_metres and holder_max_window_radius_metres "
+            "must be set together: both > 0 for radii in metres, or both 0 (unset) "
+            "to use the pixel radii (got " + message_number(min_radius_metres) +
+            " and " + message_number(max_radius_metres) + ")");
+    if (!std::isfinite(min_radius_metres) || !std::isfinite(max_radius_metres) ||
+        min_radius_metres <= 0.0 || max_radius_metres <= 0.0)
+        throw std::invalid_argument(
+            "holder_min_window_radius_metres and holder_max_window_radius_metres "
+            "must be finite and > 0 (got " + message_number(min_radius_metres) +
+            " and " + message_number(max_radius_metres) + ")");
+    if (min_radius_metres >= max_radius_metres)
+        throw std::invalid_argument(
+            "holder_min_window_radius_metres (" + message_number(min_radius_metres) +
+            ") must be less than holder_max_window_radius_metres (" +
+            message_number(max_radius_metres) + ")");
+    const lsdtt_holder_exponent_options defaults;
+    if (min_radius_pixels != defaults.min_window_radius_pixels ||
+        max_radius_pixels != defaults.max_window_radius_pixels)
+        throw std::invalid_argument(
+            "holder_min_window_radius_pixels and holder_max_window_radius_pixels "
+            "must stay at their defaults (" +
+            std::to_string(defaults.min_window_radius_pixels) + " and " +
+            std::to_string(defaults.max_window_radius_pixels) +
+            ") when holder_min_window_radius_metres and "
+            "holder_max_window_radius_metres are set (got " +
+            std::to_string(min_radius_pixels) + " and " +
+            std::to_string(max_radius_pixels) + ")");
+    check_holder_n_window_scales(n_scales);
+    return true;
+}
+
+// -----------------------------------------------------------------------------
+// holder_window_radii_from_metres
+// -----------------------------------------------------------------------------
+std::vector<int> holder_window_radii_from_metres(double min_radius_metres,
+                                                 double max_radius_metres,
+                                                 int    n_scales,
+                                                 double cell_size)
+{
+    // The pixel options are not involved here: pass their defaults.
+    const lsdtt_holder_exponent_options defaults;
+    if (!validate_holder_window_radius_metres_options(
+            defaults.min_window_radius_pixels, defaults.max_window_radius_pixels,
+            n_scales, min_radius_metres, max_radius_metres))
+        throw std::invalid_argument(
+            "holder_min_window_radius_metres and holder_max_window_radius_metres "
+            "are not set (both 0)");
+    if (!std::isfinite(cell_size) || cell_size <= 0.0)
+        throw std::invalid_argument(
+            "holder window radii in metres need a cell size that is finite and > 0 "
+            "(got " + message_number(cell_size) + ")");
+
+    // Radii far beyond any raster would overflow int; refuse them.
+    const double max_pixels = max_radius_metres / cell_size;
+    if (!(max_pixels < 1.0e9))
+        throw std::invalid_argument(
+            "holder_max_window_radius_metres (" + message_number(max_radius_metres) +
+            ") is more than 1e9 pixels at cell size " + message_number(cell_size) + " m");
+
+    const long long min_px = std::llround(min_radius_metres / cell_size);
+    const long long max_px = std::llround(max_pixels);
+    if (min_px < 1 || static_cast<long long>(n_scales) > max_px - min_px + 1)
+        throw std::invalid_argument(
+            "holder_min_window_radius_metres and holder_max_window_radius_metres (" +
+            message_number(min_radius_metres) + " to " +
+            message_number(max_radius_metres) + " m): at cell size " +
+            message_number(cell_size) + " m the radii round to " +
+            std::to_string(min_px) + " to " + std::to_string(max_px) + " pixels, " +
+            (min_px < 1
+                 ? std::string("but the smallest radius must be at least 1 pixel")
+                 : "too few for holder_n_window_scales (" + std::to_string(n_scales) +
+                       ") distinct radii"));
+
+    const double ratio = std::pow(max_radius_metres / min_radius_metres,
+                                  1.0 / static_cast<double>(n_scales - 1));
+    std::vector<int> radii(static_cast<std::size_t>(n_scales));
+    for (int k = 0; k < n_scales; ++k)
+        radii[k] = static_cast<int>(std::lround(
+            min_radius_metres * std::pow(ratio, k) / cell_size));
+    force_distinct_window_radii(radii, static_cast<int>(max_px));
+    return radii;
+}
+
+// -----------------------------------------------------------------------------
+// holder_cell_size_metres
+// -----------------------------------------------------------------------------
+double holder_cell_size_metres(const lsdtt_raster_meta& meta)
+{
+    const double dx = std::fabs(meta.cell_size);
+    const double dy = std::fabs(meta.pixel_height());
+    if (!std::isfinite(dx) || dx <= 0.0)
+        throw std::invalid_argument(
+            "holder window radii in metres need a cell size that is finite and > 0 "
+            "(got " + message_number(dx) + ")");
+    if (!std::isfinite(dy) || std::fabs(dx - dy) > 1.0e-4 * dx)
+        throw std::invalid_argument(
+            "holder window radii in metres need square pixels: the DEM's cell size "
+            "is " + message_number(dx) + " m in x and " + message_number(dy) +
+            " m in y, which differ by more than 1e-4 relative");
+    return dx;
 }
 
 // -----------------------------------------------------------------------------
@@ -264,9 +410,36 @@ std::vector<int> validate_holder_exponent_options(
     const lsdtt_holder_exponent_options& opts)
 {
     (void)holder_estimator_name(opts.estimator_choice);
-    std::vector<int> radii = holder_window_radii(opts.min_window_radius_pixels,
-                                                 opts.max_window_radius_pixels,
-                                                 opts.n_window_scales);
+    std::vector<int> radii;
+    if (opts.window_radii_pixels.empty())
+    {
+        radii = holder_window_radii(opts.min_window_radius_pixels,
+                                    opts.max_window_radius_pixels,
+                                    opts.n_window_scales);
+    }
+    else
+    {
+        // Explicit radii (e.g. converted from metres): used as given.
+        check_holder_n_window_scales(opts.n_window_scales);
+        radii = opts.window_radii_pixels;
+        if (static_cast<int>(radii.size()) != opts.n_window_scales)
+            throw std::invalid_argument(
+                "holder window radii: " + std::to_string(radii.size()) +
+                " radii given for holder_n_window_scales (" +
+                std::to_string(opts.n_window_scales) + ")");
+        for (std::size_t k = 0; k < radii.size(); ++k)
+        {
+            if (radii[k] < 1)
+                throw std::invalid_argument(
+                    "holder window radii must be >= 1 pixel (got " +
+                    std::to_string(radii[k]) + ")");
+            if (k > 0 && radii[k] <= radii[k - 1])
+                throw std::invalid_argument(
+                    "holder window radii must be strictly increasing (got " +
+                    std::to_string(radii[k - 1]) + " then " +
+                    std::to_string(radii[k]) + ")");
+        }
+    }
     if (opts.min_valid_scales < 3 || opts.min_valid_scales > opts.n_window_scales)
         throw std::invalid_argument(
             "holder_min_valid_scales must be between 3 and holder_n_window_scales (" +

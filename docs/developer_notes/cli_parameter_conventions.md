@@ -148,6 +148,19 @@ lsdtt::declare_synthetic_noise_type_parameter(string_map, help_map);
 lsdtt::declare_synthetic_noise_target_stddev_parameter(float_map, help_map);
 lsdtt::declare_synthetic_noise_relief_parameter(float_map, help_map);
 lsdtt::declare_diamond_square_parameters(float_map, help_map);
+
+// Pointwise Hölder exponent and Hölder-conditioned hypsometry (the run_*
+// switches and write_* outputs stay with each CLI):
+lsdtt::declare_holder_exponent_parameters(int_map, float_map, string_map, help_map);
+    // Declares: holder_min_window_radius_pixels, holder_max_window_radius_pixels,
+    //           holder_min_window_radius_metres, holder_max_window_radius_metres,
+    //           holder_n_window_scales, holder_min_valid_scales,
+    //           holder_min_oscillation_metres, holder_estimator_algorithm_choice
+lsdtt::declare_holder_hypsometry_parameters(int_map, float_map, string_map, help_map);
+    // Declares: holder_hypsometry_normalisation_choice,
+    //           holder_hypsometry_normalisation_min_percentile,
+    //           holder_hypsometry_normalisation_max_percentile,
+    //           holder_hypsometry_n_bands
 ```
 
 CLIs use these declarations for the shared concepts they expose.

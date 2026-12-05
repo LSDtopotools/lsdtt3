@@ -45,6 +45,17 @@
 //                include) equals the hypsometric integral of
 //                compute_basin_stats (and of compute_descriptive_stats +
 //                compute_basin_shape called directly) on the same cells.
+//   cell_list    the cell-list overload: scrambled lists (any order,
+//                duplicates, negative padding) of every cell / a subset =
+//                the full-grid / include-mask forms bitwise (both
+//                normalisations, automatic and 13 bands, 1 and 4 threads);
+//                empty and all-negative lists invalid; out-of-range entry
+//                and shape mismatch throw; min_cells_per_band boundary
+//                (59 / 60 cells for 20 x 3) with its message.
+//   basin_holder per-basin hypsometry through compute_basin_stats (WP B2): the
+//                record = the include-mask form on the basin; below-floor
+//                split = a direct count; other statistics unchanged; a small
+//                basin invalid without failing; a throw recorded, not raised.
 //   independent  alpha a random permutation of a field (5 seeds): theta within
 //                4 SE of 0 and B sigma_r^2 / s^2 inside the 0.05 % / 99.95 %
 //                chi-square(B - 1) quantiles, for both profiles.
@@ -92,6 +103,7 @@
 #include "../../src/cpu/lsdtt_basin_cpu.hpp"
 #include "../../src/cpu/lsdtt_basin_stats_cpu.hpp"
 #include "../../src/cpu/lsdtt_flowinfo_cpu.hpp"
+#include "../../src/cpu/lsdtt_holder_exponent_cpu.hpp"
 #include "../../src/cpu/lsdtt_holder_hypsometry_cpu.hpp"
 #include "../../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../../src/cpu/lsdtt_raster_flow_preprocessing_cpu.hpp"
@@ -804,32 +816,47 @@ void run_identity()
 // =============================================================================
 // basin_stats
 // =============================================================================
-void run_basin_stats()
+// The routed basin shared by basin_stats and basin_holder: a filled red-noise
+// DEM with a tent tilt towards the north and south edges (as
+// tests/cpp/test_erodibility_calibration.cpp builds its steady-state
+// landscapes), routed D8 "oooo". The basin is the largest complete one of at
+// most 6000 pixels.
+struct basin_fixture
 {
-    // Filled red-noise DEM with a tent tilt towards the north and south edges
-    // (as tests/cpp/test_erodibility_calibration.cpp builds its steady-state
-    // landscapes), routed D8 "oooo". The basin is the largest complete one of
-    // at most 6000 pixels.
-    const int nr = 160, nc = 240;
-    const double dx = 30.0;
+    int nr = 160, nc = 240;
+    double dx = 30.0;
+    lsdtt_raster_meta m;
+    lsdtt_raster_cpu dem;
+    std::unique_ptr<lsdtt_flowinfo> flow;
+    std::int64_t outlet = -1;
+    std::vector<std::uint8_t> include;
+    std::size_t n_basin = 0;
+};
+
+basin_fixture make_basin_fixture()
+{
+    basin_fixture bf;
+    const int nr = bf.nr, nc = bf.nc;
+    const double dx = bf.dx;
     lsdtt_raster_cpu noise = generate_red_noise_surface(nr, nc, dx, 11, 0.0, 3.0, 6, 1);
     std::vector<float> d = noise.get_data();
     for (int r = 0; r < nr; ++r)
         for (int c = 0; c < nc; ++c)
             d[static_cast<std::size_t>(r) * nc + c] +=
                 static_cast<float>(100.0 + 0.02 * dx * std::min(r, nr - 1 - r));
-    lsdtt_raster_meta m = noise.get_meta();
-    m.set_default_synthetic_georeference();
-    const lsdtt_raster_cpu dem =
-        fill_pits(lsdtt_raster_cpu(std::move(d), std::vector<std::uint8_t>(noise.get_mask()), m),
-                  1e-4f, "oooo", 1);
+    bf.m = noise.get_meta();
+    bf.m.set_default_synthetic_georeference();
+    bf.dem = fill_pits(lsdtt_raster_cpu(std::move(d), std::vector<std::uint8_t>(noise.get_mask()), bf.m),
+                       1e-4f, "oooo", 1);
 
     lsdtt_flowinfo_options fo;
     fo.boundary_conditions = "oooo";
     fo.n_threads = 1;
     fo.build_topological_order = true;
     fo.build_s_vector = true;
-    const lsdtt_flowinfo flow(dem.get_data_array(), dem.get_mask_array(), dem.get_meta(), fo);
+    bf.flow = std::make_unique<lsdtt_flowinfo>(bf.dem.get_data_array(), bf.dem.get_mask_array(),
+                                               bf.dem.get_meta(), fo);
+    const lsdtt_flowinfo& flow = *bf.flow;
 
     std::vector<std::int64_t> cand;
     for (std::int64_t i = 0; i < static_cast<std::int64_t>(flow.full_grid_size()); ++i)
@@ -838,17 +865,45 @@ void run_basin_stats()
     std::stable_sort(cand.begin(), cand.end(), [&](std::int64_t a, std::int64_t b) {
         return flow.s_vector_size(a) > flow.s_vector_size(b);
     });
-    std::int64_t outlet = -1;
     for (const std::int64_t c : cand)
-        if (lsdtt_basin_cpu(c, flow).check_basin_completeness()) { outlet = c; break; }
-    check(outlet >= 0, "a complete basin of 500-6000 pixels exists");
-    if (outlet < 0) return;
+        if (lsdtt_basin_cpu(c, flow).check_basin_completeness()) { bf.outlet = c; break; }
+    if (bf.outlet < 0) return bf;
 
     const std::size_t n_total = static_cast<std::size_t>(nr) * nc;
-    std::vector<std::uint8_t> include(n_total, 0);
-    for (const std::int64_t p : flow.upslope_nodes(outlet)) include[static_cast<std::size_t>(p)] = 1;
-    std::size_t n_basin = 0;
-    for (const auto v : include) n_basin += v;
+    bf.include.assign(n_total, 0);
+    for (const std::int64_t p : flow.upslope_nodes(bf.outlet)) bf.include[static_cast<std::size_t>(p)] = 1;
+    for (const auto v : bf.include) bf.n_basin += v;
+    return bf;
+}
+
+// An outlet point at a flat index, as lsdtt-basin-stats builds it (no snapping).
+lsdtt_input_point outlet_point(const lsdtt_flowinfo& flow, const lsdtt_raster_meta& m,
+                               std::int64_t flat, int id)
+{
+    lsdtt_input_point pt;
+    pt.point_id = id;
+    pt.status = lsdtt_point_input_status::success;
+    pt.row = flow.row_from_flat(flat);
+    pt.col = flow.col_from_flat(flat);
+    pt.flat = flat;
+    const lsdtt_xy oxy = cell_center_from_row_col(m, pt.row, pt.col);
+    pt.x = oxy.x;
+    pt.y = oxy.y;
+    return pt;
+}
+
+void run_basin_stats()
+{
+    basin_fixture bf = make_basin_fixture();
+    check(bf.outlet >= 0, "a complete basin of 500-6000 pixels exists");
+    if (bf.outlet < 0) return;
+    const int nr = bf.nr, nc = bf.nc;
+    const lsdtt_raster_meta& m = bf.m;
+    const lsdtt_raster_cpu& dem = bf.dem;
+    const lsdtt_flowinfo& flow = *bf.flow;
+    const std::vector<std::uint8_t>& include = bf.include;
+    const std::size_t n_total = static_cast<std::size_t>(nr) * nc;
+    const std::size_t n_basin = bf.n_basin;
 
     // Alpha: any valid field (only the elevation enters I_hyp).
     rng_t r(99);
@@ -875,15 +930,7 @@ void run_basin_stats()
                                       std::vector<std::uint8_t>(n_total, 0), m);
     const lsdtt_raster_cpu empty_fd(std::vector<float>(n_total, 0.0f),
                                     std::vector<std::uint8_t>(n_total, 0), m);
-    lsdtt_input_point pt;
-    pt.point_id = 1;
-    pt.status = lsdtt_point_input_status::success;
-    pt.row = flow.row_from_flat(outlet);
-    pt.col = flow.col_from_flat(outlet);
-    pt.flat = outlet;
-    const lsdtt_xy oxy = cell_center_from_row_col(m, pt.row, pt.col);
-    pt.x = oxy.x;
-    pt.y = oxy.y;
+    const lsdtt_input_point pt = outlet_point(flow, m, bf.outlet, 1);
     basin_stats_options bo;
     bo.snapping_method = "none";
     bo.reject_nodata_edge_basins = false;
@@ -947,6 +994,313 @@ void run_basin_stats()
     op.normalisation_choice = hnorm::percentile;
     const hres hp = compute_holder_hypsometry(z, alpha, include, op);
     std::cout << "  (I_hyp percentile 1-99 on the same cells = " << num(hp.I_hyp) << ")\n";
+}
+
+// =============================================================================
+// cell_list
+// =============================================================================
+// The cell-list overload against the include-mask form (the B1 route, tested
+// above against the compacted vectors): the same cells, given in any order,
+// with duplicates and negative padding, give a bitwise identical result.
+void run_cell_list()
+{
+    const int nr = 83, nc = 71;
+    const std::size_t n = static_cast<std::size_t>(nr) * nc;
+    lsdtt_raster_meta m;
+    m.n_rows = nr;
+    m.n_cols = nc;
+    m.cell_size = 10.0;
+    m.no_data_value = -9999.0f;
+    m.set_default_synthetic_georeference();
+    rng_t r(7);
+    std::vector<float> z(n), a(n);
+    std::vector<std::uint8_t> zm(n, 1), am(n, 1);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        z[i] = static_cast<float>(200.0 + 500.0 * r.u01());
+        a[i] = static_cast<float>(0.3 + 1.4 * r.u01());
+        const double u = r.u01();
+        if (u < 0.01) zm[i] = 0;                       // DEM mask 0
+        else if (u < 0.02) z[i] = -9999.0f;            // DEM nodata value
+        else if (u < 0.03) z[i] = k_fnan;              // DEM NaN
+        else if (u < 0.05) am[i] = 0;                  // alpha nodata
+        else if (u < 0.06) a[i] = k_fnan;              // alpha NaN
+    }
+    const lsdtt_raster_cpu dem(std::vector<float>(z), std::vector<std::uint8_t>(zm), m);
+    const lsdtt_raster_cpu alpha(std::vector<float>(a), std::vector<std::uint8_t>(am), m);
+
+    std::vector<std::uint8_t> sub(n, 0);
+    std::vector<std::int64_t> sub_list;
+    for (std::size_t i = 0; i < n; ++i)
+        if (r.u01() < 0.3) { sub[i] = 1; sub_list.push_back(static_cast<std::int64_t>(i)); }
+    const std::size_t n_sub = sub_list.size();
+
+    // Scrambled lists: reversed, every 7th duplicated, -1 / -5 padding.
+    auto scramble = [](std::vector<std::int64_t> v, std::uint64_t seed) {
+        std::vector<std::int64_t> out;
+        for (std::size_t k = 0; k < v.size(); ++k)
+        {
+            out.push_back(v[k]);
+            if (k % 7 == 0) out.push_back(v[k]);
+            if (k % 11 == 0) out.push_back(-1);
+        }
+        out.push_back(-5);
+        const std::vector<std::size_t> p = permutation(out.size(), seed);
+        std::vector<std::int64_t> s(out.size());
+        for (std::size_t k = 0; k < p.size(); ++k) s[k] = out[p[k]];
+        return s;
+    };
+    std::vector<std::int64_t> all_list(n);
+    for (std::size_t i = 0; i < n; ++i) all_list[i] = static_cast<std::int64_t>(i);
+    const std::vector<std::int64_t> all_s = scramble(all_list, 3);
+    const std::vector<std::int64_t> sub_s = scramble(sub_list, 4);
+
+    int n_cases = 0;
+    for (const hnorm norm : {hnorm::percentile, hnorm::min_max})
+        for (const int nb : {0, 13})
+            for (const int threads : {1, 4})
+            {
+                hopts o;
+                o.normalisation_choice = norm;
+                o.n_bands = nb;
+                o.n_threads = threads;
+                o.compute_joint_histogram = true;
+                const std::string l = std::string(norm == hnorm::min_max ? "min_max" : "percentile") +
+                                      " n_bands " + std::to_string(nb) + " threads " +
+                                      std::to_string(threads);
+                const hres full = compute_holder_hypsometry(dem, alpha, {}, o);
+                const hres full_l = compute_holder_hypsometry(dem, alpha, all_s.data(),
+                                                              all_s.data() + all_s.size(), o);
+                check(full.valid && full_l.valid, l + ": full grid valid");
+                check(diff_results(full, full_l).empty(),
+                      l + ": all cells (scrambled list) = full grid: differs in " +
+                          join(diff_results(full, full_l)));
+                const hres inc = compute_holder_hypsometry(dem, alpha, sub, o);
+                const hres inc_l = compute_holder_hypsometry(dem, alpha, sub_s.data(),
+                                                             sub_s.data() + sub_s.size(), o);
+                check(inc.valid && inc_l.valid, l + ": subset valid");
+                check(diff_results(inc, inc_l).empty(),
+                      l + ": subset (scrambled list) = include mask: differs in " +
+                          join(diff_results(inc, inc_l)));
+                check(inc_l.n_cells_considered == static_cast<std::int64_t>(n_sub),
+                      l + ": n_cells_considered = distinct non-negative entries (" +
+                          std::to_string(n_sub) + ")");
+                check(inc_l.n_cells + inc_l.n_excluded_z_invalid + inc_l.n_excluded_alpha_invalid ==
+                          inc_l.n_cells_considered,
+                      l + ": used + excluded = considered");
+                ++n_cases;
+            }
+    std::cout << "cell_list: " << n_cases << " option sets; " << n << " cells, subset " << n_sub
+              << ", scrambled lists of " << all_s.size() << " and " << sub_s.size() << " entries\n";
+
+    // Empty, all-negative, out-of-range.
+    hopts o;
+    const std::vector<std::int64_t> none;
+    const hres e = compute_holder_hypsometry(dem, alpha, none.data(), none.data(), o);
+    check(!e.valid && !e.message.empty() && e.n_cells_considered == 0, "empty list: invalid, no throw");
+    const std::vector<std::int64_t> negs{-1, -2, -1};
+    const hres en = compute_holder_hypsometry(dem, alpha, negs.data(), negs.data() + negs.size(), o);
+    check(!en.valid && en.n_cells_considered == 0, "all-negative list: invalid, 0 considered");
+    const std::vector<std::int64_t> oob{0, 1, static_cast<std::int64_t>(n)};
+    check(throws_with([&] { (void)compute_holder_hypsometry(dem, alpha, oob.data(), oob.data() + 3, o); }, ""),
+          "entry = number of cells throws invalid_argument");
+    lsdtt_raster_meta m2 = m;
+    m2.n_cols = nc - 1;
+    const lsdtt_raster_cpu alpha2(std::vector<float>(static_cast<std::size_t>(nr) * (nc - 1), 1.0f),
+                                  std::vector<std::uint8_t>(static_cast<std::size_t>(nr) * (nc - 1), 1), m2);
+    check(throws_with([&] { (void)compute_holder_hypsometry(dem, alpha2, sub_s.data(), sub_s.data() + 3, o); }, ""),
+          "mismatched alpha shape throws invalid_argument");
+
+    // min_cells_per_band: n_bands x min > N is invalid, = N is valid. All-valid
+    // cells so N is the list length.
+    {
+        std::vector<std::int64_t> good;
+        for (std::size_t i = 0; i < n && good.size() < 60; ++i)
+            if (zm[i] && std::isfinite(z[i]) && z[i] != -9999.0f && am[i] && std::isfinite(a[i]))
+                good.push_back(static_cast<std::int64_t>(i));
+        check(good.size() == 60, "60 cells with both values found");
+        hopts oc;
+        oc.min_cells_per_band = 3;
+        oc.normalisation_choice = hnorm::min_max;
+        const hres h60 = compute_holder_hypsometry(dem, alpha, good.data(), good.data() + 60, oc);
+        check(h60.valid && h60.n_bands == 20 && h60.n_bands_automatic,
+              "60 cells, automatic 20 bands x 3: valid");
+        const hres h59 = compute_holder_hypsometry(dem, alpha, good.data(), good.data() + 59, oc);
+        check(!h59.valid && h59.message == "59 cells for 20 (automatic) bands; at least 3 cells per band (60 cells) are needed",
+              "59 cells, automatic 20 bands x 3: invalid with the message (got \"" + h59.message + "\")");
+        oc.n_bands = 15;
+        oc.min_cells_per_band = 4;
+        const hres h4 = compute_holder_hypsometry(dem, alpha, good.data(), good.data() + 59, oc);
+        check(!h4.valid && h4.message == "59 cells for 15 bands; at least 4 cells per band (60 cells) are needed",
+              "59 cells, 15 bands x 4: invalid (got \"" + h4.message + "\")");
+        oc.min_cells_per_band = 1;
+        const hres h1 = compute_holder_hypsometry(dem, alpha, good.data(), good.data() + 59, oc);
+        check(h1.valid, "59 cells, 15 bands x 1: valid");
+        oc.min_cells_per_band = 3;
+        oc.n_bands = 19;
+        const hres h19 = compute_holder_hypsometry(dem, alpha, good.data(), good.data() + 59, oc);
+        check(h19.valid, "59 cells, 19 bands x 3 = 57: valid");
+        // min_cells_per_band = 1 is the plain rule: identical to the default.
+        hopts od, o1;
+        o1.min_cells_per_band = 1;
+        const hres rd = compute_holder_hypsometry(dem, alpha, sub, od);
+        const hres r1 = compute_holder_hypsometry(dem, alpha, sub, o1);
+        check(diff_results(rd, r1).empty(), "min_cells_per_band 1 = default");
+        hopts o0;
+        o0.min_cells_per_band = 0;
+        check(throws_with([&] { validate_holder_hypsometry_options(o0); },
+                          "holder_hypsometry min_cells_per_band must be >= 1 (got 0)"),
+              "min_cells_per_band 0 refused");
+    }
+}
+
+// =============================================================================
+// basin_holder
+// =============================================================================
+// Per-basin Hölder hypsometry through compute_basin_stats (plan WP B2), as
+// lsdtt-basin-stats calls it: alpha computed once on the whole DEM, each
+// basin's cells passed as its upslope slice.
+void run_basin_holder()
+{
+    basin_fixture bf = make_basin_fixture();
+    check(bf.outlet >= 0, "a complete basin of 500-6000 pixels exists");
+    if (bf.outlet < 0) return;
+    const lsdtt_raster_cpu& dem = bf.dem;
+    const lsdtt_flowinfo& flow = *bf.flow;
+    const std::size_t n_total = static_cast<std::size_t>(bf.nr) * bf.nc;
+
+    // Alpha on the whole DEM; a floor high enough that some basin cells fall
+    // below it (the filled DEM has near-flat floors).
+    lsdtt_holder_exponent_options ho;
+    ho.n_threads = 1;
+    ho.min_oscillation_metres = 0.5;
+    ho.compute_below_floor_mask = true;
+    const lsdtt_holder_exponent_result hx = compute_holder_exponent(dem, ho);
+
+    // A small basin too (30-59 cells): it cannot hold 20 bands x 3 cells.
+    std::int64_t small = -1;
+    for (std::int64_t i = 0; i < static_cast<std::int64_t>(flow.full_grid_size()) && small < 0; ++i)
+    {
+        if (!flow.is_valid_cell(i) || bf.include[static_cast<std::size_t>(i)]) continue;
+        const auto sz = flow.s_vector_size(i);
+        const int rr = flow.row_from_flat(i), cc = flow.col_from_flat(i);
+        if (sz >= 30 && sz < 60 && rr > 20 && rr < bf.nr - 20 && cc > 20 && cc < bf.nc - 20 &&
+            lsdtt_basin_cpu(i, flow).check_basin_completeness())
+            small = i;
+    }
+    check(small >= 0, "a complete interior basin of 30-59 pixels exists");
+
+    hopts hy;
+    hy.compute_profiles = false;   // as the CLI
+    hy.min_cells_per_band = 3;
+    hy.n_threads = 1;
+
+    const lsdtt_raster_cpu empty_grad(std::vector<float>(n_total, 0.0f),
+                                      std::vector<std::uint8_t>(n_total, 0), bf.m);
+    const lsdtt_raster_cpu empty_fd(std::vector<float>(n_total, 0.0f),
+                                    std::vector<std::uint8_t>(n_total, 0), bf.m);
+    lsdtt_coordinate_transform no_transform;
+    std::vector<lsdtt_input_point> pts{outlet_point(flow, bf.m, bf.outlet, 1)};
+    if (small >= 0) pts.push_back(outlet_point(flow, bf.m, small, 2));
+
+    basin_stats_options bo;
+    bo.snapping_method = "none";
+    bo.reject_nodata_edge_basins = false;
+    bo.calculate_shape_metrics = true;
+    const std::vector<basin_stats_outlet_result> off =
+        compute_basin_stats(flow, dem, empty_grad, empty_fd, nullptr, no_transform, pts, bo);
+    bo.holder_alpha = &hx.holder_exponent;
+    bo.holder_below_floor_mask = &hx.below_floor_mask;
+    bo.holder_hypsometry = &hy;
+    const std::vector<basin_stats_outlet_result> on =
+        compute_basin_stats(flow, dem, empty_grad, empty_fd, nullptr, no_transform, pts, bo);
+
+    check(on.size() == pts.size() && off.size() == pts.size(), "one result per outlet");
+    if (on.size() != pts.size() || off.size() != pts.size()) return;
+    for (std::size_t k = 0; k < pts.size(); ++k)
+    {
+        check(on[k].outcome == basin_stats_outcome::success && off[k].outcome == basin_stats_outcome::success,
+              "outlet " + std::to_string(k + 1) + ": success with and without the Hölder stage");
+        check(!off[k].record.holder_hypsometry_computed, "outlet " + std::to_string(k + 1) + ": off = not computed");
+        check(on[k].record.holder_hypsometry_computed, "outlet " + std::to_string(k + 1) + ": on = computed");
+        // The rest of the record does not change.
+        check(same_bits(on[k].record.hypsometric_integral, off[k].record.hypsometric_integral) &&
+                  on[k].record.n_pixels == off[k].record.n_pixels &&
+                  same_bits(on[k].record.stats.mean, off[k].record.stats.mean),
+              "outlet " + std::to_string(k + 1) + ": other basin statistics bitwise unchanged");
+    }
+
+    // Large basin: the record = the include-mask form on the same cells (an
+    // independent route: the basin as a full-grid mask, not its slice).
+    const basin_stats_record& rec = on[0].record;
+    const hres ref = compute_holder_hypsometry(dem, hx.holder_exponent, bf.include, hy);
+    check(rec.holder_hypsometry.valid && ref.valid, "large basin valid");
+    check(diff_results(rec.holder_hypsometry, ref).empty(),
+          "large basin: record = include-mask form: differs in " + join(diff_results(rec.holder_hypsometry, ref)));
+    check(rec.holder_hypsometry.n_cells_considered == static_cast<std::int64_t>(bf.n_basin),
+          "large basin: considered = basin size");
+
+    // Below-floor split, counted directly.
+    std::int64_t n_bf = 0, n_alpha_bad = 0;
+    const std::vector<float>& z = dem.get_data();
+    const std::vector<float>& bfd = hx.below_floor_mask.get_data();
+    const std::vector<std::uint8_t>& am = hx.holder_exponent.get_mask();
+    for (std::size_t i = 0; i < n_total; ++i)
+    {
+        if (!bf.include[i] || !std::isfinite(z[i])) continue;
+        if (bfd[i] == 1.0f) ++n_bf;
+        if (!am.empty() && am[i] == 0) ++n_alpha_bad;
+    }
+    std::cout << "large basin " << bf.n_basin << " cells: used " << rec.holder_hypsometry.n_cells
+              << ", alpha excluded " << rec.holder_hypsometry.n_excluded_alpha_invalid
+              << " (below floor " << rec.holder_n_excluded_alpha_below_floor << ", direct count " << n_bf
+              << "), bands " << rec.holder_hypsometry.n_bands << "\n";
+    check(n_bf > 0, "the 0.5 m floor puts some basin cells below it (so the split is exercised)");
+    check(rec.holder_n_excluded_alpha_below_floor == n_bf, "below-floor count = direct count");
+    check(rec.holder_n_excluded_alpha_below_floor <= rec.holder_hypsometry.n_excluded_alpha_invalid,
+          "below-floor cells are among the alpha exclusions");
+    check(rec.holder_hypsometry.n_excluded_alpha_invalid == n_alpha_bad,
+          "alpha exclusions = basin cells with alpha nodata");
+
+    // Small basin: invalid, with the min-cells message; the record is still returned.
+    if (small >= 0)
+    {
+        const hres& hs = on[1].record.holder_hypsometry;
+        std::cout << "small basin " << on[1].record.n_pixels << " cells: valid " << hs.valid
+                  << ", message \"" << hs.message << "\"\n";
+        check(!hs.valid && hs.message.find("at least 3 cells per band (60 cells) are needed") != std::string::npos,
+              "small basin: invalid for too few cells, with the message");
+    }
+
+    // Without the below-floor mask the split count is 0; the hypsometry is the same.
+    bo.holder_below_floor_mask = nullptr;
+    const std::vector<basin_stats_outlet_result> nomask =
+        compute_basin_stats(flow, dem, empty_grad, empty_fd, nullptr, no_transform, {pts[0]}, bo);
+    check(nomask.size() == 1 && nomask[0].record.holder_n_excluded_alpha_below_floor == 0 &&
+              diff_results(nomask[0].record.holder_hypsometry, rec.holder_hypsometry).empty(),
+          "no below-floor mask: split 0, hypsometry unchanged");
+
+    // holder_hypsometry set without an alpha raster: off.
+    bo.holder_alpha = nullptr;
+    const std::vector<basin_stats_outlet_result> noalpha =
+        compute_basin_stats(flow, dem, empty_grad, empty_fd, nullptr, no_transform, {pts[0]}, bo);
+    check(noalpha.size() == 1 && !noalpha[0].record.holder_hypsometry_computed,
+          "no alpha raster: stage off");
+
+    // A throw inside the hypsometry (alpha of the wrong shape) is recorded on
+    // the basin, not raised.
+    lsdtt_raster_meta m2 = bf.m;
+    m2.n_cols = bf.nc - 1;
+    const std::size_t n2 = static_cast<std::size_t>(bf.nr) * (bf.nc - 1);
+    const lsdtt_raster_cpu bad_alpha(std::vector<float>(n2, 1.0f), std::vector<std::uint8_t>(n2, 1), m2);
+    bo.holder_alpha = &bad_alpha;
+    const std::vector<basin_stats_outlet_result> thrown =
+        compute_basin_stats(flow, dem, empty_grad, empty_fd, nullptr, no_transform, {pts[0]}, bo);
+    check(thrown.size() == 1 && thrown[0].outcome == basin_stats_outcome::success &&
+              thrown[0].record.holder_hypsometry_computed && !thrown[0].record.holder_hypsometry.valid &&
+              !thrown[0].record.holder_hypsometry.message.empty(),
+          "alpha shape mismatch: basin succeeds, hypsometry invalid with the message (\"" +
+              (thrown.empty() ? std::string() : thrown[0].record.holder_hypsometry.message) + "\")");
 }
 
 // =============================================================================
@@ -1636,6 +1990,8 @@ int main(int argc, char* argv[])
         else if (mode == "histogram2d")   run_histogram2d();
         else if (mode == "identity")      run_identity();
         else if (mode == "basin_stats")   run_basin_stats();
+        else if (mode == "cell_list")     run_cell_list();
+        else if (mode == "basin_holder")  run_basin_holder();
         else if (mode == "independent")   run_independent();
         else if (mode == "monotone")      run_monotone();
         else if (mode == "determinism")   run_determinism();
@@ -1651,7 +2007,7 @@ int main(int argc, char* argv[])
         else
         {
             std::cerr << "Usage: lsdtt-test-holder-hypsometry <moments|bands|histogram2d|identity|"
-                         "basin_stats|independent|monotone|determinism|ties|include|timing [n...]>\n";
+                         "basin_stats|cell_list|basin_holder|independent|monotone|determinism|ties|include|timing [n...]>\n";
             return 2;
         }
     }

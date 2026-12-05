@@ -154,6 +154,14 @@ struct lsdtt_holder_exponent_options
     int max_window_radius_pixels = 16;
     int n_window_scales          = 8;
 
+    // Explicit window half-widths, in pixels. Empty (the default): derived from
+    // the three options above. Non-empty: used as given, and
+    // min/max_window_radius_pixels are ignored; it must hold n_window_scales
+    // radii, each >= 1, strictly increasing (validate_holder_exponent_options).
+    // Radii given in metres reach the estimator this way, through
+    // holder_window_radii_from_metres.
+    std::vector<int> window_radii_pixels;
+
     // Fewest usable scales for a fit. At least 3: two points always fit a line
     // exactly, so a 2-scale "fit" has no residual and no r^2.
     int min_valid_scales = 4;
@@ -256,6 +264,49 @@ struct lsdtt_holder_exponent_result
                                                    int n_scales);
 
 // -----------------------------------------------------------------------------
+// Window radii in metres (decision A10'), so DEMs of different resolution are
+// compared over the same physical scales.
+//
+// validate_holder_window_radius_metres_options: the pure option checks, made
+// before the DEM is read. 0 means unset (an explicit 0 equals unset: parameter
+// files written from a run carry every default). Returns false when both
+// metres options are 0 (the pixel options apply unchanged), true when both
+// are set. Throws std::invalid_argument when only one is set; when either is
+// non-finite or negative; when min >= max; when either pixel option is away
+// from its default (1 and 16, the defaults of lsdtt_holder_exponent_options)
+// while the metres options are set; or when n_scales is outside 2 to 16.
+//
+// holder_window_radii_from_metres: n_scales half-widths delta_k spaced
+// geometrically in metres from min_metres to max_metres
+// (r = (max/min)^(1/(n_scales-1))), each converted to pixels with
+// round(delta_k / cell_size) (std::lround, half away from zero), then forced
+// strictly increasing with the last pinned to round(max_metres / cell_size),
+// by the same rule as holder_window_radii. Metres equal to the pixel defaults
+// times the cell size give the pixel defaults' radii. Throws
+// std::invalid_argument on the option errors above, a cell size that is not
+// finite and > 0, and when distinct radii are impossible:
+// round(min/cell_size) < 1, or
+// n_scales > round(max/cell_size) - round(min/cell_size) + 1; that message
+// states the cell size and the rounded radii.
+//
+// holder_cell_size_metres: the DEM's x cell size |dx|, which the conversion
+// uses. Throws std::invalid_argument unless |dx| is finite and > 0 and |dx|
+// and |dy| (the pixel height) differ by at most 1e-4 relative to |dx|.
+// -----------------------------------------------------------------------------
+bool validate_holder_window_radius_metres_options(int    min_radius_pixels,
+                                                  int    max_radius_pixels,
+                                                  int    n_scales,
+                                                  double min_radius_metres,
+                                                  double max_radius_metres);
+
+[[nodiscard]] std::vector<int> holder_window_radii_from_metres(double min_radius_metres,
+                                                               double max_radius_metres,
+                                                               int    n_scales,
+                                                               double cell_size);
+
+[[nodiscard]] double holder_cell_size_metres(const lsdtt_raster_meta& meta);
+
+// -----------------------------------------------------------------------------
 // holder_estimator_from_name / holder_estimator_name
 //
 // The CLI names of the estimators: "oscillation", "second_difference". An
@@ -271,7 +322,9 @@ struct lsdtt_holder_exponent_result
 // validate_holder_exponent_options
 //
 // Throws std::invalid_argument with a message naming the offending option if
-// the options are unusable (a known estimator; radii as above;
+// the options are unusable (a known estimator; radii as above, or, when
+// window_radii_pixels is non-empty, 2 <= n_window_scales <= 16 and
+// window_radii_pixels holding n_window_scales radii >= 1, strictly increasing;
 // 3 <= min_valid_scales <= n_scales; min_oscillation_metres finite and >= 0;
 // boundary_conditions four codes from o, n, p, b without a periodic mismatch).
 // Returns the radii.

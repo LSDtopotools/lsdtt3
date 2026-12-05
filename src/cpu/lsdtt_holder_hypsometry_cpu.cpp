@@ -148,34 +148,67 @@ std::string number_text(double v)
     return os.str();
 }
 
-// The shared computation. z_ok(i), a_ok(i): validity; z_at(i), a_at(i): value.
-template <typename ZOk, typename AOk, typename ZAt, typename AAt>
-lsdtt_holder_hypsometry_result hypsometry_impl(
-    std::size_t n_total, const std::vector<std::uint8_t>& include,
-    ZOk z_ok, AOk a_ok, ZAt z_at, AAt a_at,
-    const lsdtt_holder_hypsometry_options& opts)
+void check_include_size(const std::vector<std::uint8_t>& include, std::size_t n_total)
 {
-    const hyps_clock::time_point t_start = hyps_clock::now();
-    validate_holder_hypsometry_options(opts);
     if (!include.empty() && include.size() != n_total)
         throw std::invalid_argument(
             "compute_holder_hypsometry: include has " + std::to_string(include.size()) +
             " entries for " + std::to_string(n_total) + " cells");
+}
+
+// Visits the cells of an include mask (all cells when it is empty) in
+// row-major order.
+struct include_mask_cells
+{
+    std::size_t                      n_total;
+    const std::vector<std::uint8_t>& include;
+
+    template <typename F>
+    void operator()(F&& f) const
+    {
+        for (std::size_t i = 0; i < n_total; ++i)
+        {
+            if (!include.empty() && include[i] == 0) continue;
+            f(i);
+        }
+    }
+};
+
+// Visits a sorted, duplicate-free list of cells in its (ascending) order.
+struct listed_cells
+{
+    const std::vector<std::size_t>& cells;
+
+    template <typename F>
+    void operator()(F&& f) const
+    {
+        for (const std::size_t i : cells) f(i);
+    }
+};
+
+// The shared computation. for_each_cell(f) calls f(i) for every considered
+// cell, in ascending cell order; z_ok(i), a_ok(i): validity; z_at(i), a_at(i):
+// value. Every caller visits cells in ascending order, so the same cells give
+// a bitwise identical result whichever caller lists them.
+template <typename Cells, typename ZOk, typename AOk, typename ZAt, typename AAt>
+lsdtt_holder_hypsometry_result hypsometry_impl(
+    hyps_clock::time_point t_start, Cells for_each_cell,
+    ZOk z_ok, AOk a_ok, ZAt z_at, AAt a_at,
+    const lsdtt_holder_hypsometry_options& opts)
+{
     const int threads = resolve_thread_count(opts.n_threads);
 
     lsdtt_holder_hypsometry_result res;
     res.normalisation_choice = opts.normalisation_choice;
 
-    // --- 1. Gather the used cells (row-major order), in double.
+    // --- 1. Gather the used cells (ascending cell order), in double.
     std::int64_t n_considered = 0, n_bad_z = 0, n_bad_a = 0, n_used = 0;
-    for (std::size_t i = 0; i < n_total; ++i)
-    {
-        if (!include.empty() && include[i] == 0) continue;
+    for_each_cell([&](std::size_t i) {
         ++n_considered;
-        if (!z_ok(i)) { ++n_bad_z; continue; }
-        if (!a_ok(i)) { ++n_bad_a; continue; }
+        if (!z_ok(i)) { ++n_bad_z; return; }
+        if (!a_ok(i)) { ++n_bad_a; return; }
         ++n_used;
-    }
+    });
     res.n_cells_considered       = n_considered;
     res.n_excluded_z_invalid     = n_bad_z;
     res.n_excluded_alpha_invalid = n_bad_a;
@@ -195,13 +228,11 @@ lsdtt_holder_hypsometry_result hypsometry_impl(
     std::vector<double> zs, as;
     zs.reserve(N);
     as.reserve(N);
-    for (std::size_t i = 0; i < n_total; ++i)
-    {
-        if (!include.empty() && include[i] == 0) continue;
-        if (!z_ok(i) || !a_ok(i)) continue;
+    for_each_cell([&](std::size_t i) {
+        if (!z_ok(i) || !a_ok(i)) return;
         zs.push_back(static_cast<double>(z_at(i)));
         as.push_back(static_cast<double>(a_at(i)));
-    }
+    });
 
     // --- 2. Normalisation.
     const auto zb = normalisation_bounds(zs, opts);
@@ -233,6 +264,13 @@ lsdtt_holder_hypsometry_result hypsometry_impl(
     if (nb > n_used)
         return fail("holder_hypsometry_n_bands (" + std::to_string(nb) +
                     ") exceeds the number of cells (" + std::to_string(n_used) + ")");
+    const std::int64_t min_per_band = static_cast<std::int64_t>(opts.min_cells_per_band);
+    if (nb * min_per_band > n_used)
+        return fail(std::to_string(n_used) + " cells for " + std::to_string(nb) +
+                    (res.n_bands_automatic ? " (automatic)" : "") +
+                    " bands; at least " + std::to_string(min_per_band) +
+                    " cells per band (" + std::to_string(nb * min_per_band) +
+                    " cells) are needed");
 
     // --- 4. Integrals, then the two profiles (one banding at a time).
     res.I_hyp   = ordered_mean(zs);
@@ -318,6 +356,10 @@ void validate_holder_hypsometry_options(const lsdtt_holder_hypsometry_options& o
         throw std::invalid_argument(
             "holder_hypsometry_n_bands must be >= 0 (0 = automatic; got " +
             std::to_string(opts.n_bands) + ")");
+    if (opts.min_cells_per_band < 1)
+        throw std::invalid_argument(
+            "holder_hypsometry min_cells_per_band must be >= 1 (got " +
+            std::to_string(opts.min_cells_per_band) + ")");
     if (opts.joint_histogram_bins < 1)
         throw std::invalid_argument(
             "holder_hypsometry joint_histogram_bins must be >= 1 (got " +
@@ -337,8 +379,11 @@ lsdtt_holder_hypsometry_result compute_holder_hypsometry(
         throw std::invalid_argument(
             "compute_holder_hypsometry: z has " + std::to_string(z.size()) +
             " values and alpha " + std::to_string(alpha.size()));
+    const hyps_clock::time_point t_start = hyps_clock::now();
+    validate_holder_hypsometry_options(opts);
+    check_include_size(include, z.size());
     return hypsometry_impl(
-        z.size(), include,
+        t_start, include_mask_cells{z.size(), include},
         [&](std::size_t i) { return std::isfinite(z[i]); },
         [&](std::size_t i) { return std::isfinite(alpha[i]); },
         [&](std::size_t i) { return z[i]; },
@@ -346,11 +391,18 @@ lsdtt_holder_hypsometry_result compute_holder_hypsometry(
         opts);
 }
 
-lsdtt_holder_hypsometry_result compute_holder_hypsometry(
-    const lsdtt_raster_cpu&                dem,
-    const lsdtt_raster_cpu&                alpha,
-    const std::vector<std::uint8_t>&       include,
-    const lsdtt_holder_hypsometry_options& opts)
+namespace
+{
+
+// The raster forms: shape checks, then hypsometry_impl over `cells` with the
+// raster validity rule (mask non-zero, finite, not no_data_value).
+// `cells_for(n)` builds the cell visitor once the cell count n is known (and
+// may throw on a bad include or list).
+template <typename CellsFor>
+lsdtt_holder_hypsometry_result raster_hypsometry(
+    hyps_clock::time_point t_start,
+    const lsdtt_raster_cpu& dem, const lsdtt_raster_cpu& alpha,
+    CellsFor cells_for, const lsdtt_holder_hypsometry_options& opts)
 {
     if (dem.n_rows() != alpha.n_rows() || dem.n_cols() != alpha.n_cols())
         throw std::invalid_argument(
@@ -369,8 +421,9 @@ lsdtt_holder_hypsometry_result compute_holder_hypsometry(
         throw std::invalid_argument(
             "compute_holder_hypsometry: raster data and mask sizes differ");
 
+    validate_holder_hypsometry_options(opts);
     return hypsometry_impl(
-        n, include,
+        t_start, cells_for(n),
         [&](std::size_t i) {
             const float v = zd[i];
             return (zm.empty() || zm[i] != 0) && std::isfinite(v) && !zmeta.is_nodata(v);
@@ -381,6 +434,57 @@ lsdtt_holder_hypsometry_result compute_holder_hypsometry(
         },
         [&](std::size_t i) { return zd[i]; },
         [&](std::size_t i) { return ad[i]; },
+        opts);
+}
+
+} // namespace
+
+lsdtt_holder_hypsometry_result compute_holder_hypsometry(
+    const lsdtt_raster_cpu&                dem,
+    const lsdtt_raster_cpu&                alpha,
+    const std::vector<std::uint8_t>&       include,
+    const lsdtt_holder_hypsometry_options& opts)
+{
+    const hyps_clock::time_point t_start = hyps_clock::now();
+    return raster_hypsometry(
+        t_start, dem, alpha,
+        [&](std::size_t n) {
+            check_include_size(include, n);
+            return include_mask_cells{n, include};
+        },
+        opts);
+}
+
+lsdtt_holder_hypsometry_result compute_holder_hypsometry(
+    const lsdtt_raster_cpu&                dem,
+    const lsdtt_raster_cpu&                alpha,
+    const std::int64_t*                    cells_begin,
+    const std::int64_t*                    cells_end,
+    const lsdtt_holder_hypsometry_options& opts)
+{
+    const hyps_clock::time_point t_start = hyps_clock::now();
+    if (cells_begin == nullptr && cells_end != nullptr)
+        throw std::invalid_argument("compute_holder_hypsometry: null cell list");
+    // Sorted ascending and duplicate-free, so the cells are visited in the
+    // order the include-mask form visits them (see CELL LISTS in the header).
+    std::vector<std::size_t> cells;
+    if (cells_begin != nullptr && cells_end > cells_begin)
+        cells.reserve(static_cast<std::size_t>(cells_end - cells_begin));
+    for (const std::int64_t* it = cells_begin; it != cells_end; ++it)
+        if (*it >= 0) cells.push_back(static_cast<std::size_t>(*it));
+    std::sort(cells.begin(), cells.end());
+    cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+
+    return raster_hypsometry(
+        t_start, dem, alpha,
+        [&](std::size_t n) {
+            if (!cells.empty() && cells.back() >= n)
+                throw std::invalid_argument(
+                    "compute_holder_hypsometry: cell index " +
+                    std::to_string(cells.back()) + " is outside the " +
+                    std::to_string(n) + " cells of the rasters");
+            return listed_cells{cells};
+        },
         opts);
 }
 

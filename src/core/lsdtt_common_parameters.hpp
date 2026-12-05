@@ -618,6 +618,33 @@ void declare_true_north_bearing_parameters(
     lsdtt_help_registry&         help_map);
 
 // -----------------------------------------------------------------------------
+// Pointwise Hölder exponent and Hölder-conditioned hypsometry (the estimator in
+// lsdtt_holder_exponent_cpu, the hypsometry in lsdtt_holder_hypsometry_cpu;
+// used by lsdtt-spectral-analysis and lsdtt-basin-stats). The run_* switches
+// and write_* outputs stay with each CLI.
+//
+// declare_holder_exponent_parameters (group "Holder exponent"):
+//   holder_min_window_radius_pixels (int 1), holder_max_window_radius_pixels
+//   (int 16), holder_min_window_radius_metres (float 0 = unset),
+//   holder_max_window_radius_metres (float 0 = unset), holder_n_window_scales
+//   (int 8), holder_min_valid_scales (int 4), holder_min_oscillation_metres
+//   (float 1e-6), holder_estimator_algorithm_choice (string "oscillation").
+// declare_holder_hypsometry_parameters (group "Holder hypsometry"):
+//   holder_hypsometry_normalisation_choice (string "percentile"),
+//   holder_hypsometry_normalisation_min_percentile (float 1),
+//   holder_hypsometry_normalisation_max_percentile (float 99),
+//   holder_hypsometry_n_bands (int 0 = automatic).
+// -----------------------------------------------------------------------------
+void declare_holder_exponent_parameters(std::map<std::string, int>&         int_default_map,
+                                        std::map<std::string, float>&       float_default_map,
+                                        std::map<std::string, std::string>& string_default_map,
+                                        lsdtt_help_registry&                help_map);
+void declare_holder_hypsometry_parameters(std::map<std::string, int>&         int_default_map,
+                                          std::map<std::string, float>&       float_default_map,
+                                          std::map<std::string, std::string>& string_default_map,
+                                          lsdtt_help_registry&                help_map);
+
+// -----------------------------------------------------------------------------
 // Lithology input (lsdtt-lithology-erodibility and analyses by lithologic unit)
 //
 // declare_lithology_map_parameters: lithology_fname, lithology_source,
