@@ -99,4 +99,5 @@ void bind_sediment_routing(nb::module_&);
 void bind_landslides(nb::module_&);
 void bind_synthetic_workflows(nb::module_&);
 void bind_tidal_workflows(nb::module_&);
+void bind_raster_holder(nb::module_&);
 } // namespace lsdtt3_python

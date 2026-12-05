@@ -13,6 +13,7 @@ nanobind_add_module(_core
     raster_pit_processing.cpp
     raster_surface_metrics.cpp
     raster_spectral.cpp
+    raster_holder.cpp
     raster_swath.cpp
     raster_mountain_front.cpp
     raster_feature_finder.cpp

@@ -10,10 +10,11 @@
 // -----------------------------------------------------------------------------
 // lsdtt-synthetic-networks
 //
-// Generates synthetic Optimal Channel Networks (OCNs) with tunable branching
-// statistics (tunable Tokunaga exponents) by simulated-annealing edge flips that
-// minimise E = sum_i A_i^gamma. The cooling schedule (temperature) sweeps the
-// network from random/Shreve-like (high T) to strongly aggregated (T -> 0).
+// Generates synthetic Optimal Channel Networks (OCNs) by simulated-annealing
+// edge flips that minimise E = sum_i A_i^gamma * L_i (length-weighted by
+// default; energy_length_weighted false gives OCNet's sum_i A_i^gamma). The
+// measured effect of gamma and of the seed on branching is in
+// docs/design_and_algorithms/synthetic_networks.md.
 //
 // Outputs (no input raster required; this is a generator):
 //   <write_fname>_ocn_dem.tif             slope-area synthetic elevation (DEM)
@@ -22,9 +23,10 @@
 //   <write_fname>_ocn_d8_flow_direction.tif  the OCN receivers as ArcMap D8
 //                                         codes (write_arcmap_d8_flowdirection_raster)
 //
-// Round-trip note: the DEM reproduces the OCN graph under independent D8 routing
-// only for relaxed (low-T) networks. The summary reports the realised fidelity
-// (fraction of interior pixels whose D8 receiver equals the OCN receiver).
+// Round-trip note: the DEM never fully reproduces the OCN graph under
+// independent D8 routing. The summary reports the realised fidelity (fraction
+// of interior pixels whose D8 receiver equals the OCN receiver); to analyse the
+// graph itself, write the ArcMap D8 raster.
 //
 // Design references: Carraro et al. (2020) OCNet; Rodriguez-Iturbe & Rinaldo
 // (1997).
@@ -213,9 +215,15 @@ int main(int argc, char* argv[])
     float_default_map["energy_exponent_gamma"] = 0.5f;
     help_map["energy_exponent_gamma"] = {"float","0.5",
         "Energy exponent gamma in E = sum(A^gamma) (OCNet expEnergy).",
-        "Must be in (0,1). Classical value 0.5. Smaller (more concave) gamma "
-        "rewards aggregation more strongly -> larger Tokunaga a,c and Horton "
-        "ratios; gamma -> 1 removes the aggregation incentive.",
+        "Must be in (0,1). Classical value 0.5. As gamma -> 1 the energy tends to "
+        "the sum of flow-path lengths, so the optimum is a shortest-path network "
+        "of simple, parallel trunks; as gamma -> 0 every network has nearly the "
+        "same energy and the optimiser barely moves from its starting tree (Goren "
+        "and Shelef 2024, ESurf 12:1347). Measured on 512x512 networks at "
+        "temperature 0 (tests/scripts/run_ocn_gamma_sweep.py): side-branching "
+        "T_2 and T_3, the bifurcation ratio and Poisson-fit Tokunaga c rise with "
+        "gamma from 0.1 to 0.9, and the highest Strahler order falls. See the "
+        "synthetic networks page of the design and algorithms documentation.",
         "Energy / branching", "param", ""};
 
     // --- Annealing schedule ---
