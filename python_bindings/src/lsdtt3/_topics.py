@@ -53,7 +53,7 @@ def domain(name: str) -> str:
         return "cosmogenic"
     if "chi" in lower:
         return "chi"
-    if any(word in lower for word in ("fetch", "bounds", "cop30", "utm_epsg", "http_available", "rotat", "dem_sources")):
+    if any(word in lower for word in ("fetch", "bounds", "cop30", "utm_epsg", "http_available", "rotat", "dem_sources", "source_link")):
         return "fetch"
     if any(word in lower for word in ("landscape", "hillslope")):
         return "landscape"

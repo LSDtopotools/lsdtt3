@@ -200,6 +200,23 @@ lsdtt_evidence(smoke_interior_nodata_edge_not_filled_drainage_analysis system sm
 lsdtt_evidence(smoke_interior_nodata_fill_preprocessing system smoke property exact_solution)
 lsdtt_evidence(smoke_nodata_min_elevation_negative_preprocessing system smoke exact_solution)  # 7 cells, min -79
 lsdtt_evidence(smoke_nodata_edge_unfilled system smoke exact_solution)
+# fill_voids: analytic fills, refusals, and fill_interior_nodata hashes pinned
+# from the code before the CG was templated.
+lsdtt_evidence(unit_void_fill unit exact_solution property metamorphic negative characterisation)
+lsdtt_evidence(perf_void_fill_solver unit performance)
+# The void-fill stage of fetch-raster and raster-preprocessing.
+lsdtt_evidence(unit_raster_fetch_void_fill unit exact_solution property negative)
+lsdtt_evidence(network_raster_fetch_void_fill unit smoke)  # measurements reported, not asserted
+lsdtt_evidence(smoke_raster_preprocessing_void_fill_delta system smoke exact_solution)
+lsdtt_evidence(smoke_raster_preprocessing_void_fill_scope_all system smoke property)
+lsdtt_evidence(failure_raster_preprocessing_void_fill_no_secondary system negative)
+lsdtt_evidence(smoke_raster_preprocessing_sea_mask_nodata_filled system smoke exact_solution)  # 1564/1600
+lsdtt_evidence(failure_nodata_fill_delta_drainage_analysis system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_outlets system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_sea_missing system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_min_elevation_warning system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_bad_scope system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_off_by_default system negative)
 
 # True-north bearings on planes dipping to a known azimuth.
 lsdtt_evidence(smoke_surface_metrics_true_north_frame system smoke exact_solution)  # 200
@@ -471,6 +488,14 @@ lsdtt_evidence(smoke_flat_resolution_real_terrain_routing system smoke property)
 # network_* CLI runs: the harness flags give smoke and the size/minimum checks.
 # network_raster_fetch is a C++ driver calling the fetch routines in process.
 lsdtt_evidence(network_raster_fetch unit smoke property metamorphic characterisation)
+# network_raster_fetch_source_links runs the CLI's run_source_link_check: every
+# source's probe returns the body its endpoint serves.
+lsdtt_evidence(network_raster_fetch_source_links system smoke property)
+# The same for lsdtt-fetch-lithology (Macrostrat tiles + API), -erosion-rates
+# (OCTOPUS WFS) and -river-lines (OS Downloads API).
+lsdtt_evidence(network_fetch_lithology_source_links system smoke property)
+lsdtt_evidence(network_fetch_erosion_rates_source_links system smoke property)
+lsdtt_evidence(network_fetch_river_lines_source_links system smoke property)
 
 # Configure, banners, conventions, packaging
 lsdtt_evidence(configure_contract_native_default system conformance)
@@ -810,6 +835,7 @@ lsdtt_evidence(unit_fluvial_surfaces_band_then_label unit exact_solution propert
 lsdtt_evidence(unit_fluvial_surface_threshold_selection unit exact_solution)
 lsdtt_evidence(unit_basin_outline_metrics unit exact_solution)
 lsdtt_evidence(unit_raster_fetch unit exact_solution negative)
+lsdtt_evidence(unit_fetch_link_health unit exact_solution negative)  # hand-built truth table + loopback replies
 lsdtt_evidence(unit_dem_grouping unit exact_solution)
 lsdtt_evidence(unit_fetch_lithology unit exact_solution)
 lsdtt_evidence(unit_fetch_erosion_rates unit exact_solution)

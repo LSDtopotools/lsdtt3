@@ -50,6 +50,7 @@
 #include <utility>
 #include <vector>
 
+#include "lsdtt_http_fetch.hpp"      // lsdtt_link_probe_spec (GDAL-free)
 #include "lsdtt_oblique_frame.hpp"
 #include "lsdtt_rotation_frame_file.hpp"
 
@@ -86,7 +87,8 @@ enum class lsdtt_dem_source
     ch_swissalti3d,       // swisstopo swissALTI3D 0.5/2 m (Switzerland), STAC. No key.
     nz_lidar,             // LINZ national 1 m DEM/DSM (New Zealand), public S3. No key.
     gb_sct_lidar,         // Scottish Remote Sensing Portal lidar, public S3. No key.
-    jp_gsi                // GSI elevation tiles 1/5/10 m (Japan), XYZ PNG. No key.
+    jp_gsi,               // GSI elevation tiles 1/5/10 m (Japan), XYZ PNG. No key.
+    gem15                 // Google GEM-15 v1.1 15 m DTM/DSM (near-global), static STAC. No key.
 };
 
 // Parse a user-facing source name ("cop30_aws", ...). Returns false if unknown.
@@ -125,6 +127,10 @@ struct lsdtt_dem_source_info
     std::string description;          // help text: DSM or DTM in words, datum
     std::string accessed;             // when the access details were checked
     bool legacy_path = false;
+    // The provider's version label for the data ("gem-15_v1.1.0"); empty when
+    // the source publishes no version. Part of the cache key when set, so a
+    // new version never reuses rasters cached from an old one.
+    std::string data_version;
 
     std::vector<double> native_resolutions_metres;   // nominal, e.g. {10, 30}
     double default_resolution_metres = 0.0;
@@ -216,6 +222,36 @@ struct lsdtt_dem_source_info
         std::string url_template;              // with {z} {x} {y}
     };
     std::vector<xyz_layer> xyz_layers;
+
+    // Static STAC catalogue (no search API; GEM-15). The collection lists one
+    // catalogue per group of cells, each group catalogue lists its cells, and
+    // each cell is one Item. The fetch follows these links rather than
+    // computing file names, which is what tells a cell that is not listed (no
+    // data there: sea, an excluded country) from a listed cell whose Item or
+    // file has gone (a stale link).
+    enum class static_stac_scheme
+    {
+        gem15_degree_cells   // 1 x 1 degree cells "w{lon}s{lat}" in 10 degree groups
+    };
+    std::string        static_stac_root;   // the collection's directory, no trailing '/'
+    static_stac_scheme static_stac_cell_scheme = static_stac_scheme::gem15_degree_cells;
+    // Asset hrefs must start with this; any other href is refused as stale,
+    // so a catalogue edit cannot send the fetch to another host.
+    std::string        allowed_asset_prefix;
+    // Bytes downloaded per native cell, per surface model, for the download
+    // estimate (GEM-15: dtm 4; dsm 20, because the DSM file is pixel
+    // interleaved and every block read carries all five bands).
+    std::vector<std::pair<std::string, double>> static_stac_bytes_per_cell_by_model;
+
+    // Link check (lsdtt_http_fetch.hpp, "Link health"): one small keyless
+    // request whose reply tells whether the source's download link still
+    // works. Never a key, a token or anything about the user in the URL.
+    // Checked live 2026-12-05. Where the row already holds the URL (a WCS
+    // base, a grid sentinel) the probe is built from it.
+    std::string           link_probe_url;
+    lsdtt_link_probe_kind link_probe_kind = lsdtt_link_probe_kind::json_id;
+    std::string           link_probe_expected;        // see lsdtt_link_probe_kind
+    std::int64_t          link_probe_range_bytes = 0; // > 0: a ranged read of the head
 };
 
 // The whole catalogue, in the order shown to users.
@@ -226,6 +262,9 @@ const lsdtt_dem_source_info& dem_source_info(lsdtt_dem_source source);
 
 // Comma-separated list of every valid dem_source name.
 std::string dem_source_name_list();
+
+// The link probe of a catalogue row (its link_probe_* fields).
+lsdtt_link_probe_spec dem_source_link_probe(const lsdtt_dem_source_info& info);
 
 
 // -----------------------------------------------------------------------------
@@ -352,6 +391,24 @@ struct lsdtt_fetch_options
     int http_connect_timeout_seconds = 15;
     int http_max_retry = 3;
 
+    // When a fetch fails, or finds no data, probe the source's link and a
+    // few reference hosts to tell a stale link (the provider moved or removed
+    // the data: an error with link_stale) from being offline (a skip, as
+    // before). Off by default so library callers and the offline tests make
+    // no network request they did not ask for; lsdtt-fetch-raster turns it on.
+    bool diagnose_link_failures = false;
+
+    // An output with no valid cell (an area wholly masked in GEM-15, a box
+    // over open water) is kept and returned ok, with a warning, instead of
+    // being an error. Only for a caller that fills the voids afterwards
+    // (lsdtt-fetch-raster with run_fetched_nodata_fill, and the void-fill
+    // secondary itself). Such an output is never copied into cache_dir.
+    bool allow_no_valid_cells = false;
+
+    // This fetch is the void-fill secondary of another fetch: a stale-link
+    // message says so in its "You were trying to download" line.
+    bool void_fill_secondary = false;
+
     // Frame mode (lsdtt_oblique_frame.hpp). When use_frame is true the output
     // is warped straight from the source tiles into the frame (one resampling
     // pass; -te/-ts in frame metres, no -tap): the bounding box above is
@@ -402,6 +459,18 @@ struct lsdtt_fetch_result
     // What was written into the output's metadata (LSDTT_* items) and should
     // go into a run summary.
     std::vector<std::pair<std::string, std::string>> provenance;
+
+    // A download link that answered but no longer serves what the catalogue
+    // says it should (a listed GEM-15 cell whose Item is HTTP 404, an asset
+    // href outside the source's allowed prefix, or, with
+    // diagnose_link_failures, a failed probe of the source while other hosts
+    // answer). Always with ok = false and skipped = false: this is not the
+    // network's fault, and retrying will not help until the provider or the
+    // catalogue row changes. `message` then starts with
+    // "the download link for this data product does not appear to be working".
+    bool        link_stale = false;
+    std::string link_tested_url;        // the URL that showed it, query masked
+    int         link_http_status = 0;   // its HTTP status (0 if not an HTTP error)
 };
 
 

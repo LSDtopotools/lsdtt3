@@ -78,6 +78,7 @@ nav:
   - Design and algorithms:
     - About these pages: design_and_algorithms/index.md
     - Downloading data: design_and_algorithms/downloading_data.md
+    - Filling holes in a DEM: design_and_algorithms/void_filling.md
     - Flow routing: design_and_algorithms/flow_routing.md
     - Choosing a synthetic landscape tool: design_and_algorithms/synthetic_cli_cluster.md
     - Synthetic river networks (OCNs): design_and_algorithms/synthetic_networks.md

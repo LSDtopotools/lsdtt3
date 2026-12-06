@@ -53,6 +53,7 @@
 #include <vector>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <limits>
 
@@ -69,6 +70,7 @@
 #include "../src/core/lsdtt_secret.hpp"
 #include "../src/core/lsdtt_data_loader.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
+#include "../src/cpu/lsdtt_raster_fetch_void_fill_cpu.hpp"
 #include "../src/cpu/lsdtt_flowinfo_cpu.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
 #include "../src/cpu/lsdtt_basin_cpu.hpp"
@@ -251,6 +253,9 @@ int main(int argc, char* argv[])
         "read straight from public buckets, keyless. "
         "jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI "
         "elevation tiles, keyless. "
+        "gem15 (near-global 60 S to 84 N except Russia, China, Mongolia, Greenland and "
+        "Antarctica; 15 m; dtm, the default, or dsm; EGM2008): Google GEM-15 v1.1, "
+        "experimental, keyless; water, salt pans, snow/ice and some dense forest are NoData. "
         "Run -h dem_source for every source with its surface or terrain model, "
         "datum, resolutions and coverage. "
         "Any other value is an error rather than a silent substitution.",
@@ -270,7 +275,7 @@ int main(int argc, char* argv[])
         "Native resolution of the product to fetch (nominal metres).",
         "0 takes the source's default product (us_3dep, arctic_arcticdem, "
         "antarctic_rema, jp_gsi: 10 m; ca_hrdem: 1 m; ch_swissalti3d: 2 m; the WCS sources, "
-        "nz_lidar and gb_sct_lidar offer one resolution each). For "
+        "nz_lidar, gb_sct_lidar and gem15 (15 m) offer one resolution each). For "
         "planetary_computer, 0 uses every item the search returns and a value "
         "keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). "
         "A value the source does not offer is an error listing what it offers. "
@@ -628,17 +633,14 @@ int main(int argc, char* argv[])
         "since a coarse output still downloads the native grid. 0 disables the check.",
         "Size limits", "param", ""};
 
-    float_default_map["max_download_megabytes"] = 2048.0f;
-    help_map["max_download_megabytes"] = {"float","2048",
-        "Refuse a fetch that would download more than this (megabytes, 10^6 bytes).",
+    lsdtt::declare_max_download_megabytes_parameter(float_default_map, help_map,
         "Estimated before any request from the area and the source resolution "
         "(Float32 cells, compression ignored, so the estimate errs high). Where "
         "lsdtt3 does the HTTP itself (opentopography) the transfer is also "
         "counted and stopped when it passes the limit; reads of cloud-optimised "
         "GeoTIFFs (cop30_aws, planetary_computer and the catalogue sources) rely "
-        "on the estimate. "
-        "0 disables the check.",
-        "Size limits", "param", ""};
+        "on the estimate.",
+        "Size limits");
 
     lsdtt::declare_fetch_request_limit_parameters(int_default_map, help_map,
                                                   "the DEM source", "Size limits");
@@ -653,6 +655,20 @@ int main(int argc, char* argv[])
         "set, a previously fetched raster covering the same request is reused "
         "instead of downloading again.",
         "Network", "param", ""};
+
+    lsdtt::declare_source_link_check_parameter(bool_default_map, help_map,
+        "Checks every DEM source, or only dem_source when dem_source is set in the "
+        "parameter file.");
+
+    // --- Void filling (run_fetched_nodata_fill) ---
+    // delta_surface is the default here: the recommended method once filling
+    // is switched on (the switch itself is off by default).
+    lsdtt::declare_void_fill_parameters(bool_default_map, int_default_map, float_default_map,
+                                        string_default_map, help_map,
+                                        lsdtt::void_fill_parameter_context::fetch_raster,
+                                        "delta_surface");
+    lsdtt::declare_sea_mask_parameters(bool_default_map, float_default_map, string_default_map,
+                                       help_map, lsdtt::void_fill_parameter_context::fetch_raster);
 
     // -------------------------------------------------------------------------
     // Help
@@ -713,6 +729,37 @@ int main(int argc, char* argv[])
     std::map<std::string, float>       ff  = pp.get_float_parameters();
     std::map<std::string, int>         ifs = pp.get_int_parameters();
     std::map<std::string, std::string> sf  = pp.get_string_parameters();
+
+    // -------------------------------------------------------------------------
+    // run_source_link_check: probe each source's download link and stop. Runs
+    // before any bounding-box check: it needs no area and downloads no DEM.
+    // -------------------------------------------------------------------------
+    if (bf["run_source_link_check"])
+    {
+        std::vector<lsdtt::lsdtt_dem_source_info> checked;
+        if (pp.parameter_supplied("dem_source"))
+        {
+            lsdtt::lsdtt_dem_source chosen;
+            if (!lsdtt::parse_dem_source(sf["dem_source"], chosen))
+            {
+                std::cerr << "FATAL: unknown dem_source '" << sf["dem_source"]
+                          << "'. Supported: " << lsdtt::dem_source_name_list() << ".\n";
+                return 1;
+            }
+            checked.push_back(lsdtt::dem_source_info(chosen));
+        }
+        else
+        {
+            checked = lsdtt::dem_source_catalogue();
+        }
+
+        std::vector<lsdtt::lsdtt_link_check_entry> entries;
+        for (const lsdtt::lsdtt_dem_source_info& info : checked)
+            entries.push_back({info.name, lsdtt::dem_source_link_probe(info)});
+        const int n_not_fine = lsdtt::print_link_check(entries, std::cout);
+        if (n_not_fine > 0) return 1;
+        return run_record.succeed();
+    }
 
     lsdtt::lsdtt_fetch_options options;
 
@@ -1162,6 +1209,9 @@ int main(int argc, char* argv[])
     options.http_timeout_seconds         = ifs["http_timeout_seconds"];
     options.http_connect_timeout_seconds = ifs["http_connect_timeout_seconds"];
     options.http_max_retry               = ifs["http_max_retry"];
+    // A failed fetch is diagnosed: a stale download link is an error naming
+    // the link, being offline stays "COULD NOT FETCH" (D9: on in the CLIs).
+    options.diagnose_link_failures       = true;
     options.ot_dem_type                  = sf["ot_dem_type"];
     options.pc_collection                = sf["pc_collection"];
     options.pc_asset                     = sf["pc_asset"];
@@ -1181,6 +1231,133 @@ int main(int argc, char* argv[])
     }
     const std::string lerc_warning = lsdtt::lerc_source_warning(options.source);
     if (!lerc_warning.empty()) std::cerr << "WARNING: " << lerc_warning << "\n";
+
+    // -------------------------------------------------------------------------
+    // Void filling: checked before any download, so a bad option costs nothing.
+    // -------------------------------------------------------------------------
+    const bool run_fetched_nodata_fill = bf["run_fetched_nodata_fill"];
+    lsdtt::lsdtt_fetched_void_fill_options void_fill_options;
+    if (run_fetched_nodata_fill)
+    {
+        if (bounds_mode == "outlets")
+        {
+            std::cerr << "FATAL: run_fetched_nodata_fill is not available with bounds_mode: "
+                         "outlets (each group DEM is verified by flow routing as it is "
+                         "fetched). Fetch the groups first, then fetch each with "
+                         "bounds_fname: <group>_DEM.tif and run_fetched_nodata_fill: true.\n";
+            return 1;
+        }
+        if (!parse_source_or_fail(sf["nodata_fill_secondary_source"],
+                                  "nodata_fill_secondary_source",
+                                  void_fill_options.secondary_source))
+            return 1;
+        void_fill_options.stage.fill.method = sf["nodata_fill_method_choice"];
+        void_fill_options.stage.fill.scope = sf["nodata_fill_scope_choice"];
+        void_fill_options.stage.fill.sea_tolerance_metres =
+            static_cast<double>(ff["nodata_fill_sea_tolerance_metres"]);
+        void_fill_options.stage.fill.max_iter = ifs["nodata_fill_max_iter"];
+        // The sea: a vector (sea_mask_fname) decides when given; else
+        // nodata_fill_min_elevation when set; else the about-0 m band.
+        const float min_z = ff["nodata_fill_min_elevation"];
+        const bool min_z_set = min_z != -9999.0f;
+        if (!sf["sea_mask_fname"].empty())
+        {
+            const std::filesystem::path given(sf["sea_mask_fname"]);
+            void_fill_options.stage.sea_vector_path =
+                (given.is_absolute() || sf["sea_mask_fname"].rfind("/vsi", 0) == 0)
+                    ? sf["sea_mask_fname"] : pp.get_read_path() + sf["sea_mask_fname"];
+            void_fill_options.stage.sea_vector_layer = sf["sea_mask_layer"];
+            try
+            {
+                void_fill_options.stage.sea_vector_options.side =
+                    lsdtt::parse_sea_side_choice(sf["sea_mask_side_choice"], "sea_mask_side_choice");
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "FATAL: " << e.what() << "\n";
+                return 1;
+            }
+            void_fill_options.stage.sea_vector_options.max_distance_metres =
+                ff["sea_mask_max_distance_metres"];
+            if (!std::filesystem::exists(void_fill_options.stage.sea_vector_path) &&
+                void_fill_options.stage.sea_vector_path.rfind("/vsi", 0) != 0)
+            {
+                std::cerr << "FATAL: sea_mask_fname " << void_fill_options.stage.sea_vector_path
+                          << " does not exist.\n";
+                return 1;
+            }
+            for (const char* key : {"nodata_fill_min_elevation", "nodata_fill_sea_tolerance_metres"})
+                if (pp.parameter_supplied(key))
+                    std::cerr << "WARNING: " << key << " is ignored: sea_mask_fname decides "
+                                 "the sea (every other void is land).\n";
+        }
+        else if (min_z_set)
+        {
+            void_fill_options.stage.fill.min_elevation = static_cast<double>(min_z);
+            if (pp.parameter_supplied("nodata_fill_sea_tolerance_metres"))
+                std::cerr << "WARNING: nodata_fill_sea_tolerance_metres is ignored: "
+                             "nodata_fill_min_elevation decides the sea.\n";
+        }
+        void_fill_options.stage.resampling = sf["resampling_method"];
+        void_fill_options.stage.allow_datum_mismatch = bf["nodata_fill_allow_datum_mismatch"];
+        if (bf["write_nodata_fill_code_raster"])
+            void_fill_options.stage.code_raster_path =
+                pp.make_output_path("_nodata_fill_code.tif");
+        const std::string fill_error = lsdtt::check_void_fill_options(
+            void_fill_options.stage.fill, true, "nodata_fill_secondary_source");
+        if (!fill_error.empty())
+        {
+            std::cerr << "FATAL: " << fill_error << ".\n";
+            return 1;
+        }
+        // An area with no valid cell is kept so it can be filled.
+        options.allow_no_valid_cells = true;
+    }
+    else
+    {
+        for (const char* key : {"nodata_fill_method_choice", "nodata_fill_secondary_source",
+                                "nodata_fill_scope_choice", "nodata_fill_sea_tolerance_metres",
+                                "nodata_fill_allow_datum_mismatch",
+                                "write_nodata_fill_code_raster", "nodata_fill_max_iter",
+                                "nodata_fill_min_elevation", "sea_mask_fname",
+                                "sea_mask_layer", "sea_mask_side_choice",
+                                "sea_mask_max_distance_metres"})
+            if (pp.parameter_supplied(key))
+                std::cerr << "WARNING: " << key << " is set but run_fetched_nodata_fill is false, "
+                             "so it is ignored.\n";
+    }
+
+    // What is done to the elevation range, always said (Simon, 2026-12-06):
+    // unlike lsdtt-raster-preprocessing, no valid cell is removed here.
+    {
+        std::ostringstream w;
+        w << "WARNING: elevation thresholds in lsdtt-fetch-raster: none are applied. No valid "
+             "cell is removed for being low or high, so land below sea level is kept, and the "
+             "sea is left as the source stores it (NoData in GEM-15 and other water-masked "
+             "sources; valid cells near 0 m in GLO-30 and most global DEMs). To remove the sea "
+             "or an elevation range, run lsdtt-raster-preprocessing on the output "
+             "(min_elevation, maximum_elevation, sea_mask_fname).\n";
+        if (run_fetched_nodata_fill)
+        {
+            const auto& st = void_fill_options.stage;
+            w << "  The NoData fill leaves as sea (NoData) the voids chosen by ";
+            if (!st.sea_vector_path.empty())
+                w << "sea_mask_fname " << st.sea_vector_path << ": voids on its sea side. "
+                     "Every other void is filled, whatever its elevation.\n";
+            else if (std::isfinite(st.fill.min_elevation))
+                w << "nodata_fill_min_elevation = " << st.fill.min_elevation << " m: voids "
+                     "joined to the DEM edge where the secondary is below it or NoData. Land "
+                     "below sea level but above " << st.fill.min_elevation << " m is filled.\n";
+            else
+                w << "the about-0 m rule: voids joined to the DEM edge where the secondary is "
+                     "NoData or within " << st.fill.sea_tolerance_metres << " m of 0 m "
+                     "(nodata_fill_sea_tolerance_metres). Land below sea level is filled. Low "
+                     "coastal land within that band of 0 m and joined to the sea may be left "
+                     "NoData: give the coastline as sea_mask_fname, or set "
+                     "nodata_fill_min_elevation, to decide it yourself.\n";
+        }
+        std::cerr << w.str();
+    }
 
     if (rotate_after_fetch)
     {
@@ -1503,7 +1680,7 @@ int main(int argc, char* argv[])
         result = lsdtt::fetch_dem(used_options, out_path);
         safe_message = lsdtt::mask_secret(result.message, used_options.api_key);
 
-        if ((result.skipped || !result.ok) &&
+        if ((result.skipped || !result.ok) && !result.link_stale &&
             used_options.source == lsdtt::lsdtt_dem_source::opentopography &&
             allow_auth_fallback_to_keyless &&
             is_opentopography_auth_failure(safe_message))
@@ -1512,7 +1689,13 @@ int main(int argc, char* argv[])
                 << "WARNING: " << stage_label << ": OpenTopography auth failed; "
                 << "falling back from opentopography to "
                 << lsdtt::dem_source_name(auth_fallback_source)
-                << ". Reason: " << safe_message << "\n";
+                << ". Reason: " << safe_message << "\n"
+                << "WARNING: if you meant to use your OpenTopography API key, it did "
+                   "not work: the key was rejected, or a proxy or firewall refused the "
+                   "request (HTTP 401/403/407/429). The data below come from "
+                << lsdtt::dem_source_name(auth_fallback_source)
+                << ", not OpenTopography. Check the key, or set "
+                   "allow_auth_fallback_to_keyless: false to stop instead.\n";
 
             lsdtt::lsdtt_fetch_options fallback_options = used_options;
             fallback_options.source = auth_fallback_source;
@@ -1525,6 +1708,18 @@ int main(int argc, char* argv[])
             used_options = fallback_options;
         }
         return true;
+    };
+
+    // A stale download link (result.link_stale): the provider moved or removed
+    // the data. Its message is the standard stale-link text. A stale result
+    // has skipped = false, so it is tested before the skipped and !ok
+    // branches. The CSV manifests get one line, not the message.
+    auto stale_link_summary = [](const lsdtt::lsdtt_fetch_result& result) -> std::string
+    {
+        return "stale download link: " + result.link_tested_url +
+               (result.link_http_status > 0
+                    ? " (HTTP " + std::to_string(result.link_http_status) + ")"
+                    : std::string());
     };
 
     auto print_fetch_success = [&](const lsdtt::lsdtt_fetch_options& used_options,
@@ -1578,6 +1773,103 @@ int main(int argc, char* argv[])
                              "(NSF awards 2410799, 2410800, 2410801).\n\n";
             }
         }
+    };
+
+    // The void fill of a fetched DEM (run_fetched_nodata_fill): fetch the
+    // secondary, fill, rewrite the DEM. False (after printing why) when the
+    // fill could not be done; the unfilled DEM is then removed, so a workflow
+    // never mistakes it for the filled one it asked for.
+    auto run_void_fill = [&](const lsdtt::lsdtt_fetch_options& used_options,
+                             const std::string& out_path) -> bool
+    {
+        lsdtt::lsdtt_fetched_void_fill_options fill_options = void_fill_options;
+        const lsdtt::lsdtt_dem_source_info& secondary =
+            lsdtt::dem_source_info(fill_options.secondary_source);
+        std::cout << "--- Void fill ---\n"
+                  << "Secondary   : " << secondary.name << " (" << secondary.title << ")\n"
+                  << "Method      : " << fill_options.stage.fill.method
+                  << " (scope " << fill_options.stage.fill.scope << ")\n";
+
+        const auto remove_unfilled = [&]() -> std::string
+        {
+            std::error_code ec;
+            std::filesystem::remove(out_path, ec);
+            if (used_options.use_frame && !used_options.frame_file_path.empty())
+                std::filesystem::remove(used_options.frame_file_path, ec);
+            return "The unfilled DEM " + out_path + " was removed, because "
+                   "run_fetched_nodata_fill: true asked for a filled one" +
+                   (used_options.cache_dir.empty()
+                        ? std::string()
+                        : " (the raw fetch stays in cache_dir)") +
+                   ". Set run_fetched_nodata_fill: false to keep the DEM unfilled.";
+        };
+
+        if (fill_options.secondary_source == lsdtt::lsdtt_dem_source::opentopography)
+        {
+            // The same key resolution as dem_source: never a parameter.
+            lsdtt::lsdtt_secret_request request;
+            request.env_var      = "OT_API_KEY";
+            request.file_env_var = "OT_API_KEY_FILE";
+            request.prompt       = "OpenTopography API key (input hidden): ";
+            const lsdtt::lsdtt_secret_result secret = lsdtt::resolve_secret(request);
+            if (!secret.found)
+            {
+                std::cerr << "FATAL: the void-fill secondary, " << secondary.title << " ("
+                          << secondary.name << "), needs an OpenTopography API key: "
+                          << secret.message << "\n" << remove_unfilled() << "\n";
+                return false;
+            }
+            if (!secret.warning.empty()) std::cerr << "WARNING: " << secret.warning << "\n";
+            fill_options.secondary_api_key = secret.value;
+        }
+
+        const lsdtt::lsdtt_void_fill_stage_result vf =
+            lsdtt::fill_fetched_dem_voids(out_path, used_options, fill_options);
+        for (const std::string& n : vf.notes) std::cout << n << "\n";
+        for (const std::string& w : vf.warnings)
+            std::cerr << "WARNING: " << lsdtt::mask_secret(w, fill_options.secondary_api_key)
+                      << "\n";
+        if (!vf.ok)
+        {
+            const std::string message =
+                lsdtt::mask_secret(vf.message, fill_options.secondary_api_key);
+            if (vf.secondary_fetch_failed && !vf.secondary_link_stale)
+                std::cerr << "FATAL: " << message << "\n"
+                          << "No void fill without the secondary.\n";
+            else
+                std::cerr << "FATAL: " << message << "\n";
+            std::cerr << remove_unfilled() << "\n";
+            return false;
+        }
+
+        std::cout << "Secondary tiles: ";
+        for (std::size_t i = 0; i < vf.secondary_tiles.size(); ++i)
+            std::cout << (i ? ", " : "") << vf.secondary_tiles[i];
+        std::cout << "\n" << vf.message << "\n"
+                  << std::fixed << std::setprecision(2)
+                  << "Voids       : " << vf.void_percent << " % of the cells ("
+                  << vf.fill.n_void << ")\n"
+                  << "  filled    : " << vf.filled_percent << " % of the voids\n"
+                  << "  left      : " << vf.left_percent << " % (code 4)\n"
+                  << "  sea       : " << vf.sea_percent << " % (code 6)\n"
+                  << std::defaultfloat << std::setprecision(6);
+        if (vf.fill.n_sea > 0 && fill_options.stage.sea_vector_path.empty() &&
+            !std::isfinite(fill_options.stage.fill.min_elevation))
+            std::cout << "NOTE: the sea was found by the about-0 m rule (edge-connected voids "
+                         "where the secondary is within nodata_fill_sea_tolerance_metres of 0 m). "
+                         "Low coastal land near 0 m joined to the sea can be called sea by it; "
+                         "give the coastline as sea_mask_fname to fill every land void.\n";
+        for (const auto& kv : vf.provenance)
+            lsdtt::lsdtt_run_record::add_provenance(kv.first, kv.second);
+        std::cout << "Rewrote: " << out_path << " (filled)\n";
+        if (!vf.code_raster_path.empty())
+        {
+            std::cout << "Wrote: " << vf.code_raster_path << "\n";
+            lsdtt::lsdtt_run_record::add_output(vf.code_raster_path);
+        }
+        std::cout << "\n--- Please acknowledge the void-fill data ---\n"
+                  << vf.secondary_licence << "\n\n";
+        return true;
     };
 
     struct group_verify_result
@@ -2343,6 +2635,31 @@ int main(int argc, char* argv[])
                              << ",0,0,-1,-1,failed,credential resolution failed at 90m stage\n";
                     return 1;
                 }
+                if (stage90_result.link_stale)
+                {
+                    const std::string summary = stale_link_summary(stage90_result);
+                    append_fetch_extent_row("group_90m",
+                                            1,
+                                            group.group_id,
+                                            stage90_path,
+                                            stage90_options,
+                                            stage90_used_options,
+                                            "failed",
+                                            summary);
+                    manifest << group.group_id << ','
+                             << stage90_path << ','
+                             << lsdtt::dem_source_name(stage90_options.source) << ','
+                             << lsdtt::dem_source_name(stage90_used_options.source) << ','
+                             << group.record_indices.size() << ','
+                             << stage90_options.west << ',' << stage90_options.south << ','
+                             << stage90_options.east << ',' << stage90_options.north << ','
+                             << lsdtt::approximate_bbox_area_km2(
+                                    stage90_options.west, stage90_options.south,
+                                    stage90_options.east, stage90_options.north)
+                             << ",0,0,-1,-1,failed," << summary << '\n';
+                    std::cerr << "FATAL: " << stage90_safe_message << "\n";
+                    return 1;
+                }
                 if (stage90_result.skipped)
                 {
                     append_fetch_extent_row("group_90m",
@@ -2515,6 +2832,31 @@ int main(int argc, char* argv[])
                     return 1;
                 }
 
+                if (result.link_stale)
+                {
+                    const std::string summary = stale_link_summary(result);
+                    append_fetch_extent_row("group_final",
+                                            attempt,
+                                            group.group_id,
+                                            group_out_path,
+                                            group_options,
+                                            used_options,
+                                            "failed",
+                                            summary);
+                    manifest << group.group_id << ','
+                             << group_out_path << ','
+                             << lsdtt::dem_source_name(group_options.source) << ','
+                             << lsdtt::dem_source_name(used_options.source) << ','
+                             << group.record_indices.size() << ','
+                             << group_options.west << ',' << group_options.south << ','
+                             << group_options.east << ',' << group_options.north << ','
+                             << lsdtt::approximate_bbox_area_km2(
+                                    group_options.west, group_options.south,
+                                    group_options.east, group_options.north)
+                             << ",0," << verify_iters << ",-1,-1,failed," << summary << '\n';
+                    std::cerr << "FATAL: " << safe_message << "\n";
+                    return 1;
+                }
                 if (result.skipped)
                 {
                     append_fetch_extent_row("group_final",
@@ -2737,6 +3079,11 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+        if (result.link_stale)
+        {
+            std::cerr << "FATAL: " << safe_message << "\n";
+            return 1;
+        }
         if (result.skipped)
         {
             std::cerr << "COULD NOT FETCH: " << safe_message << "\n\n"
@@ -2752,6 +3099,8 @@ int main(int argc, char* argv[])
         }
 
         print_fetch_success(used_options, result);
+
+        if (run_fetched_nodata_fill && !run_void_fill(used_options, out_path)) return 1;
     }
 
     // -------------------------------------------------------------------------

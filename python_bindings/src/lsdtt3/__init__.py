@@ -17,7 +17,9 @@ Rasters, terrain      Raster.read, Raster.from_numpy, Raster.write, hillshade,
 Depressions           fill_pits, breach_depressions, breach_least_cost,
                       depression_hierarchy, find_internal_drainage
 Fetching data         fetch_dem, fetch_dem_for_outlets, bounds_from_vector,
-                      utm_epsg_for_point
+                      utm_epsg_for_point, run_source_link_check
+Filling holes         fill_interior_nodata, fill_raster_voids (from a second
+                      DEM, also an option of fetch_dem)
 Oblique frames        RotationFrame (a grid aligned with a fault, river or
                       range), fetch_dem(frame=...), rotate_to_frame,
                       rotate_back
@@ -337,8 +339,11 @@ from ._core import (
     fill_pits_with_sinks,
     fundamental_form_principal_curvatures,
     fill_interior_nodata,
+    fill_raster_voids,
+    VoidFillResult,
     fetch_dem,
     fetch_dem_for_outlets,
+    run_source_link_check,
     junction_basins,
     side_tributary_basins,
     line_crossing_basins,
@@ -610,8 +615,11 @@ __all__ = [
     "fill_pits_with_sinks",
     "fundamental_form_principal_curvatures",
     "fill_interior_nodata",
+    "fill_raster_voids",
+    "VoidFillResult",
     "fetch_dem",
     "fetch_dem_for_outlets",
+    "run_source_link_check",
     "junction_basins",
     "side_tributary_basins",
     "line_crossing_basins",
