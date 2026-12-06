@@ -250,6 +250,23 @@ void declare_void_fill_parameters(
     void_fill_parameter_context         context,
     const std::string&                  method_default = "laplacian");
 
+// max_download_megabytes (float, 2048; 0 disables), shared by the fetch CLIs
+// that can download a lot (raster, river lines). how_it_is_checked: what is
+// estimated or read before the download, in this CLI.
+void declare_max_download_megabytes_parameter(
+    std::map<std::string, float>& float_default_map,
+    lsdtt_help_registry&          help_map,
+    const std::string&            how_it_is_checked,
+    const std::string&            group);
+
+// run_source_link_check (bool, false), shared by the fetch CLIs (raster,
+// lithology, erosion rates, river lines). what_is_checked: one sentence naming
+// the links this CLI checks.
+void declare_source_link_check_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           what_is_checked);
+
 // The sea from a vector: sea_mask_fname, sea_mask_layer, sea_mask_side_choice,
 // sea_mask_max_distance_metres (both CLIs) and write_sea_mask_raster
 // (raster_preprocessing only). In raster_preprocessing the sea becomes nodata

@@ -633,17 +633,14 @@ int main(int argc, char* argv[])
         "since a coarse output still downloads the native grid. 0 disables the check.",
         "Size limits", "param", ""};
 
-    float_default_map["max_download_megabytes"] = 2048.0f;
-    help_map["max_download_megabytes"] = {"float","2048",
-        "Refuse a fetch that would download more than this (megabytes, 10^6 bytes).",
+    lsdtt::declare_max_download_megabytes_parameter(float_default_map, help_map,
         "Estimated before any request from the area and the source resolution "
         "(Float32 cells, compression ignored, so the estimate errs high). Where "
         "lsdtt3 does the HTTP itself (opentopography) the transfer is also "
         "counted and stopped when it passes the limit; reads of cloud-optimised "
         "GeoTIFFs (cop30_aws, planetary_computer and the catalogue sources) rely "
-        "on the estimate. "
-        "0 disables the check.",
-        "Size limits", "param", ""};
+        "on the estimate.",
+        "Size limits");
 
     lsdtt::declare_fetch_request_limit_parameters(int_default_map, help_map,
                                                   "the DEM source", "Size limits");
@@ -659,22 +656,9 @@ int main(int argc, char* argv[])
         "instead of downloading again.",
         "Network", "param", ""};
 
-    bool_default_map["run_source_link_check"] = false;
-    help_map["run_source_link_check"] = {"bool","false",
-        "Check that each DEM source's download link still works, then stop.",
-        "Sends one small keyless request per source (a catalogue document, a "
-        "capabilities document or the first 16 kB of one fixed file; no key and "
-        "nothing about you) and prints a table: source, the URL checked (query "
-        "masked), the outcome, the HTTP status and the time taken. Outcomes: fine "
-        "(the link serves what it should); stale (the link fails while other hosts "
-        "answer: the provider has moved or removed the data, so the source needs "
-        "updating); offline (no host answered: check your connection); not_judged "
-        "(HTTP 401, 403, 407 or 429: a key, a proxy or throttling). Checks every "
-        "source, or only dem_source when dem_source is set in the parameter file. "
-        "Downloads no DEM and needs no bounding box. Exits 0 only if every link "
-        "checked is fine. Ordinary fetches make the same check by themselves when "
-        "a fetch fails, and stop with an error naming the link if it is stale.",
-        "Network", "param", ""};
+    lsdtt::declare_source_link_check_parameter(bool_default_map, help_map,
+        "Checks every DEM source, or only dem_source when dem_source is set in the "
+        "parameter file.");
 
     // --- Void filling (run_fetched_nodata_fill) ---
     // delta_surface is the default here: the recommended method once filling
@@ -769,29 +753,10 @@ int main(int argc, char* argv[])
             checked = lsdtt::dem_source_catalogue();
         }
 
-        std::cout << "--- Source link check ---\n"
-                  << "source | probe URL | outcome | HTTP status | ms\n";
-        int n_not_fine = 0;
+        std::vector<lsdtt::lsdtt_link_check_entry> entries;
         for (const lsdtt::lsdtt_dem_source_info& info : checked)
-        {
-            const lsdtt::lsdtt_link_probe_spec spec = lsdtt::dem_source_link_probe(info);
-            const auto start = std::chrono::steady_clock::now();
-            const lsdtt::lsdtt_link_diagnosis d = lsdtt::diagnose_link(spec);
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now() - start).count();
-            const bool fine = d.outcome == lsdtt::lsdtt_link_outcome::fine;
-            if (!fine) ++n_not_fine;
-            std::cout << info.name << " | " << lsdtt::mask_url_query(spec.url) << " | "
-                      << lsdtt::link_outcome_name(d.outcome) << " | " << d.http_status
-                      << " | " << ms << "\n";
-            if (!fine)
-                std::cout << "    " << info.name << ": " << d.reason
-                          << (d.reference_host_answered.empty()
-                                  ? std::string()
-                                  : "; " + d.reference_host_answered + " answered") << "\n";
-        }
-        std::cout << "\n" << checked.size() - n_not_fine << " of " << checked.size()
-                  << " source link(s) fine\n";
+            entries.push_back({info.name, lsdtt::dem_source_link_probe(info)});
+        const int n_not_fine = lsdtt::print_link_check(entries, std::cout);
         if (n_not_fine > 0) return 1;
         return run_record.succeed();
     }

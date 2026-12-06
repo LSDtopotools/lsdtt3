@@ -426,6 +426,43 @@ void declare_sea_mask_parameters(
 }
 
 // -----------------------------------------------------------------------------
+void declare_max_download_megabytes_parameter(
+    std::map<std::string, float>& float_default_map,
+    lsdtt_help_registry&          help_map,
+    const std::string&            how_it_is_checked,
+    const std::string&            group)
+{
+    float_default_map["max_download_megabytes"] = 2048.0f;
+    help_map["max_download_megabytes"] = {"float", "2048",
+        "Refuse a fetch that would download more than this (megabytes, 10^6 bytes).",
+        how_it_is_checked + " 0 disables the check.",
+        group, "param", ""};
+}
+
+// -----------------------------------------------------------------------------
+void declare_source_link_check_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           what_is_checked)
+{
+    bool_default_map["run_source_link_check"] = false;
+    help_map["run_source_link_check"] = {"bool", "false",
+        "Check that each download link this tool uses still works, then stop.",
+        "Sends one small keyless request per link (a catalogue or capabilities document, "
+        "an API document, or the first kilobytes of one fixed file; no key and nothing "
+        "about you) and prints a table: source, the URL checked (query masked), the "
+        "outcome, the HTTP status and the time taken. Outcomes: fine (the link serves what "
+        "it should); stale (the link fails while other hosts answer: the provider has moved "
+        "or removed the data, so the tool needs updating); offline (no host answered: check "
+        "your connection); not_judged (HTTP 401, 403, 407 or 429: a key, a proxy or "
+        "throttling). " + what_is_checked + " Downloads no data and needs no bounding box. "
+        "Exits 0 only if every link checked is fine. Ordinary fetches make the same check "
+        "by themselves when a fetch fails, and stop with an error naming the link if it is "
+        "stale.",
+        "Network", "param", ""};
+}
+
+// -----------------------------------------------------------------------------
 void declare_fill_min_slope_parameter(
     std::map<std::string, float>& float_default_map,
     lsdtt_help_registry&          help_map,

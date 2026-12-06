@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -216,5 +217,46 @@ lsdtt_link_diagnosis diagnose_link(const lsdtt_link_probe_spec& provider,
 lsdtt_link_diagnosis diagnose_link(const lsdtt_link_probe_spec&              provider,
                                    const std::vector<lsdtt_link_probe_spec>& references,
                                    const lsdtt_link_prober&                  prober);
+
+// =============================================================================
+// Shared wording and checks for every fetch module (B3)
+// =============================================================================
+
+// What the user was trying to download, for the messages.
+struct lsdtt_link_product
+{
+    std::string title;      // "Macrostrat geological map units"
+    std::string name;       // short id, e.g. "macrostrat_tiles"
+    std::string provider;   // "Macrostrat (University of Wisconsin-Madison)"
+    std::string detail;     // optional, e.g. "zoom 10 tiles over the bounding box"
+};
+
+// The message for a diagnosed failure, or "" when the diagnosis gives nothing
+// to add (fine, not_judged):
+//   stale   "the download link for this data product does not appear to be
+//            working, please check with the provider." + what was being
+//            downloaded, the link tested (query masked), the response, and
+//            whether other hosts answered;
+//   offline "could not reach <host> for <title>: no network connection, or a
+//            firewall or proxy is blocking it (no other host answered either)".
+// extra_lines are appended, indented (e.g. the original error).
+std::string link_failure_text(const lsdtt_link_product&       product,
+                              const lsdtt_link_diagnosis&     diagnosis,
+                              const std::vector<std::string>& extra_lines = {});
+
+// One row of a link check: a name and its probe.
+struct lsdtt_link_check_entry
+{
+    std::string           name;
+    lsdtt_link_probe_spec spec;
+};
+
+// run_source_link_check, shared by the fetch CLIs: probes each entry
+// (diagnose_link), prints "--- Source link check ---", a table "source | probe
+// URL | outcome | HTTP status | ms" (query masked) with the reason under each
+// row that is not fine, and "<n> of <m> source link(s) fine". Returns the
+// number not fine.
+int print_link_check(const std::vector<lsdtt_link_check_entry>& entries, std::ostream& out,
+                     const lsdtt_link_prober& prober = {});
 
 } // namespace lsdtt

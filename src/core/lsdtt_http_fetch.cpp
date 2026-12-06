@@ -18,6 +18,8 @@
 #include "lsdtt_gdal_init.hpp"
 #include "lsdtt_secret.hpp"
 
+#include <chrono>
+#include <sstream>
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -577,6 +579,78 @@ lsdtt_link_diagnosis diagnose_link(const lsdtt_link_probe_spec& provider,
                                    const lsdtt_link_prober&     prober)
 {
     return diagnose_link(provider, link_reference_hosts(), prober);
+}
+
+// -----------------------------------------------------------------------------
+// Shared wording and checks
+// -----------------------------------------------------------------------------
+std::string link_failure_text(const lsdtt_link_product&       product,
+                              const lsdtt_link_diagnosis&     diagnosis,
+                              const std::vector<std::string>& extra_lines)
+{
+    std::ostringstream m;
+    if (diagnosis.outcome == lsdtt_link_outcome::stale)
+    {
+        std::string response = diagnosis.reason;
+        if (response.empty())
+        {
+            if (diagnosis.http_status > 0)
+                response = "HTTP " + std::to_string(diagnosis.http_status);
+            else if (!diagnosis.transport_error.empty())
+                response = "no reply: " + diagnosis.transport_error;
+        }
+        if (diagnosis.provider_maybe_down ||
+            (diagnosis.http_status >= 500 && diagnosis.http_status < 600))
+            response += " (the provider may be temporarily down)";
+        m << "the download link for this data product does not appear to be working, "
+             "please check with the provider.\n"
+          << "  You were trying to download: " << product.title
+          << (product.name.empty() ? "" : " (" + product.name + ")") << ",\n"
+          << "    " << (product.detail.empty() ? "" : product.detail + ", ")
+          << "from " << product.provider << "\n"
+          << "  Link tested: " << mask_url_query(diagnosis.tested_url);
+        if (!response.empty()) m << "\n  Response: " << response;
+        if (!diagnosis.reference_host_answered.empty())
+            m << "\n  Other hosts answered, so your connection works; a firewall or proxy "
+                 "blocking " << link_url_host(diagnosis.tested_url) << " would look the same.";
+    }
+    else if (diagnosis.outcome == lsdtt_link_outcome::offline)
+    {
+        m << "could not reach " << link_url_host(diagnosis.tested_url) << " for "
+          << product.title << ": no network connection, or a firewall or proxy is "
+             "blocking it (no other host answered either)";
+    }
+    else
+        return "";
+    for (const std::string& line : extra_lines) m << "\n  " << line;
+    return m.str();
+}
+
+int print_link_check(const std::vector<lsdtt_link_check_entry>& entries, std::ostream& out,
+                     const lsdtt_link_prober& prober)
+{
+    out << "--- Source link check ---\n"
+        << "source | probe URL | outcome | HTTP status | ms\n";
+    int n_not_fine = 0;
+    for (const lsdtt_link_check_entry& e : entries)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        const lsdtt_link_diagnosis d = diagnose_link(e.spec, prober);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - start).count();
+        const bool fine = d.outcome == lsdtt_link_outcome::fine;
+        if (!fine) ++n_not_fine;
+        out << e.name << " | " << mask_url_query(e.spec.url) << " | "
+            << link_outcome_name(d.outcome) << " | " << d.http_status << " | " << ms << "\n";
+        if (!fine)
+            out << "    " << e.name << ": " << d.reason
+                << (d.reference_host_answered.empty()
+                        ? std::string()
+                        : "; " + d.reference_host_answered + " answered") << "\n";
+    }
+    out << "\n" << entries.size() - n_not_fine << " of " << entries.size()
+        << " source link(s) fine\n";
+    return n_not_fine;
 }
 
 } // namespace lsdtt

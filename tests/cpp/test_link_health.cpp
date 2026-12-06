@@ -30,6 +30,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,12 @@
 #endif
 
 #include "lsdtt_http_fetch.hpp"
+#include "lsdtt_macrostrat_fetch.hpp"
+#include "lsdtt_octopus_fetch.hpp"
+#include "lsdtt_river_line_fetch.hpp"
+
+#include <filesystem>
+#include <gdal_priv.h>
 
 namespace
 {
@@ -537,6 +544,15 @@ void test_options_and_references()
             }
             else body = tiff;
         }
+        else if (path == "/os_listing_big")
+        {
+            // An OS Downloads listing whose GeoPackage is bigger than any
+            // test limit; its url is never fetched.
+            type = "application/json";
+            body = "[{\"format\":\"GeoPackage\",\"url\":\"http://127.0.0.1:1/never.zip\","
+                   "\"fileName\":\"oprvrs_gpkg_gb.zip\",\"size\":5000000000,"
+                   "\"md5\":\"00000000000000000000000000000000\"}]";
+        }
         else { status = "404 Not Found"; type = "text/plain"; body = "no route"; }
 
         const std::string out = "HTTP/1.1 " + status + "\r\nContent-Type: " + type +
@@ -685,6 +701,262 @@ void test_loopback(int port)
 }
 #endif
 
+// =============================================================================
+// B3: the other fetch modules (Macrostrat, OCTOPUS, OS Open Rivers)
+// =============================================================================
+
+// Valid replies for the real reference hosts, so a canned diagnosis can reach
+// "stale" (provider fails, others answer).
+void real_refs_valid(canned_prober& p)
+{
+    for (const auto& r : lsdtt::link_reference_hosts())
+    {
+        if (r.kind == lsdtt_link_probe_kind::range_bytes)
+            p.replies[r.url] = {reply(206, k_tiff_head)};
+        else
+            p.replies[r.url] = {reply(200, "{\"id\":\"" + r.expected + "\"}")};
+    }
+}
+
+bool has(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+void test_b3_probes()
+{
+    using O = lsdtt_link_outcome;
+    struct row
+    {
+        std::string name;
+        lsdtt_link_probe_spec spec;
+        std::string good;   // a body the live service sends (abridged)
+    };
+    const std::string mvt = std::string("\x1a\x8b\x03\x0a\x05units\x12", 10) + std::string(200, 'x');
+    const std::vector<row> rows = {
+        {"macrostrat_tiles", lsdtt::macrostrat_tile_link_probe(), mvt},
+        {"macrostrat_api", lsdtt::macrostrat_api_link_probe(),
+         "{\"success\":{\"v\":2,\"license\":\"CC-BY 4.0\",\"data\":[{\"lith_id\":1}]}}"},
+        {"octopus", lsdtt::octopus_link_probe(),
+         "<xsd:schema><xsd:complexType name=\"crn_int_basinsType\"></xsd:complexType></xsd:schema>"},
+        {"gb_os_open_rivers", lsdtt::os_open_rivers_api_link_probe(),
+         "{\"id\":\"OpenRivers\",\"name\":\"OS Open Rivers\",\"version\":\"2026-10\"}"},
+    };
+    for (const row& r : rows)
+    {
+        check("b3 " + r.name + ": probe URL is keyless (no 'key=')", !has(r.spec.url, "key="),
+              r.spec.url);
+        {
+            canned_prober p;
+            p.replies[r.spec.url] = {reply(r.spec.range_bytes > 0 ? 206 : 200, r.good)};
+            real_refs_valid(p);
+            const auto d = lsdtt::diagnose_link(r.spec, p.fn());
+            check("b3 " + r.name + ": the live body is fine, one request",
+                  d.outcome == O::fine && p.total() == 1, describe(d));
+        }
+        {
+            canned_prober p;
+            p.replies[r.spec.url] = {reply(404, "{\"error\":\"not found\"}")};
+            real_refs_valid(p);
+            const auto d = lsdtt::diagnose_link(r.spec, p.fn());
+            check("b3 " + r.name + ": 404 while the references answer is stale",
+                  d.outcome == O::stale, describe(d));
+        }
+        {
+            canned_prober p;
+            p.replies[r.spec.url] = {reply(200, "<!DOCTYPE html><html>moved</html>")};
+            real_refs_valid(p);
+            const auto d = lsdtt::diagnose_link(r.spec, p.fn());
+            check("b3 " + r.name + ": an HTML page in place of the data is stale",
+                  d.outcome == O::stale, describe(d));
+        }
+        {
+            canned_prober p;   // nothing answers
+            const auto d = lsdtt::diagnose_link(r.spec, p.fn());
+            check("b3 " + r.name + ": nothing answering is offline", d.outcome == O::offline,
+                  describe(d));
+        }
+    }
+    check("b3 macrostrat tile probe asks for 4096 bytes",
+          lsdtt::macrostrat_tile_link_probe().range_bytes == 4096);
+    check("b3 OS file probe wants a zip (PK) in 4096 bytes",
+          lsdtt::os_open_rivers_file_link_probe("https://x/y.zip").expected == "PK" &&
+              lsdtt::os_open_rivers_file_link_probe("https://x/y.zip").range_bytes == 4096);
+
+    // The wording.
+    {
+        lsdtt::lsdtt_link_diagnosis d;
+        d.outcome = O::stale;
+        d.http_status = 404;
+        d.tested_url = "https://macrostrat.org/api/v2/defs/lithologies?lith_id=1";
+        d.reference_host_answered = "storage.googleapis.com";
+        const std::string t = lsdtt::link_failure_text(lsdtt::macrostrat_api_product(), d,
+                                                       {"Original error: boom"});
+        check("b3 text: stale names the product, the provider and the masked link",
+              has(t, "does not appear to be working, please check with the provider") &&
+                  has(t, "Macrostrat lithology lookups") && has(t, "Wisconsin") &&
+                  has(t, "lithologies?***") && !has(t, "lith_id=1") &&
+                  has(t, "Response: HTTP 404") && has(t, "Other hosts answered") &&
+                  has(t, "Original error: boom"),
+              t);
+    }
+    {
+        lsdtt::lsdtt_link_diagnosis d;
+        d.outcome = O::offline;
+        d.tested_url = "http://geoserver.octopusdata.org/geoserver/wfs?service=WFS";
+        const std::string t = lsdtt::link_failure_text(lsdtt::octopus_product("st", "be10"), d);
+        check("b3 text: offline names the host and says nothing else answered",
+              has(t, "could not reach geoserver.octopusdata.org") && has(t, "OCTOPUS") &&
+                  has(t, "no other host answered") && !has(t, "does not appear to be working"),
+              t);
+    }
+    for (O o : {O::fine, O::not_judged})
+    {
+        lsdtt::lsdtt_link_diagnosis d;
+        d.outcome = o;
+        check("b3 text: " + lsdtt::link_outcome_name(o) + " gives no message",
+              lsdtt::link_failure_text(lsdtt::os_open_rivers_product(), d).empty());
+    }
+
+    // The shared table.
+    {
+        canned_prober p;
+        const auto a = lsdtt::macrostrat_tile_link_probe();
+        const auto b = lsdtt::macrostrat_api_link_probe();
+        p.replies[a.url] = {reply(206, mvt)};
+        p.replies[b.url] = {reply(410, "gone")};
+        real_refs_valid(p);
+        std::ostringstream out;
+        const int n = lsdtt::print_link_check({{"macrostrat_tiles", a}, {"macrostrat_api", b}}, out,
+                                              p.fn());
+        const std::string t = out.str();
+        check("b3 table: one of two not fine, rows and summary",
+              n == 1 && has(t, "macrostrat_tiles | https://tiles.macrostrat.org") &&
+                  has(t, "| fine | 206 |") && has(t, "macrostrat_api | ") && has(t, "| stale | 410 |") &&
+                  has(t, "1 of 2 source link(s) fine") && !has(t, "lith_id=1"),
+              t);
+    }
+}
+
+#ifndef _WIN32
+void test_b3_fetch_paths(int port)
+{
+    if (!lsdtt::http_fetch_available())
+    {
+        std::cout << "SKIP  b3 fetch paths: this GDAL build cannot make HTTP requests\n";
+        return;
+    }
+    namespace fs = std::filesystem;
+    const std::string dead = "http://127.0.0.1:" + std::to_string(closed_port());
+
+    // Macrostrat: every tile fails -> the tile link is diagnosed.
+    {
+        auto opts = [&]() {
+            lsdtt::lsdtt_macrostrat_fetch_options o;
+            o.west = -112.0; o.east = -111.99; o.south = 36.0; o.north = 36.01;
+            o.zoom = 10;
+            o.lookup_map_units = false;
+            o.request_delay_milliseconds = 0;
+            o.http.max_retry = 0;
+            o.http.connect_timeout_seconds = 5;
+            o.http.timeout_seconds = 10;
+            o.tile_url_template = dead + "/{z}/{x}/{y}.mvt";
+            return o;
+        };
+        auto run_it = [](const lsdtt::lsdtt_macrostrat_fetch_options& o) {
+            try { lsdtt::fetch_macrostrat_units(o); }
+            catch (const std::exception& e) { return std::string(e.what()); }
+            return std::string("(no throw)");
+        };
+        {
+            auto o = opts();   // diagnosis off: the original error, unchanged
+            const std::string t = run_it(o);
+            check("b3 macrostrat: diagnosis off keeps the original error",
+                  has(t, "no Macrostrat tile could be read") && !has(t, "does not appear"), t);
+        }
+        if (GetGDALDriverManager()->GetDriverByName("MVT"))
+        {
+            canned_prober p;
+            auto o = opts();
+            o.diagnose_link_failures = true;
+            p.replies[lsdtt::macrostrat_tile_link_probe(o.tile_url_template).url] = {
+                reply(404, "no such tile set")};
+            real_refs_valid(p);
+            o.link_prober = p.fn();
+            const std::string t = run_it(o);
+            check("b3 macrostrat: tiles failing while others answer -> stale message",
+                  has(t, "does not appear to be working") && has(t, "Macrostrat geological map units") &&
+                      has(t, "zoom 10 tiles") && has(t, "Original error: no Macrostrat tile could be read"),
+                  t);
+            canned_prober q;   // nothing answers
+            o.link_prober = q.fn();
+            const std::string t2 = run_it(o);
+            check("b3 macrostrat: nothing answering -> offline message",
+                  has(t2, "could not reach 127.0.0.1") && has(t2, "Original error"), t2);
+        }
+        else
+            std::cout << "SKIP  b3 macrostrat diagnosis: no MVT driver\n";
+    }
+
+    // OS Open Rivers: the API fails -> diagnosed; a listing bigger than the
+    // limit -> refused before downloading.
+    const fs::path cache = fs::temp_directory_path() /
+                           ("lsdtt_b3_os_cache_" + std::to_string(::getpid()));
+    fs::remove_all(cache);
+    auto os_opts = [&]() {
+        lsdtt::lsdtt_river_line_fetch_options o;
+        o.source = "gb_os_open_rivers";
+        o.west = -3.20; o.east = -3.18; o.south = 55.94; o.north = 55.95;
+        o.cache_dir = cache.string();
+        o.http.max_retry = 0;
+        o.http.connect_timeout_seconds = 5;
+        o.http.timeout_seconds = 10;
+        return o;
+    };
+    auto read_it = [](const lsdtt::lsdtt_river_line_fetch_options& o) {
+        try { lsdtt::read_river_lines(o); }
+        catch (const std::exception& e) { return std::string(e.what()); }
+        return std::string("(no throw)");
+    };
+    {
+        canned_prober p;
+        auto o = os_opts();
+        o.os_downloads_api_url = dead + "/downloads";
+        o.diagnose_link_failures = true;
+        p.replies[lsdtt::os_open_rivers_api_link_probe().url] = {reply(404, "{\"error\":\"gone\"}")};
+        real_refs_valid(p);
+        o.link_prober = p.fn();
+        const std::string t = read_it(o);
+        check("b3 OS: API failing while others answer -> stale message naming Open Rivers",
+              has(t, "does not appear to be working") && has(t, "OS Open Rivers") &&
+                  has(t, "Original error: OS Downloads API:"),
+              t);
+        o.diagnose_link_failures = false;
+        const std::string t2 = read_it(o);
+        check("b3 OS: diagnosis off keeps the original error",
+              has(t2, "OS Downloads API:") && !has(t2, "does not appear"), t2);
+    }
+    {
+        auto o = os_opts();
+        o.os_downloads_api_url = "http://127.0.0.1:" + std::to_string(port) + "/os_listing_big";
+        o.max_download_megabytes = 2048.0;
+        const std::string t = read_it(o);
+        bool cache_empty = !fs::exists(cache) || fs::is_empty(cache) ||
+                           !fs::exists(cache / "gb_os_open_rivers") ||
+                           fs::is_empty(cache / "gb_os_open_rivers");
+        check("b3 OS: a 5000 MB listing over max_download_megabytes 2048 is refused, nothing written",
+              has(t, "5000 MB") && has(t, "max_download_megabytes = 2048") &&
+                  has(t, "nothing was downloaded") && cache_empty,
+              t);
+        o.max_download_megabytes = 0.0;   // check disabled: goes on to download (dead url)
+        const std::string t2 = read_it(o);
+        check("b3 OS: max_download_megabytes 0 disables the check (the download is attempted)",
+              !has(t2, "max_download_megabytes") && has(t2, "OS Open Rivers download"), t2);
+    }
+    fs::remove_all(cache);
+}
+#endif
+
 } // namespace
 
 int main()
@@ -701,9 +973,10 @@ int main()
     test_body_checks();
     test_truth_table();
     test_options_and_references();
+    test_b3_probes();
 
 #ifndef _WIN32
-    if (port > 0) test_loopback(port);
+    if (port > 0) { test_loopback(port); test_b3_fetch_paths(port); }
     else check("loopback: server started", false, "could not bind 127.0.0.1");
     if (server > 0)
     {

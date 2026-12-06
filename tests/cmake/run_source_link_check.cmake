@@ -7,10 +7,13 @@
 # Released under the GNU Affero General Public Licence v3 or later (AGPL-3.0-or-later)
 # See LICENSE file or https://www.gnu.org/licenses/agpl-3.0.html
 #
-# Runs lsdtt-fetch-raster with run_source_link_check over every DEM source:
-#   cmake -DEXE=<lsdtt-fetch-raster> -DWORK_DIR=<dir> -P run_source_link_check.cmake
-# A source whose link is not fine is checked once more on its own (dem_source
-# set), so one dropped request does not fail the test. Fails naming every
+# Runs a fetch CLI with run_source_link_check over every link it uses:
+#   cmake -DEXE=<lsdtt-fetch-*> -DWORK_DIR=<dir> [-DSOURCE_KEY=dem_source]
+#         -P run_source_link_check.cmake
+# A source whose link is not fine is checked once more: on its own when
+# SOURCE_KEY names the parameter that picks one source (lsdtt-fetch-raster:
+# dem_source), else the whole check is run again; so one dropped request does
+# not fail the test. Fails naming every
 # source still not fine after its retry. Prints "LINK CHECK SKIPPED" (the test's
 # SKIP_REGULAR_EXPRESSION) when no source answered at all: this machine is
 # offline, which says nothing about the links.
@@ -60,8 +63,12 @@ foreach(_row IN LISTS _rows)
         math(EXPR _n_offline "${_n_offline} + 1")
     endif()
     # The retry: this source alone.
-    _link_check(one "link_check_${_source}"
-                "run_source_link_check: true\ndem_source: ${_source}\n")
+    if(DEFINED SOURCE_KEY AND NOT SOURCE_KEY STREQUAL "")
+        _link_check(one "link_check_${_source}"
+                    "run_source_link_check: true\n${SOURCE_KEY}: ${_source}\n")
+    else()
+        _link_check(one "link_check_${_source}" "run_source_link_check: true\n")
+    endif()
     message(STATUS "retry ${_source} (was ${_outcome}):\n${one_out}")
     if(NOT one_rc EQUAL 0)
         string(REGEX MATCH "${_source} \\| [^|\n]+ \\| ([a-z_]+) \\| ([0-9]+)" _m "${one_out}")

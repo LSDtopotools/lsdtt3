@@ -72,6 +72,75 @@ many flow-routing and neighbourhood operations depend on which cells are valid. 
 `lsdtt-raster-preprocessing` provides tools for filling interior nodata holes,
 masking values, and preparing hydrologically suitable surfaces. We already told you to use `lsdtt-raster-preprocessing` before doing any serious analysis. Don't make us tell you that a third time. 
 
+## Holes, seas and nodata
+
+A DEM's nodata cells come from three places, and lsdtt3 treats them
+differently:
+
+- **Holes the provider left.** Google's GEM-15 (`dem_source: gem15`) has no
+  elevations over water bodies, salt pans and other low-texture surfaces, snow
+  and ice, and some dense forest. Lidar terrain models have gaps where
+  buildings and water were removed.
+- **The sea.** Some DEMs store it as nodata (GEM-15), others as valid cells at
+  or near 0 m (Copernicus GLO-30 and most global DEMs).
+- **Cells you remove**, with `min_elevation`, `maximum_elevation`, a sea vector,
+  a mask or a clip polygon in `lsdtt-raster-preprocessing`.
+
+**Two rules hold everywhere:** land below sea level is never removed unless you
+ask, and the sea is never filled. Low coasts (on some geoids), polders, the Dead
+Sea and Death Valley are all below 0 m, so "below 0 m" is not used as the test
+for the sea except where you set it.
+
+**Filling holes.** There are two places to do it:
+
+- In `lsdtt-fetch-raster`, set `run_fetched_nodata_fill: true`. A second DEM
+  (`nodata_fill_secondary_source`, by default Copernicus GLO-30) is fetched over
+  the same area and the holes are filled from it with the delta surface method:
+  the second DEM's shape, shifted to meet your DEM at the hole's edge. By default
+  it fills every hole, including rivers and lakes that leave the area
+  (`nodata_fill_scope_choice: all`).
+- In `lsdtt-raster-preprocessing`, set `interior_nodata_method: fill`. By default
+  this fills only holes that do not touch the raster edge, with a smooth surface
+  from the hole's rim (`laplacian`). Give a second DEM
+  (`nodata_fill_secondary_raster_fname`) to use the delta surface method, or to
+  fill holes that touch the edge.
+
+A smooth surface across a river hole makes a surface at bank height, and the
+channel disappears. For rivers and lakes, fill from a second DEM.
+
+**How the sea is kept out of a fill.** A hole that touches the raster edge may
+be the sea. Each hole cell is classed by the first of these that applies:
+
+1. **A coastline or sea vector** (`sea_mask_fname`): cells on its sea side are
+   sea; every other hole is filled, whatever its elevation. Use this on a coast.
+2. **A minimum elevation** (`nodata_fill_min_elevation` in `lsdtt-fetch-raster`;
+   off by default): edge-connected hole cells where the second DEM is below it
+   are sea.
+3. **Otherwise**, edge-connected hole cells where the second DEM is nodata or
+   within 0.5 m of 0 m (`nodata_fill_sea_tolerance_metres`) are sea. The run
+   prints a NOTE when this rule finds sea, recommending a coastline vector,
+   because low coastal land within 0.5 m of 0 m is called sea too.
+
+**What each tool does with valid cells.** The two tools differ on purpose:
+
+| | `lsdtt-fetch-raster` | `lsdtt-raster-preprocessing` |
+|---|---|---|
+| Removes valid cells by elevation | never | cells at or below `min_elevation` (default **0 m**) and above `maximum_elevation` (default 30000 m) |
+| The sea afterwards | as the source stores it: nodata in GEM-15, valid cells near 0 m in GLO-30 | removed by `min_elevation`, or by `sea_mask_fname` |
+| Land below sea level | kept | removed by the default `min_elevation`; keep it by lowering `min_elevation` below the lowest land, or set `min_elevation: -9999` and give the coastline as `sea_mask_fname` |
+
+Every run of either tool prints a `WARNING: elevation thresholds ...` block that
+says which of these was applied and, in `lsdtt-raster-preprocessing`, how many
+cells were removed and how many of those were below −1 m. Read it on any DEM
+that reaches 0 m.
+
+`write_nodata_fill_code_raster: true` writes a raster recording, per cell,
+whether it was valid, filled (and how), left as nodata, or classed as sea. The
+methods, the sea rules in full, and measurements on real DEMs are in
+[Filling holes in a DEM](../design_and_algorithms/void_filling.md). Each
+parameter's full description is printed by `-h <parameter>`, for example
+`lsdtt-fetch-raster -h nodata_fill_scope_choice`.
+
 ## Pit Filling and Flats
 
 Water can only be routed across a surface with no closed depressions, so the
@@ -107,7 +176,8 @@ A few things to know before choosing `barnes2014b_float_step`:
 
 `min_elevation` (default 0) sets cells at or below that elevation to nodata
 before filling in `lsdtt-raster-preprocessing`, so flats at or below sea level
-are removed by default. If you lower it, sea-level flats take part in the fill.
+are removed by default (see [Holes, seas and nodata](#holes-seas-and-nodata)).
+If you lower it, sea-level flats take part in the fill.
 Near 0 m the native float32 step is almost zero, so the float step uses a fixed
 step of about 1.2e-7 m per unit for flats below 1 m. This keeps the slopes
 finite.

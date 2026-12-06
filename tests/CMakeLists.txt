@@ -11604,9 +11604,23 @@ if(LSDTT_ENABLE_NETWORK_TESTS)
              COMMAND ${CMAKE_COMMAND}
                  "-DEXE=$<TARGET_FILE:lsdtt-fetch-raster>"
                  "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/network_raster_fetch_source_links"
+                 -DSOURCE_KEY=dem_source
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_source_link_check.cmake")
     lsdtt_set_tests_properties(network_raster_fetch_source_links PROPERTIES
         LABELS "network;fetch" SKIP_REGULAR_EXPRESSION "LINK CHECK SKIPPED")
+
+    # The same drift check for the other fetch CLIs: Macrostrat (tiles + API),
+    # OCTOPUS (WFS) and the OS Downloads API (Open Rivers).
+    foreach(_lc IN ITEMS lithology erosion-rates river-lines)
+        string(REPLACE "-" "_" _lc_id "${_lc}")
+        add_test(NAME network_fetch_${_lc_id}_source_links
+                 COMMAND ${CMAKE_COMMAND}
+                     "-DEXE=$<TARGET_FILE:lsdtt-fetch-${_lc}>"
+                     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/network_fetch_${_lc_id}_source_links"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_source_link_check.cmake")
+        lsdtt_set_tests_properties(network_fetch_${_lc_id}_source_links PROPERTIES
+            LABELS "network;fetch" SKIP_REGULAR_EXPRESSION "LINK CHECK SKIPPED")
+    endforeach()
 endif()
 
 # Arguments: output dir, Stone sentinel, LSDn sentinel (a SEPARATE file with its

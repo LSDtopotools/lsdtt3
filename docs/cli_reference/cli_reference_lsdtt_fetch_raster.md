@@ -8,6 +8,9 @@ high-resolution DEMs keylessly: USGS 3DEP (10 m), ArcticDEM and REMA (2–32 m),
 and national lidar models for Norway, the Netherlands, Spain, Poland, Canada,
 Switzerland, New Zealand, Scotland and Japan (0.5–10 m). See
 [High-resolution national and polar sources](#high-resolution-national-and-polar-sources).
+Google's near-global 15 m GEM-15 terrain model is `dem_source: gem15`; its holes
+(water bodies, salt pans) can be filled in the same run, see
+[Filling holes](#filling-holes-run_fetched_nodata_fill).
 
 Design notes and rationale: [Benchmarking and testing in lsdtt3](../developer_notes/testing_and_benchmarking.md).
 
@@ -602,6 +605,21 @@ explains their behaviour:
   or 1 m tile to the 10 m layer: missing tiles are reported, and you can ask for
   `source_resolution_metres: 10`.
 
+#### GEM-15 (`gem15`)
+
+Google's GEM-15 v1.1 (labelled experimental by Google): 15 m cells on the UTM
+zone of each 1 × 1 degree cell, from 60° S to 84° N except Russia, China,
+Mongolia, Greenland and Antarctica. Heights are above EGM2008, as for Copernicus.
+The default is the terrain model (bare earth); `surface_model_choice: dsm` gives
+the surface model (canopy and buildings included). The catalogue is followed, not
+guessed: a cell the catalogue does not list has no data, and only the part of
+each file covering your area is downloaded.
+
+Water bodies (with a 9 m buffer), salt pans and other low-texture surfaces, snow
+and ice, and some dense forest are holes (NoData). The run reports what
+percentage of your area they cover. GEM-15 is CC BY 4.0; cite Batchu et al.
+(2026), doi:10.31223/X55N75 (the run prints this).
+
 #### Surface or terrain model, and vertical datum
 
 A **DSM** (digital surface model) includes canopy and buildings; a **DTM**
@@ -671,6 +689,41 @@ limit.
   a border is not a cliff down to 0 m (which cubic resampling would turn into
   spurious negative heights). Cells of exactly 0 m on land, rare in lidar
   heights, become NoData too.
+
+#### Filling holes (`run_fetched_nodata_fill`)
+
+`run_fetched_nodata_fill: true` fills the fetched DEM's holes in the same run,
+from a second DEM fetched over the same area:
+
+```
+dem_source: gem15
+run_fetched_nodata_fill: true
+# the defaults, shown for clarity:
+nodata_fill_secondary_source: cop30_aws
+nodata_fill_method_choice: delta_surface
+nodata_fill_scope_choice: all
+# on a coast, give the coastline so every land hole is filled and the sea is not:
+# sea_mask_fname: coastline.gpkg
+```
+
+`delta_surface` keeps the second DEM's shape (a river's gradient, a lake's
+flatness), shifted to meet your DEM at the hole's edge. Scope `all` fills holes
+that touch the DEM edge too, such as a river leaving the area.
+
+**No valid cell is removed for its elevation** in `lsdtt-fetch-raster`: land
+below sea level is kept, and the sea stays as the source stores it. The fill
+never fills the sea. Hole cells joined to the DEM edge are classed as sea by,
+in order: `sea_mask_fname` (a coastline or sea vector; every other hole is
+filled), else `nodata_fill_min_elevation` (off by default), else the second DEM
+being nodata or within `nodata_fill_sea_tolerance_metres` (0.5 m) of 0 m. Every
+run prints a `WARNING: elevation thresholds in lsdtt-fetch-raster` block saying
+which rule was used.
+
+`write_nodata_fill_code_raster: true` writes what was done to each cell. The
+methods, the sea rules and measurements on real DEMs are in
+[Filling holes in a DEM](../design_and_algorithms/void_filling.md); the
+differences from `lsdtt-raster-preprocessing` are in
+[Raster data](../what_is_lsdtt3/raster_data.md#holes-seas-and-nodata).
 
 #### Scottish survey phases (`source_collection_choice`)
 
@@ -773,6 +826,30 @@ large spurious depression in flow routing.
 Keep the connect timeout short so an offline machine fails promptly rather than
 hanging. Cloud storage occasionally returns 5xx responses; the retries absorb
 those.
+
+#### When a download link stops working
+
+Providers move and retire data. When a fetch fails, the source's link is
+checked with one small keyless request (and, if that fails, a few well-known
+reference hosts), and the error says which case it is:
+
+- **stale**: the link fails while other hosts answer. The message starts "the
+  download link for this data product does not appear to be working, please
+  check with the provider", then names what you were trying to download (source,
+  product, resolution, provider) and the link tested, with any key masked.
+  Please report it;
+- **offline**: no host answered. The original error is kept; check your
+  connection, firewall or proxy;
+- **not judged**: HTTP 401, 403, 407 or 429 (a key, a proxy or throttling);
+  the original error is kept, with the status noted.
+
+`run_source_link_check: true` checks every source's link (or only `dem_source`
+when it is set), prints a table and stops; it downloads no DEM and needs no
+area. It exits 0 only if every link checked is fine.
+
+```
+run_source_link_check: true
+```
 
 ---
 
@@ -1073,6 +1150,22 @@ get the LINZ lidar DEMs from OpenTopography with an API key.
 A WCS server answered with a resampled grid. lsdtt3 refuses it rather than
 resample twice. This means the service changed; please report it.
 
+**`... the download link for this data product does not appear to be working, please check with the provider`**
+The source's link failed while other hosts answered: the provider has probably
+moved or removed the data. The message names the product and the link tested.
+Try another `dem_source`, and please report it. `run_source_link_check: true`
+checks every source at once.
+
+**`NOTE: the sea was found by the about-0 m rule ...`** (with `run_fetched_nodata_fill`)
+The about-0 m rule found sea: hole cells joined to the DEM edge where the second
+DEM is within 0.5 m of 0 m. Low coastal land near 0 m is classed with them. Give
+the coastline as `sea_mask_fname` to decide it yourself.
+
+**`WARNING: elevation thresholds in lsdtt-fetch-raster: none are applied`**
+Printed on every run. It says that no valid cell was removed for its elevation,
+and, with `run_fetched_nodata_fill`, which rule decided the sea. To remove the
+sea or an elevation range, run `lsdtt-raster-preprocessing` on the output.
+
 **`WARNING: N % of the output cells are NoData`**
 Part of the area has no data: outside the coverage, at sea, across a border, or
 in a gap in the survey. Check the output before analysing it.
@@ -1214,7 +1307,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `http_connect_timeout_seconds` | `int` | `15` | `param` | - | Maximum seconds to establish a connection. | Keep this short so an offline machine fails promptly. |
 | `http_max_retry` | `int` | `3` | `param` | - | Number of retries on a transient HTTP failure. | Cloud storage occasionally returns 5xx responses; retrying absorbs those without failing the run. |
 | `cache_dir` | `string` | - | `param` | - | Optional directory for caching fetched rasters. | Empty (the default) means no caching: the fetch always runs. When set, a previously fetched raster covering the same request is reused instead of downloading again. |
-| `run_source_link_check` | `bool` | `false` | `param` | - | Check that each DEM source's download link still works, then stop. | Sends one small keyless request per source (a catalogue document, a capabilities document or the first 16 kB of one fixed file; no key and nothing about you) and prints a table: source, the URL checked (query masked), the outcome, the HTTP status and the time taken. Outcomes: fine (the link serves what it should); stale (the link fails while other hosts answer: the provider has moved or removed the data, so the source needs updating); offline (no host answered: check your connection); not_judged (HTTP 401, 403, 407 or 429: a key, a proxy or throttling). Checks every source, or only dem_source when dem_source is set in the parameter file. Downloads no DEM and needs no bounding box. Exits 0 only if every link checked is fine. Ordinary fetches make the same check by themselves when a fetch fails, and stop with an error naming the link if it is stale. |
+| `run_source_link_check` | `bool` | `false` | `param` | - | Check that each download link this tool uses still works, then stop. | Sends one small keyless request per link (a catalogue or capabilities document, an API document, or the first kilobytes of one fixed file; no key and nothing about you) and prints a table: source, the URL checked (query masked), the outcome, the HTTP status and the time taken. Outcomes: fine (the link serves what it should); stale (the link fails while other hosts answer: the provider has moved or removed the data, so the tool needs updating); offline (no host answered: check your connection); not_judged (HTTP 401, 403, 407 or 429: a key, a proxy or throttling). Checks every DEM source, or only dem_source when dem_source is set in the parameter file. Downloads no data and needs no bounding box. Exits 0 only if every link checked is fine. Ordinary fetches make the same check by themselves when a fetch fails, and stop with an error naming the link if it is stale. |
 
 ### Void filling
 

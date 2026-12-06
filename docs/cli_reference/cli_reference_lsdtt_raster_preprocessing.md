@@ -109,6 +109,17 @@ Pixels outside the elevation range are set to nodata. The masked raster is writt
 |---|---|---|---|
 | `min_elevation` | float | `0.0` | Pixels at or below this elevation (metres) are set to nodata. The default of 0.0 removes ocean and below-sea-level artefacts common in global DEMs. Negative values apply as given (for a basin below sea level, set it just below the lowest land); `-9999` disables. |
 | `maximum_elevation` | float | `30000` | Pixels above this elevation (metres) are set to nodata. Reduce to remove artefacts in low-relief study areas. |
+| `sea_mask_fname` | string | _(empty)_ | A coastline or sea vector: the sea side becomes nodata. With `min_elevation: -9999`, removes the sea while keeping land below 0 m. `-h sea_mask_fname` gives the details. |
+
+**The default `min_elevation` of 0 removes land below sea level too**: polders,
+fens, low coasts on some geoids, Death Valley, the Dead Sea. Every run prints a
+`WARNING: elevation thresholds in lsdtt-raster-preprocessing` block giving the
+values used, how many cells each removed, and how many of the removed cells were
+below −1 m. If those are land, lower `min_elevation` below the lowest land, or
+set it to `-9999` and give the coastline as `sea_mask_fname`. Removed cells that
+touch the raster edge are treated as sea and are never refilled.
+`lsdtt-fetch-raster` removes nothing by elevation; see
+[Raster data](../what_is_lsdtt3/raster_data.md#holes-seas-and-nodata).
 
 ---
 
@@ -185,13 +196,28 @@ easting,northing,value
 
 Fill nodata pixels that are completely surrounded by valid data (voids that do not touch the raster edge). Recommended before clipping to a rectangle.
 
+With a second DEM (`nodata_fill_secondary_raster_fname`, any GDAL raster with a
+CRS, warped onto the DEM grid in memory), `nodata_fill_method_choice:
+delta_surface` fills from its shape, shifted to meet the DEM at each hole's
+edge, which keeps rivers as channels where a smooth `laplacian` fill would not;
+and `nodata_fill_scope_choice: all` fills holes that touch the edge too. The
+sea is never filled: cells removed in Step 2 at the edge or by `sea_mask_fname`
+stay nodata, and with a second DEM and no vector, edge-connected holes where it
+is within `nodata_fill_sea_tolerance_metres` (0.5 m) of 0 m are sea. The
+methods, the sea rules and measurements are in
+[Filling holes in a DEM](../design_and_algorithms/void_filling.md).
+
 Output: `<write_fname>_nodata_filled.tif`
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `interior_nodata_method` | string | `sink` | `sink`: interior nodata stay nodata and flow ends there. `fill`: they are filled with `nodata_fill_method_choice` and breaching and pit filling run on the filled DEM. Nodata touching the raster edge is never filled. |
+| `interior_nodata_method` | string | `sink` | `sink`: interior nodata stay nodata and flow ends there. `fill`: they are filled with `nodata_fill_method_choice` and breaching and pit filling run on the filled DEM. Nodata touching the raster edge is filled only with `nodata_fill_scope_choice: all` and a second DEM. |
 | `write_filled_nodata_raster` | bool | `false` | Fill interior nodata and write the result. On its own, the later steps still use the unfilled DEM. |
-| `nodata_fill_method_choice` | string | `laplacian` | Filling algorithm. `laplacian`: smooth Dirichlet interpolation (recommended). `iterative_weighted_average`: faster; well-suited to thin voids. |
+| `nodata_fill_method_choice` | string | `laplacian` | Filling algorithm. `laplacian`: smooth Dirichlet interpolation. `iterative_weighted_average`: faster; well-suited to thin voids. `delta_surface` and `secondary_direct` need `nodata_fill_secondary_raster_fname`; `flat_minimum` sets each hole to its lowest rim elevation. |
+| `nodata_fill_secondary_raster_fname` | string | _(empty)_ | A second DEM to fill from (relative to `read_path`). |
+| `nodata_fill_scope_choice` | string | `interior` | `interior` or `all` (holes touching the edge too; needs a second DEM). |
+| `nodata_fill_sea_tolerance_metres` | float | `0.5` | With a second DEM and no `sea_mask_fname`: edge-connected holes where it is within this of 0 m are sea. |
+| `write_nodata_fill_code_raster` | bool | `false` | Write `<write_fname>_nodata_fill_code.tif`: what was done to each cell. |
 | `nodata_fill_max_iter` | int | `10000` | Maximum iterations for iterative methods. |
 
 ---

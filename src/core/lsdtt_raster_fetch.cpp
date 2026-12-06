@@ -2527,8 +2527,11 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
             "file; the percentile and spread bands are not fetched). Heights in metres "
             "above EGM2008. Water bodies (plus a 9 m buffer), salt pans and other "
             "low-texture surfaces, snow and ice, and some dense forest with no usable "
-            "imagery are NoData; lsdtt-raster-preprocessing with interior_nodata_method: "
-            "fill fills holes that do not touch the DEM edge.";
+            "imagery are NoData. Fill them in the same run with run_fetched_nodata_fill: "
+            "true (default: a delta surface from cop30_aws, which also fills voids that "
+            "touch the DEM edge, such as rivers leaving the box, and leaves the sea as "
+            "NoData), or afterwards with lsdtt-raster-preprocessing (interior_nodata_method: "
+            "fill, holes that do not touch the DEM edge only).";
         gem.accessed = "2026-12-05";
         gem.data_version = "gem-15_v1.1.0";
         gem.native_resolutions_metres = {15.0};

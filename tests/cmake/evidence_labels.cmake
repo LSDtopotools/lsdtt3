@@ -491,6 +491,11 @@ lsdtt_evidence(network_raster_fetch unit smoke property metamorphic characterisa
 # network_raster_fetch_source_links runs the CLI's run_source_link_check: every
 # source's probe returns the body its endpoint serves.
 lsdtt_evidence(network_raster_fetch_source_links system smoke property)
+# The same for lsdtt-fetch-lithology (Macrostrat tiles + API), -erosion-rates
+# (OCTOPUS WFS) and -river-lines (OS Downloads API).
+lsdtt_evidence(network_fetch_lithology_source_links system smoke property)
+lsdtt_evidence(network_fetch_erosion_rates_source_links system smoke property)
+lsdtt_evidence(network_fetch_river_lines_source_links system smoke property)
 
 # Configure, banners, conventions, packaging
 lsdtt_evidence(configure_contract_native_default system conformance)
