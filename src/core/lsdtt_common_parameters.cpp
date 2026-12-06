@@ -213,16 +213,16 @@ void declare_void_fill_parameters(
     const std::string group = "Void filling";
     // What switches the fill on, and what gives the secondary, in this CLI.
     const std::string trigger_text =
-        fetch ? "Used when fill_fetched_nodata is true."
+        fetch ? "Used when run_fetched_nodata_fill is true."
               : "Used when interior_nodata_method is fill or write_filled_nodata_raster is true.";
     const std::string secondary_key =
         fetch ? "nodata_fill_secondary_source" : "nodata_fill_secondary_raster_fname";
-    const std::string parent = fetch ? "fill_fetched_nodata" : "";
+    const std::string parent = fetch ? "run_fetched_nodata_fill" : "";
 
     if (fetch)
     {
-        bool_default_map["fill_fetched_nodata"] = false;
-        help_map["fill_fetched_nodata"] = {"bool", "false",
+        bool_default_map["run_fetched_nodata_fill"] = false;
+        help_map["run_fetched_nodata_fill"] = {"bool", "false",
             "Fill the NoData voids of the fetched DEM from a second DEM source.",
             "After the fetch, nodata_fill_secondary_source is fetched over the same area "
             "(padded by one of its pixels plus the resampling kernel, at its native "
@@ -283,14 +283,20 @@ void declare_void_fill_parameters(
         "secondary also misses are filled by laplacian. " + trigger_text,
         fetch ? group : std::string("Interior nodata"), "param", parent};
 
-    string_default_map["nodata_fill_scope_choice"] = "interior";
-    help_map["nodata_fill_scope_choice"] = {"string", "interior",
+    // Scope: all in fetch-raster (a secondary is always there, and rivers and
+    // lakes nearly always cross a fetched box's edge: C4 filled 0-50 % of the
+    // voids with interior); interior in preprocessing (no secondary by default).
+    const std::string scope_default = fetch ? "all" : "interior";
+    string_default_map["nodata_fill_scope_choice"] = scope_default;
+    help_map["nodata_fill_scope_choice"] = {"string", scope_default,
         "Which voids are filled: interior or all.",
-        "interior (the default): only voids not connected to the raster edge through "
-        "NoData. all: voids touching the edge too (a river leaving the DEM, an "
-        "all-NoData area); needs delta_surface or secondary_direct and " + secondary_key +
+        "interior: only voids not connected to the raster edge through NoData. all: "
+        "voids touching the edge too (a river or lake leaving the DEM, an all-NoData "
+        "area); needs delta_surface or secondary_direct and " + secondary_key +
         ", because extrapolating a membrane off the edge is refused. The sea is never "
-        "filled in either case. " + trigger_text,
+        "filled in either case (see sea_mask_fname" +
+        std::string(fetch ? ", nodata_fill_min_elevation" : ", min_elevation") +
+        " and nodata_fill_sea_tolerance_metres). " + trigger_text,
         group, "param", parent};
 
     float_default_map["nodata_fill_sea_tolerance_metres"] = 0.5f;
@@ -299,13 +305,34 @@ void declare_void_fill_parameters(
         "A void cell is sea, and stays NoData, when a flood from the raster edge through "
         "void cells reaches it and the secondary there is NoData or within this band of "
         "0 m (GLO-30 stores the sea surface at 0 m). Decided per cell, so an estuary "
-        "joined to a river void is split. A salt pan or lake well below 0 m (e.g. -80 m) "
-        "is not sea and is filled. Not min_elevation, which removes cells at or below a "
-        "threshold. PROVISIONAL: the default will be set from a measured coast." +
-        std::string(fetch ? "" : " Cells removed by sea_mask_fname, and cells removed by "
-                                 "min_elevation that touch the raster edge, are always "
-                                 "sea.") + " " + trigger_text,
+        "joined to a river void is split. Land below sea level (a salt pan at -80 m, "
+        "the Dead Sea) is not within the band and is filled. On a measured coast 99.27 % "
+        "of the sea voids were within 0.5 m. Low coastal land near 0 m joined to the "
+        "sea void can be called sea: give the coastline as sea_mask_fname to fill every "
+        "land void. " +
+        std::string(fetch ? "Not used when sea_mask_fname or nodata_fill_min_elevation "
+                            "is given."
+                          : "Cells removed by sea_mask_fname, and cells removed by "
+                            "min_elevation that touch the raster edge, are always sea; "
+                            "with sea_mask_fname every other void is land.") +
+        " " + trigger_text,
         group, "param", parent};
+
+    if (fetch)
+    {
+        float_default_map["nodata_fill_min_elevation"] = -9999.0f;
+        help_map["nodata_fill_min_elevation"] = {"float", "-9999",
+            "Edge-connected voids whose secondary is below this elevation (m) are sea and "
+            "stay NoData. -9999 = off.",
+            "Replaces the about-0 m rule (nodata_fill_sea_tolerance_metres) when set: a "
+            "void cell is sea when a flood from the raster edge through void cells reaches "
+            "it and the secondary there is NoData or below this value. Interior voids are "
+            "never sea by it. Off by default so that land below sea level is never removed "
+            "unasked; set it below the lowest land in the area (e.g. -100 for a coast whose "
+            "land dips below 0 m on the geoid). Ignored, with a warning, when sea_mask_fname "
+            "is given. " + trigger_text,
+            group, "param", parent};
+    }
 
     bool_default_map["nodata_fill_allow_datum_mismatch"] = false;
     help_map["nodata_fill_allow_datum_mismatch"] = {"bool", "false",
@@ -331,6 +358,70 @@ void declare_void_fill_parameters(
         help_map["nodata_fill_max_iter"] = {"int", "10000",
             "Maximum iterations for iterative nodata fill methods.",
             trigger_text, group, "param", parent};
+    }
+}
+
+// -----------------------------------------------------------------------------
+void declare_sea_mask_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    void_fill_parameter_context         context)
+{
+    const bool fetch = context == void_fill_parameter_context::fetch_raster;
+    const std::string group  = fetch ? "Void filling" : "Sea mask";
+    const std::string parent = fetch ? "run_fetched_nodata_fill" : "";
+    const std::string what =
+        fetch ? "Vector file of sea (or land) polygons, or a coastline: void cells on the sea "
+                "side stay NoData and every other void is filled. Empty = off."
+              : "Vector file of sea (or land) polygons, or a coastline: the sea becomes nodata. "
+                "Empty = off.";
+    const std::string why =
+        fetch ? "For coastal areas: every land void is filled whatever its elevation (land "
+                "below 0 m, the Dead Sea, Death Valley) and the sea never is; valid cells of "
+                "the fetched DEM are not changed. Replaces nodata_fill_min_elevation and the "
+                "about-0 m rule (nodata_fill_sea_tolerance_metres). "
+              : "For DEMs with land below 0 m (a coastal DTM with a large tidal range, "
+                "reclaimed land), where min_elevation would remove real land: set "
+                "min_elevation to -9999 and give the sea as a vector. ";
+    string_default_map["sea_mask_fname"] = "";
+    help_map["sea_mask_fname"] = {"string", "", what,
+        why +
+        "Relative to read_path unless absolute; any OGR format and CRS (reprojected); only features "
+        "meeting the DEM are read, so a national file is fine. Polygons: cells whose centre is inside. "
+        "Lines (need not be closed): the sea is what a flood from the sea side of the lines reaches "
+        "without crossing them; if it reaches the land side (a gap, or lines that do not cross the "
+        "DEM) the sea side within sea_mask_max_distance_metres is used instead, and the log says so. " +
+        std::string(fetch ? "A file with both polygons and lines is refused."
+                          : "The removed sea is always an outlet: interior_nodata_method fill "
+                            "never refills it. A file with both polygons and lines is refused."),
+        group, "param", parent};
+    const std::string sub_parent = "sea_mask_fname";
+    string_default_map["sea_mask_layer"] = "";
+    help_map["sea_mask_layer"] = {"string", "",
+        "Layer of sea_mask_fname to read (empty: the first).", "",
+        group, "param", sub_parent};
+    string_default_map["sea_mask_side_choice"] = "auto";
+    help_map["sea_mask_side_choice"] = {"string", "auto",
+        "Which side of the vector is sea: auto, sea_inside, land_inside, sea_left, sea_right.",
+        "sea_inside / land_inside for polygons; sea_left / sea_right for lines, looking along the "
+        "direction they were digitised (OpenStreetMap coastlines have the land on the left: "
+        "sea_right). auto decides from the DEM and logs the evidence: the side whose cells are "
+        "already nodata much more often, else the side with the lower median elevation (by at "
+        "least 0.5 m); for lines per line part, from the cells within 3 cells of it. auto refuses "
+        "when neither tells the sides apart.",
+        group, "param", sub_parent};
+    float_default_map["sea_mask_max_distance_metres"] = 500.0f;
+    help_map["sea_mask_max_distance_metres"] = {"float", "500",
+        "Lines only: the fallback after a leak, the sea side within this distance (m) of the lines.",
+        "", group, "param", sub_parent};
+    if (!fetch)
+    {
+        bool_default_map["write_sea_mask_raster"] = false;
+        help_map["write_sea_mask_raster"] = {"bool", "false",
+            "Write the sea mask: 1 = sea, 0 = land (<write_fname>_sea_mask.tif).", "",
+            group, "switch", sub_parent};
     }
 }
 

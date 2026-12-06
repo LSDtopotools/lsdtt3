@@ -32,6 +32,7 @@
 #include "../core/lsdtt_raster_fetch_detail.hpp"
 #include "../core/lsdtt_raster_warp.hpp"
 #include "../core/lsdtt_secret.hpp"
+#include "lsdtt_vector_rasterise_cpu.hpp"
 
 namespace lsdtt {
 
@@ -396,6 +397,52 @@ lsdtt_void_fill_stage_result fill_raster_voids(
 // -----------------------------------------------------------------------------
 // fill_dem_file_voids
 // -----------------------------------------------------------------------------
+lsdtt_sea_land_masks sea_and_land_from_vector(const lsdtt_raster_cpu&   dem,
+                                              const std::string&        vector_path,
+                                              const std::string&        layer,
+                                              const sea_mask_options&   options,
+                                              std::vector<std::string>& notes)
+{
+    const vector_layer_grid_geometry vg = read_vector_layer_on_grid(dem, vector_path, layer);
+    notes.push_back("Sea mask file: " + vector_path + " (layer " + vg.layer_name + "): " +
+                    std::to_string(vg.n_polygon_features) + " polygon and " +
+                    std::to_string(vg.n_line_features) + " line feature(s) meeting the DEM" +
+                    (vg.n_other_features ? ", " + std::to_string(vg.n_other_features) +
+                                               " other(s) ignored"
+                                         : std::string()));
+    if (vg.n_polygon_features > 0 && vg.n_line_features > 0)
+        throw std::invalid_argument("the file holds both polygons and lines; give one kind");
+    sea_mask_result sr;
+    if (vg.n_polygon_features > 0)   sr = sea_mask_from_polygons(dem, vg.polygon_cover, options);
+    else if (vg.n_line_features > 0) sr = sea_mask_from_lines(dem, vg.line_cells, vg.lines, options);
+    else
+    {
+        sr.sea.assign(dem.get_mask().size(), 0);
+        sr.notes.push_back("no polygon or line of the sea mask meets the DEM: no sea, all land");
+    }
+    for (const std::string& n : sr.notes) notes.push_back(n);
+    if (!sr.side_used.empty())
+        notes.push_back("Side: " + sr.side_used +
+                        (sr.evidence.empty() ? std::string() : " (" + sr.evidence + ")"));
+
+    const int nr = dem.n_rows(), nc = dem.n_cols();
+    lsdtt_sea_land_masks m;
+    m.sea.resize(nr, nc, uint8_t{0});
+    m.land.resize(nr, nc, uint8_t{1});
+    m.fell_back = sr.fell_back;
+    for (int r = 0; r < nr; ++r)
+        for (int c = 0; c < nc; ++c)
+            if (sr.sea[static_cast<std::size_t>(r) * nc + c] != 0)
+            {
+                m.sea(r, c)  = 1;
+                m.land(r, c) = 0;
+                ++m.n_sea;
+            }
+    notes.push_back("Sea mask: " + std::to_string(m.n_sea) + " cell(s) on the sea side" +
+                    (sr.fell_back ? " (fallback band after a leak)" : ""));
+    return m;
+}
+
 lsdtt_void_fill_stage_result fill_dem_file_voids(
     const std::string&                   dem_path,
     const std::string&                   secondary_path,
@@ -419,8 +466,31 @@ lsdtt_void_fill_stage_result fill_dem_file_voids(
     std::string primary_datum = trimmed(item_value(kept, "LSDTT_VERTICAL_DATUM"));
     if (lower_ascii(primary_datum).rfind("not recorded", 0) == 0) primary_datum.clear();
 
+    lsdtt_sea_land_masks masks;
+    std::vector<std::string> sea_notes;
+    const bool have_vector = !options.sea_vector_path.empty();
+    if (have_vector)
+    {
+        try
+        {
+            masks = sea_and_land_from_vector(primary, options.sea_vector_path,
+                                             options.sea_vector_layer,
+                                             options.sea_vector_options, sea_notes);
+        }
+        catch (const std::exception& e)
+        {
+            return failed("sea_mask_fname " + options.sea_vector_path + ": " + e.what());
+        }
+    }
+
     lsdtt_void_fill_stage_result r = fill_raster_voids(
-        primary, primary_datum, secondary_path, secondary_label, nullptr, nullptr, options);
+        primary, primary_datum, secondary_path, secondary_label,
+        have_vector ? &masks.sea : nullptr, have_vector ? &masks.land : nullptr, options);
+    r.notes.insert(r.notes.begin(), sea_notes.begin(), sea_notes.end());
+    if (masks.fell_back)
+        r.warnings.push_back("sea_mask_fname: the coastline flood leaked to the land side (a gap, "
+                             "or lines that do not cross the DEM); the sea side within "
+                             "sea_mask_max_distance_metres was used instead");
     if (!r.ok) return r;
 
     try

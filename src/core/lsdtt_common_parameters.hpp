@@ -222,7 +222,7 @@ void declare_interior_nodata_parameters(
 //   nodata_fill_method_choice        string  method_default  laplacian |
 //                                    iterative_weighted_average | delta_surface |
 //                                    secondary_direct | flat_minimum
-//   nodata_fill_scope_choice         string  "interior"      interior | all
+//   nodata_fill_scope_choice         string  "all" (fetch) / "interior" (preprocessing)
 //   nodata_fill_sea_tolerance_metres float   0.5             the sea band around 0 m
 //   nodata_fill_allow_datum_mismatch bool    false
 //   write_nodata_fill_code_raster    bool    false           <prefix>_nodata_fill_code.tif
@@ -230,9 +230,11 @@ void declare_interior_nodata_parameters(
 // nodata_fill_method_choice entry this replaces in place):
 //   nodata_fill_secondary_raster_fname string ""
 // fetch_raster:
-//   fill_fetched_nodata              bool    false           the stage switch (D2)
+//   run_fetched_nodata_fill          bool    false           the stage switch (D2)
 //   nodata_fill_secondary_source     string  "cop30_aws"     any dem_source
 //   nodata_fill_max_iter             int     10000
+//   nodata_fill_min_elevation        float   -9999           -9999 = off; else the flood's sea
+//                                                            is secondary < this
 enum class void_fill_parameter_context
 {
     fetch_raster,
@@ -247,6 +249,18 @@ void declare_void_fill_parameters(
     lsdtt_help_registry&                help_map,
     void_fill_parameter_context         context,
     const std::string&                  method_default = "laplacian");
+
+// The sea from a vector: sea_mask_fname, sea_mask_layer, sea_mask_side_choice,
+// sea_mask_max_distance_metres (both CLIs) and write_sea_mask_raster
+// (raster_preprocessing only). In raster_preprocessing the sea becomes nodata
+// (lsdtt_sea_mask_cpu); in fetch_raster it decides only which voids the fill
+// leaves as sea (every other void is land), under run_fetched_nodata_fill.
+void declare_sea_mask_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    void_fill_parameter_context         context);
 
 // Channel-initiation threshold.
 void declare_channel_initiation_parameters(

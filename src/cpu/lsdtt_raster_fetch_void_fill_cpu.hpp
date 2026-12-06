@@ -37,6 +37,7 @@
 
 #include "lsdtt_raster_cpu.hpp"
 #include "lsdtt_raster_nodata_filling_cpu.hpp"
+#include "lsdtt_sea_mask_cpu.hpp"
 #include "../core/lsdtt_raster_fetch.hpp"
 #include "../utils/lsdtt_array2d.hpp"
 
@@ -52,6 +53,15 @@ struct lsdtt_void_fill_stage_options
     bool allow_datum_mismatch = false;     // fill even when both datum tags differ
     std::string code_raster_path;          // empty: the code raster is not written
     raster_output_format code_raster_format = raster_output_format::gtiff;
+
+    // fill_dem_file_voids only (lsdtt-fetch-raster sea_mask_fname): a vector of
+    // sea or land polygons, or a coastline, read onto the DEM grid
+    // (read_vector_layer_on_grid + lsdtt_sea_mask_cpu). Void cells on its sea
+    // side are sea (code 6); every other cell is land (land_mask), so no other
+    // sea rule applies. Empty: none.
+    std::string      sea_vector_path;
+    std::string      sea_vector_layer;
+    sea_mask_options sea_vector_options;
 };
 
 // -----------------------------------------------------------------------------
@@ -62,6 +72,7 @@ struct lsdtt_void_fill_stage_result
     bool ok = false;
     std::string message;                   // why it failed, or a one-line summary
     std::vector<std::string> warnings;     // for the caller to print (datum, all-void, ...)
+    std::vector<std::string> notes;        // information for the log (the sea vector)
 
     lsdtt_void_fill_result fill;           // the filled raster, the codes and counts
 
@@ -142,6 +153,28 @@ lsdtt_void_fill_datum_check check_void_fill_datums(const std::string& primary_da
 lsdtt_raster_cpu secondary_on_primary_grid(const lsdtt_raster_cpu& primary,
                                            const std::string&      secondary_path,
                                            const std::string&      resampling);
+
+// -----------------------------------------------------------------------------
+// sea_and_land_from_vector
+// The sea and land masks fill_voids takes, from a vector file on the DEM grid:
+// sea = the vector's sea side (lsdtt_sea_mask_cpu), land = every other cell.
+// Polygons and lines in one file are refused (std::invalid_argument); a file
+// with nothing meeting the DEM gives no sea and all land. What was read and
+// the side used are appended to notes; a line leak's fallback band too.
+// -----------------------------------------------------------------------------
+struct lsdtt_sea_land_masks
+{
+    lsdtt_array2d<uint8_t> sea;
+    lsdtt_array2d<uint8_t> land;
+    std::int64_t n_sea = 0;
+    bool fell_back = false;
+};
+
+lsdtt_sea_land_masks sea_and_land_from_vector(const lsdtt_raster_cpu&   dem,
+                                              const std::string&        vector_path,
+                                              const std::string&        layer,
+                                              const sea_mask_options&   options,
+                                              std::vector<std::string>& notes);
 
 // -----------------------------------------------------------------------------
 // fill_raster_voids

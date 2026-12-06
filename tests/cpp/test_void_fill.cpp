@@ -11,8 +11,8 @@
 // Void filling (src/cpu/lsdtt_raster_nodata_filling_cpu):
 //
 //   * regression: fill_interior_nodata (laplacian and iterative_weighted_average)
-//     output hashes on in-memory synthetic DEMs, pinned from the code BEFORE the
-//     conjugate gradient was templated on its scalar type; the same through
+//     output hashes on in-memory synthetic DEMs (laplacian re-pinned
+//     2026-12-06 for the double CG without restart); the same through
 //     apply_interior_nodata_method, which still refuses the new method names;
 //   * fill_voids(laplacian | iterative_weighted_average) == fill_interior_nodata;
 //   * delta_surface: constant and linear offsets (exact for interior voids,
@@ -182,15 +182,21 @@ struct hash_case
     const char*        name;
     int                dem;      // 0 = A, 1 = B
     nodata_fill_method method;
-    std::uint64_t      pinned;   // from the code before the CG was templated
+    std::uint64_t      pinned;
 };
 
-// Pinned 2026-12-05 from fill_interior_nodata as it stood before work
-// package C1 (float CG, restart every 50 iterations), built Release in build_c1.
+// iterative_weighted_average: pinned 2026-12-05 from fill_interior_nodata as it
+// stood before work package C1, built Release in build_c1.
+// laplacian: re-pinned 2026-12-06 when fill_interior_nodata moved from the
+// float CG with a restart every 50 iterations (which stalls at max_iter on a
+// ~1000 px void) to the double CG without restart. Against the old pins
+// (A 0x5b783837182f3074, B 0x71dbed8819a4f99f), measured at -O3: DEM A 1409
+// cells changed, max |diff| 2.1e-3 m (mean 5.2e-4 m); DEM B 26 cells,
+// max 6.1e-5 m.
 const hash_case k_hash_cases[] = {
-    {"A laplacian",                  0, nodata_fill_method::laplacian,                  0x5b783837182f3074ULL},
+    {"A laplacian",                  0, nodata_fill_method::laplacian,                  0x59605c0dd1c76b03ULL},
     {"A iterative_weighted_average", 0, nodata_fill_method::iterative_weighted_average, 0x589cc04143054b9dULL},
-    {"B laplacian",                  1, nodata_fill_method::laplacian,                  0x71dbed8819a4f99fULL},
+    {"B laplacian",                  1, nodata_fill_method::laplacian,                  0x3100ab11f9d2318aULL},
     {"B iterative_weighted_average", 1, nodata_fill_method::iterative_weighted_average, 0x9483811a1d5bb03fULL},
 };
 
@@ -214,7 +220,7 @@ void test_regression_hashes(bool print_only)
 }
 
 // apply_interior_nodata_method (the 25 analysis CLIs) goes through the same
-// float instance: its output carries the same pinned hash, and the new method
+// solver: its output carries the same pinned hash, and the new method
 // names are still refused with the existing message.
 void test_apply_interior_nodata_method()
 {
@@ -528,6 +534,52 @@ void test_rim_outlier()
     check_counts(robust, prim, "rim outlier robust");
 }
 
+// A delta that trends steeply along a long void (Simon, 2026-12-06: the rim
+// cut is a moving-window median). Strip void rows 30-33, cols 4-59; delta =
+// A exp(x / L) cos(y / L) (harmonic in the continuum; L = 8 px, so it grows
+// ~e^7 along the strip, to ~20 m at the east end). One median and MAD for the
+// whole void put the east end beyond 3 MADs and reject it; the window (100 m
+// = 10 px here) compares each rim cell with its neighbours along the rim.
+void test_rim_trend_window()
+{
+    const std::vector<float> truth = truth64();
+    std::vector<float> s(truth.size());
+    std::vector<uint8_t> v(truth.size(), 0);
+    const double L = 8.0, A = 20.0 / std::exp(56.0 / L);
+    for (int r = 0; r < k_n; ++r)
+        for (int c = 0; c < k_n; ++c)
+        {
+            const double d = A * std::exp((c - 4) / L) * std::cos((r - 31.5) / L);
+            s[idx(r, c)] = static_cast<float>(truth[idx(r, c)] - d);   // primary - secondary = d
+            if (r >= 30 && r <= 33 && c >= 4 && c <= 59) v[idx(r, c)] = 1;
+        }
+    const lsdtt_raster_cpu prim = raster_from(truth, &v);
+    const lsdtt_raster_cpu sec  = raster_from(s);
+
+    lsdtt_void_fill_options win = opts("delta_surface");
+    win.delta_ring_pixels = 0;
+    win.delta_outlier_window_metres = 100.0;
+    lsdtt_void_fill_options whole = win;
+    whole.delta_outlier_window_metres = 1e9;   // one window over the whole void
+    lsdtt_void_fill_options none = win;
+    none.delta_outlier_mads = 0.0;
+
+    const lsdtt_void_fill_result rw = fill_voids(prim, &sec, nullptr, nullptr, win);
+    const lsdtt_void_fill_result rv = fill_voids(prim, &sec, nullptr, nullptr, whole);
+    const lsdtt_void_fill_result rn = fill_voids(prim, &sec, nullptr, nullptr, none);
+    const double ew = max_err(rw, truth, 2), ev = max_err(rv, truth, 2), en = max_err(rn, truth, 2);
+    std::cout << "MEASURED trending rim delta (0..20 m along a 56-px void): window 100 m: "
+              << rw.n_rim_rejected << " rejected, max err " << ew << " m; whole void: "
+              << rv.n_rim_rejected << " rejected, max err " << ev << " m; no cut: max err "
+              << en << " m\n";
+    check(rv.n_rim_rejected > 0, "rim trend: one median per void rejects the steep end");
+    check(rw.n_rim_rejected < rv.n_rim_rejected / 4,
+          "rim trend: the moving window rejects far fewer rim cells");
+    check(ew <= en + 1e-3 && ew * 5.0 < ev,
+          "rim trend: the window's error is that of no cut, and under a fifth of one median per void");
+    check_counts(rw, prim, "rim trend window");
+}
+
 // Rim cells with no secondary carry no delta: they are solved, not fixed.
 // With a constant offset c the solve is exact only if those cells are
 // unknowns (fixing them at any other delta would put an error of that size
@@ -750,6 +802,26 @@ void test_sea()
                                      "(40 cells) is sea; the river and the 0 m lake behind are filled");
         check_counts(res, prim_r, "estuary");
     }
+    // min_elevation (fetch-raster nodata_fill_min_elevation): the flood's sea
+    // is secondary < min_elevation; the about-0 m band is off.
+    {
+        lsdtt_void_fill_options o = opts("delta_surface", "all");
+        o.min_elevation = -50.0;
+        const lsdtt_void_fill_result res = fill_voids(prim_r, &sec_r, nullptr, nullptr, o);
+        check(res.n_sea == 0 && res.n_left == 0,
+              "min_elevation -50: the 0.1 m estuary is not sea (band off); all filled");
+        std::vector<float> s = s_river;
+        for (int r = 30; r <= 33; ++r)
+            for (int c = 0; c <= 9; ++c) s[idx(r, c)] = -60.0f;
+        const lsdtt_raster_cpu sec_low = raster_from(s);
+        const lsdtt_void_fill_result r2 = fill_voids(prim_r, &sec_low, nullptr, nullptr, o);
+        check(r2.n_sea == 40, "min_elevation -50: the -60 m reach from the edge is sea (40 cells), "
+                              "the river behind is not");
+        o.min_elevation = -100.0;
+        const lsdtt_void_fill_result r3 = fill_voids(prim_r, &sec_low, nullptr, nullptr, o);
+        check(r3.n_sea == 0, "min_elevation -100: -60 m land is filled");
+        check_counts(r2, prim_r, "min elevation");
+    }
     // land_mask on col 5 of the river: cols 0-4 sea; col 5 and beyond not.
     {
         lsdtt_array2d<uint8_t> landm(k_n, k_n, uint8_t{0});
@@ -898,6 +970,7 @@ int main(int argc, char** argv)
     test_constant_offset();
     test_linear_offset();
     test_rim_outlier();
+    test_rim_trend_window();
     test_rim_without_secondary();
     test_secondary_direct_step();
     test_refusals();

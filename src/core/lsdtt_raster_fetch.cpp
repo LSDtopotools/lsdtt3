@@ -4484,8 +4484,9 @@ lsdtt_fetch_result fetch_static_stac_source(const lsdtt_fetch_options&   options
             format_double(100.0 * static_cast<double>(missing) / static_cast<double>(inside), 2) +
             " % (" + std::to_string(missing) + " of " + std::to_string(inside) + ") of the output "
             "cells inside the listed GEM-15 cells are NoData: GEM-15 masks water bodies, salt pans, snow and ice, and some dense forest. "
-            "Holes that do not touch the DEM edge can be filled with lsdtt-raster-preprocessing "
-            "(interior_nodata_method: fill)");
+            "They are filled in this run with run_fetched_nodata_fill: true (from a second DEM, "
+            "nodata_fill_secondary_source), or afterwards by lsdtt-raster-preprocessing "
+            "(interior_nodata_method: fill, holes that do not touch the DEM edge only)");
     return written;
 }
 
@@ -4692,7 +4693,7 @@ lsdtt_fetch_result warp_catalogue_files(const lsdtt_fetch_options&      options,
     const double valid = valid_percent(written.path);
     if (!(valid > 0.0) && options.allow_no_valid_cells)
     {
-        // Kept for a void fill that follows (fill_fetched_nodata).
+        // Kept for a void fill that follows (run_fetched_nodata_fill).
         written.warnings.push_back(
             "the " + info.name + " output has no valid cells" +
             (info.static_stac_root.empty()

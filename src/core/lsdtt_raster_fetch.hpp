@@ -401,7 +401,7 @@ struct lsdtt_fetch_options
     // An output with no valid cell (an area wholly masked in GEM-15, a box
     // over open water) is kept and returned ok, with a warning, instead of
     // being an error. Only for a caller that fills the voids afterwards
-    // (lsdtt-fetch-raster with fill_fetched_nodata, and the void-fill
+    // (lsdtt-fetch-raster with run_fetched_nodata_fill, and the void-fill
     // secondary itself). Such an output is never copied into cache_dir.
     bool allow_no_valid_cells = false;
 

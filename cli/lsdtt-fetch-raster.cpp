@@ -676,13 +676,15 @@ int main(int argc, char* argv[])
         "a fetch fails, and stop with an error naming the link if it is stale.",
         "Network", "param", ""};
 
-    // --- Void filling (fill_fetched_nodata) ---
+    // --- Void filling (run_fetched_nodata_fill) ---
     // delta_surface is the default here: the recommended method once filling
     // is switched on (the switch itself is off by default).
     lsdtt::declare_void_fill_parameters(bool_default_map, int_default_map, float_default_map,
                                         string_default_map, help_map,
                                         lsdtt::void_fill_parameter_context::fetch_raster,
                                         "delta_surface");
+    lsdtt::declare_sea_mask_parameters(bool_default_map, float_default_map, string_default_map,
+                                       help_map, lsdtt::void_fill_parameter_context::fetch_raster);
 
     // -------------------------------------------------------------------------
     // Help
@@ -1268,16 +1270,16 @@ int main(int argc, char* argv[])
     // -------------------------------------------------------------------------
     // Void filling: checked before any download, so a bad option costs nothing.
     // -------------------------------------------------------------------------
-    const bool fill_fetched_nodata = bf["fill_fetched_nodata"];
+    const bool run_fetched_nodata_fill = bf["run_fetched_nodata_fill"];
     lsdtt::lsdtt_fetched_void_fill_options void_fill_options;
-    if (fill_fetched_nodata)
+    if (run_fetched_nodata_fill)
     {
         if (bounds_mode == "outlets")
         {
-            std::cerr << "FATAL: fill_fetched_nodata is not available with bounds_mode: "
+            std::cerr << "FATAL: run_fetched_nodata_fill is not available with bounds_mode: "
                          "outlets (each group DEM is verified by flow routing as it is "
                          "fetched). Fetch the groups first, then fetch each with "
-                         "bounds_fname: <group>_DEM.tif and fill_fetched_nodata: true.\n";
+                         "bounds_fname: <group>_DEM.tif and run_fetched_nodata_fill: true.\n";
             return 1;
         }
         if (!parse_source_or_fail(sf["nodata_fill_secondary_source"],
@@ -1289,6 +1291,48 @@ int main(int argc, char* argv[])
         void_fill_options.stage.fill.sea_tolerance_metres =
             static_cast<double>(ff["nodata_fill_sea_tolerance_metres"]);
         void_fill_options.stage.fill.max_iter = ifs["nodata_fill_max_iter"];
+        // The sea: a vector (sea_mask_fname) decides when given; else
+        // nodata_fill_min_elevation when set; else the about-0 m band.
+        const float min_z = ff["nodata_fill_min_elevation"];
+        const bool min_z_set = min_z != -9999.0f;
+        if (!sf["sea_mask_fname"].empty())
+        {
+            const std::filesystem::path given(sf["sea_mask_fname"]);
+            void_fill_options.stage.sea_vector_path =
+                (given.is_absolute() || sf["sea_mask_fname"].rfind("/vsi", 0) == 0)
+                    ? sf["sea_mask_fname"] : pp.get_read_path() + sf["sea_mask_fname"];
+            void_fill_options.stage.sea_vector_layer = sf["sea_mask_layer"];
+            try
+            {
+                void_fill_options.stage.sea_vector_options.side =
+                    lsdtt::parse_sea_side_choice(sf["sea_mask_side_choice"], "sea_mask_side_choice");
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "FATAL: " << e.what() << "\n";
+                return 1;
+            }
+            void_fill_options.stage.sea_vector_options.max_distance_metres =
+                ff["sea_mask_max_distance_metres"];
+            if (!std::filesystem::exists(void_fill_options.stage.sea_vector_path) &&
+                void_fill_options.stage.sea_vector_path.rfind("/vsi", 0) != 0)
+            {
+                std::cerr << "FATAL: sea_mask_fname " << void_fill_options.stage.sea_vector_path
+                          << " does not exist.\n";
+                return 1;
+            }
+            for (const char* key : {"nodata_fill_min_elevation", "nodata_fill_sea_tolerance_metres"})
+                if (pp.parameter_supplied(key))
+                    std::cerr << "WARNING: " << key << " is ignored: sea_mask_fname decides "
+                                 "the sea (every other void is land).\n";
+        }
+        else if (min_z_set)
+        {
+            void_fill_options.stage.fill.min_elevation = static_cast<double>(min_z);
+            if (pp.parameter_supplied("nodata_fill_sea_tolerance_metres"))
+                std::cerr << "WARNING: nodata_fill_sea_tolerance_metres is ignored: "
+                             "nodata_fill_min_elevation decides the sea.\n";
+        }
         void_fill_options.stage.resampling = sf["resampling_method"];
         void_fill_options.stage.allow_datum_mismatch = bf["nodata_fill_allow_datum_mismatch"];
         if (bf["write_nodata_fill_code_raster"])
@@ -1309,9 +1353,12 @@ int main(int argc, char* argv[])
         for (const char* key : {"nodata_fill_method_choice", "nodata_fill_secondary_source",
                                 "nodata_fill_scope_choice", "nodata_fill_sea_tolerance_metres",
                                 "nodata_fill_allow_datum_mismatch",
-                                "write_nodata_fill_code_raster", "nodata_fill_max_iter"})
+                                "write_nodata_fill_code_raster", "nodata_fill_max_iter",
+                                "nodata_fill_min_elevation", "sea_mask_fname",
+                                "sea_mask_layer", "sea_mask_side_choice",
+                                "sea_mask_max_distance_metres"})
             if (pp.parameter_supplied(key))
-                std::cerr << "WARNING: " << key << " is set but fill_fetched_nodata is false, "
+                std::cerr << "WARNING: " << key << " is set but run_fetched_nodata_fill is false, "
                              "so it is ignored.\n";
     }
 
@@ -1731,7 +1778,7 @@ int main(int argc, char* argv[])
         }
     };
 
-    // The void fill of a fetched DEM (fill_fetched_nodata): fetch the
+    // The void fill of a fetched DEM (run_fetched_nodata_fill): fetch the
     // secondary, fill, rewrite the DEM. False (after printing why) when the
     // fill could not be done; the unfilled DEM is then removed, so a workflow
     // never mistakes it for the filled one it asked for.
@@ -1753,11 +1800,11 @@ int main(int argc, char* argv[])
             if (used_options.use_frame && !used_options.frame_file_path.empty())
                 std::filesystem::remove(used_options.frame_file_path, ec);
             return "The unfilled DEM " + out_path + " was removed, because "
-                   "fill_fetched_nodata: true asked for a filled one" +
+                   "run_fetched_nodata_fill: true asked for a filled one" +
                    (used_options.cache_dir.empty()
                         ? std::string()
                         : " (the raw fetch stays in cache_dir)") +
-                   ". Set fill_fetched_nodata: false to keep the DEM unfilled.";
+                   ". Set run_fetched_nodata_fill: false to keep the DEM unfilled.";
         };
 
         if (fill_options.secondary_source == lsdtt::lsdtt_dem_source::opentopography)
@@ -1781,6 +1828,7 @@ int main(int argc, char* argv[])
 
         const lsdtt::lsdtt_void_fill_stage_result vf =
             lsdtt::fill_fetched_dem_voids(out_path, used_options, fill_options);
+        for (const std::string& n : vf.notes) std::cout << n << "\n";
         for (const std::string& w : vf.warnings)
             std::cerr << "WARNING: " << lsdtt::mask_secret(w, fill_options.secondary_api_key)
                       << "\n";
@@ -1808,6 +1856,12 @@ int main(int argc, char* argv[])
                   << "  left      : " << vf.left_percent << " % (code 4)\n"
                   << "  sea       : " << vf.sea_percent << " % (code 6)\n"
                   << std::defaultfloat << std::setprecision(6);
+        if (vf.fill.n_sea > 0 && fill_options.stage.sea_vector_path.empty() &&
+            !std::isfinite(fill_options.stage.fill.min_elevation))
+            std::cout << "NOTE: the sea was found by the about-0 m rule (edge-connected voids "
+                         "where the secondary is within nodata_fill_sea_tolerance_metres of 0 m). "
+                         "Low coastal land near 0 m joined to the sea can be called sea by it; "
+                         "give the coastline as sea_mask_fname to fill every land void.\n";
         for (const auto& kv : vf.provenance)
             lsdtt::lsdtt_run_record::add_provenance(kv.first, kv.second);
         std::cout << "Rewrote: " << out_path << " (filled)\n";
@@ -3049,7 +3103,7 @@ int main(int argc, char* argv[])
 
         print_fetch_success(used_options, result);
 
-        if (fill_fetched_nodata && !run_void_fill(used_options, out_path)) return 1;
+        if (run_fetched_nodata_fill && !run_void_fill(used_options, out_path)) return 1;
     }
 
     // -------------------------------------------------------------------------

@@ -1103,8 +1103,8 @@ add_lsdtt_cli_smoke_test(
 
 # fill_voids and the templated CG behind fill_interior_nodata: analytic checks
 # on synthetic in-memory DEMs (delta surface, robust rim delta, sea flood,
-# flat_minimum, codes and counts, refusals) and output hashes of
-# fill_interior_nodata pinned from the code before the CG was templated.
+# flat_minimum, codes and counts, refusals) and pinned output hashes of
+# fill_interior_nodata (laplacian re-pinned 2026-12-06 for the double CG).
 add_executable(lsdtt-test-void-fill cpp/test_void_fill.cpp)
 target_link_libraries(lsdtt-test-void-fill PRIVATE lsdtt3_cpu)
 add_test(NAME unit_void_fill COMMAND lsdtt-test-void-fill)
@@ -9411,14 +9411,14 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "cannot be used with bounds_mode: outlets"
 )
 
-# Refused before any download: fill_fetched_nodata with bounds_mode outlets.
+# Refused before any download: run_fetched_nodata_fill with bounds_mode outlets.
 add_lsdtt_cli_smoke_test(
     failure_fetch_raster_void_fill_outlets
     lsdtt-fetch-raster
     fetch_raster_void_fill_outlets.param.in
     unused_expected_output
     --expect-failure
-    --stderr-contains "FATAL: fill_fetched_nodata is not available with bounds_mode: outlets"
+    --stderr-contains "FATAL: run_fetched_nodata_fill is not available with bounds_mode: outlets"
 )
 # Refused before any download: nodata_fill_scope_choice all with laplacian.
 add_lsdtt_cli_smoke_test(
@@ -9429,7 +9429,17 @@ add_lsdtt_cli_smoke_test(
     --expect-failure
     --stderr-contains "FATAL: nodata_fill_scope_choice all fills voids that touch the raster edge"
 )
-# fill_fetched_nodata is off by default: a fill option alone is ignored with a
+# Refused before any download: a sea_mask_fname that does not exist.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_sea_missing
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_sea_missing.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: sea_mask_fname"
+    --stderr-contains "does not exist"
+)
+# run_fetched_nodata_fill is off by default: a fill option alone is ignored with a
 # warning and the fetch runs unchanged (refused offline by the pre-flight
 # coverage check), with no void-fill stage.
 add_lsdtt_cli_smoke_test(
@@ -9438,7 +9448,7 @@ add_lsdtt_cli_smoke_test(
     fetch_raster_void_fill_off.param.in
     unused_expected_output
     --expect-failure
-    --stderr-contains "WARNING: nodata_fill_method_choice is set but fill_fetched_nodata is false, so it is ignored."
+    --stderr-contains "WARNING: nodata_fill_method_choice is set but run_fetched_nodata_fill is false, so it is ignored."
     --stderr-not-contains "void-fill"
 )
 

@@ -9,6 +9,6 @@ north: 45.85
 dem_source: gem15
 
 # scope all needs a secondary method: refused before any download.
-fill_fetched_nodata: true
+run_fetched_nodata_fill: true
 nodata_fill_method_choice: laplacian
 nodata_fill_scope_choice: all

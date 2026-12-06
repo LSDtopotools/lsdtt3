@@ -34,6 +34,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -111,12 +112,18 @@ std::string apply_interior_nodata_method(
 //   * sea_mask is 1 there (forces sea, and wins over land_mask), or
 //   * it is reached by a flood that starts at void cells on the raster edge and
 //     spreads, 8-connected, ONLY through void cells that satisfy the sea
-//     predicate: the secondary is nodata there, or |secondary| <=
-//     sea_tolerance_metres. A land_mask cell never satisfies the predicate, so it
-//     is never sea by the flood and blocks it.
+//     predicate: the secondary is nodata there, or
+//       - min_elevation unset (NaN, the default): |secondary| <=
+//         sea_tolerance_metres (the "about 0 m" rule);
+//       - min_elevation set: secondary < min_elevation (the band rule is off).
+//     A land_mask cell never satisfies the predicate, so it is never sea by the
+//     flood and blocks it.
 // With no secondary no cell is sea by the flood (only sea_mask makes sea). An
-// interior void is never sea by the flood. An edge-cut salt pan at -80 m is not
-// sea: -80 is not within the tolerance of 0 m. Sea cells stay nodata (code 6).
+// interior void is never sea by the flood. Below-sea-level land is never
+// removed by default: an edge-cut salt pan at -80 m is not within the tolerance
+// of 0 m. Sea cells stay nodata (code 6).
+// A coastline vector is passed as sea_mask = its sea and land_mask = everything
+// else, so every land void is fillable whatever its elevation.
 //
 // SCOPE. "interior" fills interior non-sea voids; edge-connected non-sea voids
 // stay nodata (code 4). "all" fills edge-connected non-sea voids too, and is
@@ -143,9 +150,12 @@ std::string apply_interior_nodata_method(
 //       2. Rim delta: for each rim cell, the median of (primary - secondary) over
 //          the cells within Chebyshev distance delta_ring_pixels of it where both
 //          are valid (void cells contribute nothing). No such cell: no delta.
-//       3. Outliers: per 8-connected component of target voids, the median m and
-//          MAD (unscaled median absolute deviation) of its rim deltas; a rim cell
-//          with |delta - m| > delta_outlier_mads * max(MAD, 0.01 m) is rejected.
+//       3. Outliers: for each rim cell, the median m and MAD (unscaled median
+//          absolute deviation) of the rim deltas of the same 8-connected
+//          component of target voids within delta_outlier_window_metres of it
+//          (Euclidean; a moving window along the rim, so a delta that trends
+//          along a long void is not cut); the cell is rejected when
+//          |delta - m| > delta_outlier_mads * max(MAD, 0.01 m).
 //          The 0.01 m floor keeps float rounding on an exact constant offset
 //          (MAD ~ 1e-5 m) from rejecting cells. A rim cell bordering two
 //          components is rejected if it is an outlier for either.
@@ -242,7 +252,11 @@ struct lsdtt_void_fill_options
     std::string scope  = "interior";       // interior | all
     int    delta_ring_pixels    = 2;       // Chebyshev radius of the rim delta median (D8)
     double delta_outlier_mads   = 3.0;     // rim outlier cut in MADs; <= 0 = off (D8)
-    double sea_tolerance_metres = 0.5;     // provisional (D5); settled on a measured coast
+    double delta_outlier_window_metres = 500.0;  // radius of the moving rim window
+    double sea_tolerance_metres = 0.5;     // "about 0 m" sea band (C4: 99.27 % of a coast's sea)
+    double min_elevation = std::numeric_limits<double>::quiet_NaN();
+                                           // set: the flood's sea is secondary < this
+                                           // instead of the band; NaN = unset
     int    max_iter  = 10000;
     double tolerance = 1e-6;
     int    n_threads = 0;

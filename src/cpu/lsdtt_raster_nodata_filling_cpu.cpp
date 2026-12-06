@@ -17,6 +17,7 @@
 #include <iostream>
 #include <limits>
 #include <queue>
+#include <unordered_map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1110,6 +1111,19 @@ static constexpr double k_delta_mad_floor_m = 0.01;
 // target never drops below tolerance x 1 mm.
 static constexpr double k_delta_rhs_floor_m = 1e-3;
 
+// The rim outlier window in cells: delta_outlier_window_metres over the cell
+// size (metres; a geographic grid's degrees are taken as 111.32 km), at least
+// delta_ring_pixels + 1 so a window always holds the ring's neighbours.
+static int delta_outlier_window_pixels(const lsdtt_raster_meta& meta,
+                                       const lsdtt_void_fill_options& options)
+{
+    double cell_m = meta.pixel_height();
+    if (meta.is_geographic()) cell_m *= 111320.0;
+    const double w = options.delta_outlier_window_metres / std::max(cell_m, 1e-9);
+    const int px = static_cast<int>(std::lround(std::min(w, 1e6)));
+    return std::max(px, options.delta_ring_pixels + 1);
+}
+
 namespace {
 
 // Throws unless `other` is on `ref`'s grid. Offsets and the accumulated cell
@@ -1369,11 +1383,14 @@ lsdtt_void_fill_result fill_voids(
     lsdtt_array2d<uint8_t> sea(nrows, ncols, uint8_t{0});
     if (secondary)
     {
-        const double tol = options.sea_tolerance_metres;
+        const double tol   = options.sea_tolerance_metres;
+        const double min_z = options.min_elevation;
+        const bool   use_min = std::isfinite(min_z);
         auto eligible = [&](int r, int c) {
             if (!is_void(r, c)) return false;
             if (land_mask && (*land_mask)(r, c) == 1) return false;
-            return svalid(r, c) == 0 || std::abs(sval(r, c)) <= tol;
+            if (svalid(r, c) == 0) return true;
+            return use_min ? sval(r, c) < min_z : std::abs(sval(r, c)) <= tol;
         };
         std::queue<std::pair<int,int>> q;
         auto seed = [&](int r, int c) {
@@ -1564,36 +1581,61 @@ lsdtt_void_fill_result fill_voids(
             lsdtt_array2d<uint8_t> accepted = has_delta;
             if (options.delta_outlier_mads > 0.0)
             {
-                std::vector<std::vector<double>> comp_deltas(n_tcomp);
+                // Windowed cut (Simon, 2026-12-06): each rim delta is compared
+                // with the median and MAD of the rim deltas of the same void
+                // component within window_px (Euclidean, in cells) of it, so a
+                // delta that trends along a long void is not cut as a whole.
+                const int window_px = delta_outlier_window_pixels(meta, options);
+                struct rim_entry { int r, c; double d; };
+                std::vector<std::vector<rim_entry>> comp_rim(n_tcomp);
                 int ids[8];
                 for (int r = 0; r < nrows; ++r)
                     for (int c = 0; c < ncols; ++c)
                     {
                         if (!has_delta(r, c)) continue;
                         const int n_ids = bordering(r, c, ids);
-                        for (int j = 0; j < n_ids; ++j) comp_deltas[ids[j]].push_back(delta(r, c));
+                        for (int j = 0; j < n_ids; ++j)
+                            comp_rim[ids[j]].push_back({r, c, delta(r, c)});
                     }
-                std::vector<double> comp_med(n_tcomp, 0.0), comp_cut(n_tcomp, 0.0);
+                lsdtt_array2d<uint8_t> reject(nrows, ncols, uint8_t{0});
+                const long long w2 = static_cast<long long>(window_px) * window_px;
+                const int bucket = std::max(1, window_px);
+                std::vector<double> local;
                 for (int j = 0; j < n_tcomp; ++j)
                 {
-                    if (comp_deltas[j].empty()) continue;
-                    comp_med[j] = compute_median(comp_deltas[j]);
-                    comp_cut[j] = options.delta_outlier_mads *
-                                  std::max(compute_mad(comp_deltas[j]), k_delta_mad_floor_m);
+                    const std::vector<rim_entry>& e = comp_rim[j];
+                    if (e.empty()) continue;
+                    // Bucket the component's rim cells on a window_px grid.
+                    std::unordered_map<long long, std::vector<int>> grid;
+                    auto key = [](int br, int bc) {
+                        return (static_cast<long long>(br) << 32) ^ static_cast<unsigned int>(bc);
+                    };
+                    for (int i = 0; i < static_cast<int>(e.size()); ++i)
+                        grid[key(e[i].r / bucket, e[i].c / bucket)].push_back(i);
+                    for (const rim_entry& x : e)
+                    {
+                        local.clear();
+                        const int br = x.r / bucket, bc = x.c / bucket;
+                        for (int dr = -1; dr <= 1; ++dr)
+                            for (int dc = -1; dc <= 1; ++dc)
+                            {
+                                const auto it = grid.find(key(br + dr, bc + dc));
+                                if (it == grid.end()) continue;
+                                for (int i : it->second)
+                                {
+                                    const long long rr = e[i].r - x.r, cc = e[i].c - x.c;
+                                    if (rr * rr + cc * cc <= w2) local.push_back(e[i].d);
+                                }
+                            }
+                        const double m   = compute_median(local);
+                        const double cut = options.delta_outlier_mads *
+                                           std::max(compute_mad(local), k_delta_mad_floor_m);
+                        if (std::abs(x.d - m) > cut) reject(x.r, x.c) = 1;
+                    }
                 }
                 for (int r = 0; r < nrows; ++r)
                     for (int c = 0; c < ncols; ++c)
-                    {
-                        if (!has_delta(r, c)) continue;
-                        const int n_ids = bordering(r, c, ids);
-                        for (int j = 0; j < n_ids; ++j)
-                            if (std::abs(delta(r, c) - comp_med[ids[j]]) > comp_cut[ids[j]])
-                            {
-                                accepted(r, c) = 0;
-                                ++res.n_rim_rejected;
-                                break;
-                            }
-                    }
+                        if (reject(r, c)) { accepted(r, c) = 0; ++res.n_rim_rejected; }
             }
             {
                 std::vector<double> acc;

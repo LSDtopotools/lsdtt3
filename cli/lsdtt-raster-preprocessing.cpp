@@ -403,41 +403,9 @@ int main(int argc, char* argv[])
     lsdtt::declare_min_elevation_parameter(float_default_map, help_map, 0.0f, "Threshold masking");
 
     // --- Sea mask from a vector (polygons or an open coastline) ---
-    string_default_map["sea_mask_fname"] = "";
-    help_map["sea_mask_fname"] = {"string", "",
-        "Vector file of sea (or land) polygons, or a coastline: the sea becomes nodata. Empty = off.",
-        "For DEMs with land below 0 m (a coastal DTM with a large tidal range, reclaimed land), where "
-        "min_elevation would remove real land: set min_elevation to -9999 and give the sea as a vector. "
-        "Relative to read_path unless absolute; any OGR format and CRS (reprojected); only features "
-        "meeting the DEM are read, so a national file is fine. Polygons: cells whose centre is inside. "
-        "Lines (need not be closed): the sea is what a flood from the sea side of the lines reaches "
-        "without crossing them; if it reaches the land side (a gap, or lines that do not cross the "
-        "DEM) the sea side within sea_mask_max_distance_metres is used instead, and the log says so. "
-        "The removed sea is always an outlet: interior_nodata_method fill never refills it. A file "
-        "with both polygons and lines is refused.",
-        "Sea mask", "param", ""};
-    string_default_map["sea_mask_layer"] = "";
-    help_map["sea_mask_layer"] = {"string", "",
-        "Layer of sea_mask_fname to read (empty: the first).", "",
-        "Sea mask", "param", "sea_mask_fname"};
-    string_default_map["sea_mask_side_choice"] = "auto";
-    help_map["sea_mask_side_choice"] = {"string", "auto",
-        "Which side of the vector is sea: auto, sea_inside, land_inside, sea_left, sea_right.",
-        "sea_inside / land_inside for polygons; sea_left / sea_right for lines, looking along the "
-        "direction they were digitised (OpenStreetMap coastlines have the land on the left: "
-        "sea_right). auto decides from the DEM and logs the evidence: the side whose cells are "
-        "already nodata much more often, else the side with the lower median elevation (by at "
-        "least 0.5 m); for lines per line part, from the cells within 3 cells of it. auto refuses "
-        "when neither tells the sides apart.",
-        "Sea mask", "param", "sea_mask_fname"};
-    float_default_map["sea_mask_max_distance_metres"] = 500.0f;
-    help_map["sea_mask_max_distance_metres"] = {"float", "500",
-        "Lines only: the fallback after a leak, the sea side within this distance (m) of the lines.",
-        "", "Sea mask", "param", "sea_mask_fname"};
-    bool_default_map["write_sea_mask_raster"] = false;
-    help_map["write_sea_mask_raster"] = {"bool", "false",
-        "Write the sea mask: 1 = sea, 0 = land (<write_fname>_sea_mask.tif).", "",
-        "Sea mask", "switch", "sea_mask_fname"};
+    lsdtt::declare_sea_mask_parameters(bool_default_map, float_default_map, string_default_map,
+                                       help_map,
+                                       lsdtt::void_fill_parameter_context::raster_preprocessing);
 
     float_default_map["maximum_elevation"] = 30000.0f;
     help_map["maximum_elevation"] = {"float","30000",
@@ -2182,10 +2150,20 @@ int main(int argc, char* argv[])
                       << "), secondary "
                       << (secondary_path.empty() ? std::string("none") : secondary_path)
                       << ", " << n_sea << " sea cell(s) never filled\n";
+            // With sea_mask_fname the vector decides: every void off its sea is
+            // land, whatever its elevation (the about-0 m flood never calls it sea).
+            lsdtt::lsdtt_array2d<uint8_t> land;
+            if (!sea_cells.empty())
+            {
+                land.resize(nr, nc, uint8_t{0});
+                for (int r = 0; r < nr; ++r)
+                    for (int c = 0; c < nc; ++c)
+                        land(r, c) = sea(r, c) ? 0u : 1u;
+            }
             const lsdtt::lsdtt_void_fill_stage_result vf = lsdtt::fill_raster_voids(
                 dem, dem_vertical_datum, secondary_path,
                 std::filesystem::path(secondary_path).filename().string(),
-                n_sea > 0 ? &sea : nullptr, nullptr, vf_options);
+                n_sea > 0 ? &sea : nullptr, sea_cells.empty() ? nullptr : &land, vf_options);
             for (const std::string& w : vf.warnings) std::cerr << "WARNING: " << w << "\n";
             if (!vf.ok) throw std::runtime_error(vf.message);
             std::cout << vf.message << "\n" << std::fixed << std::setprecision(2)

@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <string>
@@ -289,6 +290,67 @@ void test_file_fill(const std::string& dir)
 
     check("file fill: /vsimem holds no new lsdtt_ entry after success",
           vsimem_lsdtt_entries() == before, joined(vsimem_lsdtt_entries()));
+}
+
+// sea_mask_fname in the fetch stage (Simon, 2026-12-06): the vector decides
+// the sea and every other void is land. The secondary is shifted so that the
+// edge void reads about 0 m, which the about-0 m rule calls sea.
+void test_sea_vector(const std::string& dir)
+{
+    std::cout << "-- fill_dem_file_voids: sea from a vector --\n";
+    const std::string dem = dir + "/vf_sea_primary.tif";
+    const std::string sec = write_raster(dir + "/vf_sea_secondary.tif", k_secondary_grid,
+                                         -306.6, "EGM2008", [](int, int) { return false; });
+    // Sea polygon over cols 30-31 of the edge void (x 300-320 m, y 0-50 m).
+    const std::string vec = dir + "/vf_sea.geojson";
+    {
+        std::ofstream g(vec);
+        g.precision(10);
+        g << "{\"type\":\"FeatureCollection\",\"crs\":{\"type\":\"name\",\"properties\":"
+             "{\"name\":\"urn:ogc:def:crs:EPSG::32632\"}},\"features\":[{\"type\":\"Feature\","
+             "\"properties\":{},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[[["
+          << k_x0 + 295 << "," << k_y0 - 10 << "],[" << k_x0 + 320 << "," << k_y0 - 10 << "],["
+          << k_x0 + 320 << "," << k_y0 + 52 << "],[" << k_x0 + 295 << "," << k_y0 + 52 << "],["
+          << k_x0 + 295 << "," << k_y0 - 10 << "]]]}}]}";
+    }
+    lsdtt::lsdtt_void_fill_stage_options o;
+    o.fill.method = "delta_surface";
+    o.fill.scope  = "all";
+    o.fill.sea_tolerance_metres = 2.0;
+
+    write_primary(dem);
+    const auto band = lsdtt::fill_dem_file_voids(dem, sec, "s", o);
+    check("sea vector: without it the about-0 m rule calls the edge void sea (20)",
+          band.ok && band.fill.n_sea == 20 && band.fill.n_secondary_delta == 25, band.message);
+
+    write_primary(dem);
+    o.sea_vector_path = vec;
+    o.sea_vector_options.side = lsdtt::sea_side_choice::sea_inside;
+    const auto v = lsdtt::fill_dem_file_voids(dem, sec, "s", o);
+    bool split_ok = true;
+    for (int r = 35; r <= 39; ++r)
+        for (int c = 30; c <= 33; ++c)
+        {
+            const bool valid = read(dem).get_mask()[static_cast<std::size_t>(r) * 40 + c] != 0u;
+            if ((c <= 31) == valid) split_ok = false;
+        }
+    check("sea vector: cols 30-31 sea (10), cols 32-33 land and filled although about 0 m",
+          v.ok && v.fill.n_sea == 10 && v.fill.n_secondary_delta == 35 && split_ok,
+          v.message + " / " + joined(v.notes));
+    check("sea vector: the log names the file and the side",
+          contains(joined(v.notes), "1 polygon and 0 line feature(s)") &&
+          contains(joined(v.notes), "sea_inside"), joined(v.notes));
+    bool all_valid = false;
+    const double worst = worst_against_plane(
+        read(dem), [](int r, int c) { return !(r >= 35 && c >= 30 && c <= 31); }, all_valid);
+    check("sea vector: the filled land is the plane again", all_valid && worst < 1e-3,
+          std::to_string(worst));
+
+    write_primary(dem);
+    o.sea_vector_path = dir + "/vf_no_such.geojson";
+    const auto missing = lsdtt::fill_dem_file_voids(dem, sec, "s", o);
+    check("sea vector: an unreadable file fails the fill, naming sea_mask_fname",
+          !missing.ok && contains(missing.message, "sea_mask_fname"), missing.message);
 }
 
 void test_datum_guard(const std::string& dir)
@@ -645,6 +707,7 @@ int main(int argc, char** argv)
     else
     {
         test_file_fill(dir);
+        test_sea_vector(dir);
         test_datum_guard(dir);
         test_all_void_and_refusals(dir);
         test_fetched_fill(dir);
