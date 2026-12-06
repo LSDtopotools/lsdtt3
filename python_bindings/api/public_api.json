@@ -2,7 +2,7 @@
   "schema_version": 1,
   "package": "lsdtt3",
   "signature_source": "nanobind __nb_signature__ v3",
-  "export_count": 254,
+  "export_count": 257,
   "exports": [
     {
       "name": "BasinCollection",
@@ -3772,7 +3772,7 @@
     {
       "name": "Raster",
       "kind": "class",
-      "doc": "An in-memory single-band float32 raster with an explicit validity mask.\n\nInstances are value objects: functions in this module return new rasters and\ndo not modify their inputs. Values are float32; each pixel is either valid or\nnodata (``mask_numpy()`` is True where valid). Array row 0 is the northern\nedge (see ``RasterMeta``). Typical round trip::\n\n    dem = lsdtt3.Raster.read(\"dem.tif\")\n    z = dem.to_numpy()                 # float32, shape (n_rows, n_cols)\n    out = lsdtt3.Raster.from_numpy(z * 2, dem.mask_numpy(), dem.metadata)\n    out.write(\"doubled.tif\")\n\nNot constructible directly; create one with ``Raster.from_numpy()`` or ``Raster.read()``. It is also returned by ``add()``, ``add_uniform_noise()``, ``aspect()``, ``breach_depressions()`` and 286 more.\n\nAttributes\n----------\nmetadata : RasterMeta\n    Grid metadata (RasterMeta): shape, lower-left corner, cell size, nodata value, CRS.\nshape : tuple[int, int]\n    Grid shape as (n_rows, n_cols), the shape of to_numpy().\nvalid_pixel_count : int\n    Number of valid (non-nodata) pixels.\n\nMethods\n-------\nRaster.from_numpy(data: object, mask: object, metadata: RasterMeta) -> Raster\n    Create a raster from copied two-dimensional NumPy-compatible arrays.\nmask_numpy() -> object\n    Return a copied Boolean array, True where raster values are valid.\nRaster.read(path: str) -> Raster\n    Read the first band of a GDAL-readable raster file.\nto_numpy() -> object\n    Return a copied ``float32`` array of raster values.\nwrite(path: str, format: str = 'cog') -> None\n    Write this raster to a file with GDAL.\n\nAuthors\n-------\nB. Gailleton",
+      "doc": "An in-memory single-band float32 raster with an explicit validity mask.\n\nInstances are value objects: functions in this module return new rasters and\ndo not modify their inputs. Values are float32; each pixel is either valid or\nnodata (``mask_numpy()`` is True where valid). Array row 0 is the northern\nedge (see ``RasterMeta``). Typical round trip::\n\n    dem = lsdtt3.Raster.read(\"dem.tif\")\n    z = dem.to_numpy()                 # float32, shape (n_rows, n_cols)\n    out = lsdtt3.Raster.from_numpy(z * 2, dem.mask_numpy(), dem.metadata)\n    out.write(\"doubled.tif\")\n\nNot constructible directly; create one with ``Raster.from_numpy()`` or ``Raster.read()``. It is also returned by ``add()``, ``add_uniform_noise()``, ``aspect()``, ``breach_depressions()`` and 288 more.\n\nAttributes\n----------\nmetadata : RasterMeta\n    Grid metadata (RasterMeta): shape, lower-left corner, cell size, nodata value, CRS.\nshape : tuple[int, int]\n    Grid shape as (n_rows, n_cols), the shape of to_numpy().\nvalid_pixel_count : int\n    Number of valid (non-nodata) pixels.\n\nMethods\n-------\nRaster.from_numpy(data: object, mask: object, metadata: RasterMeta) -> Raster\n    Create a raster from copied two-dimensional NumPy-compatible arrays.\nmask_numpy() -> object\n    Return a copied Boolean array, True where raster values are valid.\nRaster.read(path: str) -> Raster\n    Read the first band of a GDAL-readable raster file.\nto_numpy() -> object\n    Return a copied ``float32`` array of raster values.\nwrite(path: str, format: str = 'cog') -> None\n    Write this raster to a file with GDAL.\n\nAuthors\n-------\nB. Gailleton",
       "members": [
         {
           "name": "from_numpy",
@@ -5926,6 +5926,122 @@
       "signatures": []
     },
     {
+      "name": "VoidFillResult",
+      "kind": "class",
+      "doc": "Result of :func:`fill_raster_voids` (and the fill stage of\nlsdtt-fetch-raster / lsdtt-raster-preprocessing): the filled raster, what was\ndone to each cell, and the counts.\n\nReturned by ``fill_raster_voids()``; not constructible directly.\n\nAttributes\n----------\ncode : Raster\n    What the fill did per cell, as a Raster (nodata 255): 0 valid in the input, 1 filled by laplacian or iterative_weighted_average, 2 secondary + delta (delta_surface), 3 secondary pasted in (secondary_direct), 4 left nodata, 5 flat_minimum, 6 sea.\nfilled : Raster\n    The filled raster (a new Raster).\nfilled_percent : float\n    Filled cells as a percentage of the voids.\nleft_percent : float\n    Cells left nodata as a percentage of the voids.\nn_filled_algorithmic : int\n    Cells filled by laplacian or iterative_weighted_average (code 1).\nn_filled_secondary : int\n    Cells filled from the secondary (codes 2 and 3).\nn_flat_minimum : int\n    Cells filled by flat_minimum (code 5).\nn_left : int\n    Void cells left nodata (code 4).\nn_rim_rejected : int\n    delta_surface: rim cells whose delta was rejected as an outlier (solved for, not fixed).\nn_sea : int\n    Void cells classed as sea and left nodata (code 6).\nn_void : int\n    Nodata cells in the input.\nnotes : list[str]\n    Information lines (the sea vector read, and the side used).\nprovenance : dict\n    The LSDTT_NODATA_FILL_* metadata items the CLIs write, as a dict.\nrim_delta_median : float\n    delta_surface: median of the accepted rim deltas (primary - secondary, m).\nsea_percent : float\n    Sea cells as a percentage of the voids.\nsolver_iterations : int\n    Conjugate-gradient iterations of the main solve.\nsummary : str\n    One-line summary, as the CLIs print.\nvoid_percent : float\n    Voids as a percentage of all cells.\n\nAuthors\n-------\nB. Gailleton",
+      "members": [
+        {
+          "name": "code",
+          "kind": "property",
+          "doc": "What the fill did per cell, as a Raster (nodata 255): 0 valid in the input,\n1 filled by laplacian or iterative_weighted_average, 2 secondary + delta\n(delta_surface), 3 secondary pasted in (secondary_direct), 4 left nodata,\n5 flat_minimum, 6 sea.",
+          "signatures": []
+        },
+        {
+          "name": "filled",
+          "kind": "property",
+          "doc": "The filled raster (a new Raster).",
+          "signatures": []
+        },
+        {
+          "name": "filled_percent",
+          "kind": "property",
+          "doc": "Filled cells as a percentage of the voids.",
+          "signatures": []
+        },
+        {
+          "name": "left_percent",
+          "kind": "property",
+          "doc": "Cells left nodata as a percentage of the voids.",
+          "signatures": []
+        },
+        {
+          "name": "n_filled_algorithmic",
+          "kind": "property",
+          "doc": "Cells filled by laplacian or iterative_weighted_average (code 1).",
+          "signatures": []
+        },
+        {
+          "name": "n_filled_secondary",
+          "kind": "property",
+          "doc": "Cells filled from the secondary (codes 2 and 3).",
+          "signatures": []
+        },
+        {
+          "name": "n_flat_minimum",
+          "kind": "property",
+          "doc": "Cells filled by flat_minimum (code 5).",
+          "signatures": []
+        },
+        {
+          "name": "n_left",
+          "kind": "property",
+          "doc": "Void cells left nodata (code 4).",
+          "signatures": []
+        },
+        {
+          "name": "n_rim_rejected",
+          "kind": "property",
+          "doc": "delta_surface: rim cells whose delta was rejected as an outlier (solved for, not fixed).",
+          "signatures": []
+        },
+        {
+          "name": "n_sea",
+          "kind": "property",
+          "doc": "Void cells classed as sea and left nodata (code 6).",
+          "signatures": []
+        },
+        {
+          "name": "n_void",
+          "kind": "property",
+          "doc": "Nodata cells in the input.",
+          "signatures": []
+        },
+        {
+          "name": "notes",
+          "kind": "property",
+          "doc": "Information lines (the sea vector read, and the side used).",
+          "signatures": []
+        },
+        {
+          "name": "provenance",
+          "kind": "property",
+          "doc": "The LSDTT_NODATA_FILL_* metadata items the CLIs write, as a dict.",
+          "signatures": []
+        },
+        {
+          "name": "rim_delta_median",
+          "kind": "property",
+          "doc": "delta_surface: median of the accepted rim deltas (primary - secondary, m).",
+          "signatures": []
+        },
+        {
+          "name": "sea_percent",
+          "kind": "property",
+          "doc": "Sea cells as a percentage of the voids.",
+          "signatures": []
+        },
+        {
+          "name": "solver_iterations",
+          "kind": "property",
+          "doc": "Conjugate-gradient iterations of the main solve.",
+          "signatures": []
+        },
+        {
+          "name": "summary",
+          "kind": "property",
+          "doc": "One-line summary, as the CLIs print.",
+          "signatures": []
+        },
+        {
+          "name": "void_percent",
+          "kind": "property",
+          "doc": "Voids as a percentage of all cells.",
+          "signatures": []
+        }
+      ],
+      "signatures": []
+    },
+    {
       "name": "WaterCentrelineResult",
       "kind": "class",
       "doc": "Vector water-area centreline output.\n\nReturned by ``water_centrelines()``; not constructible directly.\n\nAttributes\n----------\nlines : object\n    Centreline, connector, and tributary GeoDataFrame.\nsummary : dict\n\nAuthors\n-------\nB. Gailleton",
@@ -6964,11 +7080,11 @@
     {
       "name": "fetch_dem",
       "kind": "function",
-      "doc": "Fetch a DEM for a WGS84 bounding box as an in-memory projected raster.\n\nThe source tiles are downloaded, mosaicked and warped to a projected grid\n(UTM by default), with the same code and the same parameter names as\n``lsdtt-fetch-raster``. The Copernicus DEM (the default ``cop30_aws``\nsource) stores the sea as exactly 0 m, not as nodata, so mask it before\nflow routing: ``dem = mask_to_nodata(dem, 0.0)``. Cells outside the source\nfootprint are nodata.\n\nBesides the global 30 m sources there are keyless national and polar\nhigh-resolution DEMs (``us_3dep``, ``arctic_arcticdem``,\n``antarctic_rema``, ``no_dtm``, ``nl_ahn``, ``es_mdt``, ``pl_nmt``,\n``ca_hrdem``, ``ch_swissalti3d``, ``nz_lidar``, ``gb_sct_lidar``,\n``jp_gsi``); ``dem_sources()`` lists each one's resolutions, surface models\n(DSM or DTM), vertical datum, coverage and attribution. Warnings from the\nfetch (partial coverage, overviews read, a LERC-compressed source this GDAL\ncannot read, older Scottish collections covering the area) are issued as\n``UserWarning``.\n\nOr, with ``frame`` (a ``RotationFrame``) or ``fetch_from_linear_feature``,\nfetch a strip along a fault, river or range warped straight from the source\ntiles into an oblique frame (one resampling pass), with the feature along\n+x. The return type is always ``Raster``; keep the ``RotationFrame`` to\nrotate products back with ``rotate_back``.\n\nParameters\n----------\nwest, south, east, north : float, optional\n    WGS84 bounds in decimal degrees (longitude west/east, latitude\n    south/north). Antimeridian-crossing requests are not supported:\n    ``west`` must be less than ``east``. ``VectorBounds.bbox`` from\n    ``bounds_from_vector`` can be unpacked here: ``fetch_dem(*b.bbox)``.\n    Required unless ``frame`` or ``fetch_from_linear_feature`` gives the\n    area; refused with them.\nsource : str, optional\n    ``cop30_aws`` (default) is a keyless global 30 m Copernicus DEM.\n    OpenTopography reads its key only from the ``OT_API_KEY`` or\n    ``OT_API_KEY_FILE`` environment variables (never pass a key as an\n    argument). ``planetary_computer`` is keyless. The national and polar\n    sources are listed by ``dem_sources()``.\ntarget_epsg : int, optional\n    Output EPSG code. Zero selects the UTM zone of the bounding-box centre.\ngrid_spacing : float or None, optional\n    Output cell size in target CRS units (m for UTM). None (default) uses\n    the frame's cell size with ``frame``, the source's native resolution\n    (``source_resolution_metres`` if set) for a national or polar source,\n    and 30 otherwise. Output cells are always square.\nresampling : str, optional\n    GDAL warp resampling method (``\"cubic\"`` default, ``\"bilinear\"``,\n    ``\"near\"``, ...).\nnodata_value : float, optional\n    Nodata value of the output (default -9999).\nsize_pixels : int, optional\n    If > 0, crop an exact ``size_pixels`` x ``size_pixels`` square from the\n    centre of the warped grid; 0 keeps the full extent.\ncache_dir : str, optional\n    Persistent cache directory. This is the only optional disk output; the\n    returned raster itself is kept in memory. Empty means no caching.\not_dem_type : str, optional\n    OpenTopography dataset, for example ``\"COP30\"``, ``\"SRTMGL1\"``,\n    ``\"NASADEM\"`` (see ``opentopography_datasets()``); other sources ignore it.\npc_collection, pc_asset : str, optional\n    Planetary Computer STAC collection and asset key (defaults\n    ``\"cop-dem-glo-30\"`` and ``\"data\"``); other sources ignore them.\nhttp_timeout_seconds : int, optional\n    Total time limit per HTTP request in seconds.\nhttp_connect_timeout_seconds : int, optional\n    Connection time limit per HTTP request in seconds.\nhttp_max_retry : int, optional\n    Number of retries of a failed HTTP request.\nframe : RotationFrame or None, optional\n    Fetch the frame's rectangle, warped into the frame. ``grid_spacing``,\n    if given, must equal ``frame.cell_size``; ``target_epsg`` and ``size_pixels``\n    are refused (the frame carries its rotate-back target).\nfetch_from_linear_feature : bool, optional\n    Build the frame from ``fetch_feature_fname`` here, as lsdtt-fetch-raster\n    does; the same as ``frame=RotationFrame.from_feature(fetch_feature_fname,\n    linear_feature_fetch_width, linear_feature_fetch_end_buffer,\n    grid_spacing, fetch_feature_layer)``, which is the frame to keep for\n    ``rotate_back``.\nfetch_feature_fname : str, optional\n    Line, two-point or polygon file (any OGR format and CRS).\nfetch_feature_layer : str, optional\n    Layer of the feature file; empty reads the first.\nlinear_feature_fetch_width : float, optional\n    Full strip width in metres; required for a line or two points.\nlinear_feature_fetch_end_buffer : float, optional\n    Length beyond each axis end in metres (all sides for a polygon);\n    negative means 10 cells.\nrotate_after_fetch : bool, optional\n    With ``fetch_from_linear_feature``: True (default) returns the strip in\n    the oblique frame; False returns the frame's WGS84 envelope in UTM, as a\n    plain fetch.\nsource_resolution_metres : float, optional\n    Native resolution (m) to fetch from a source that offers several (for\n    example 1, 2 or 10 for ``arctic_arcticdem``); 0 (default) uses the\n    source's default. Refused for a source that does not offer it.\nsurface_model_choice : {\"source_default\", \"dtm\", \"dsm\"}, optional\n    Terrain (DTM) or surface (DSM) model. ``source_default`` takes the DTM\n    where the source has one. Asking for a model the source lacks raises\n    ``RuntimeError``; the Copernicus sources are DSMs only.\nsource_collection_choice : str, optional\n    ``gb_sct_lidar`` only: ``latest`` (default) uses the newest collection\n    with tiles in the area (a warning names older ones that also cover it);\n    a collection label (``phase-1`` ... ``phase-6``,\n    ``national-lidar-programme``) uses that one. Collections are never mixed.\nmax_output_pixels : int, optional\n    Largest output grid (cells) allowed, checked before any download; for\n    the WCS sources the native cells requested are counted too.\nmax_download_megabytes : float, optional\n    Largest download allowed (MB): an estimate checked before the fetch,\n    and a running count that stops the transfer where lsdtt3 does the HTTP.\nmax_tiles : int, optional\n    Largest number of tiles, source files or service requests allowed.\nrequest_delay_milliseconds : int, optional\n    Pause between requests to tile services (ms).\n\nReturns\n-------\nRaster\n    A projected raster of elevation (m): UTM (or ``target_epsg``), or the\n    oblique frame. Network, GDAL, and invalid-request failures (including\n    an area outside the source's coverage or over a size limit) raise\n    ``RuntimeError``; an inconsistent combination of arguments raises\n    ``ValueError``.\n\nAuthors\n-------\nB. Gailleton\nS. M. Mudd",
+      "doc": "Fetch a DEM for a WGS84 bounding box as an in-memory projected raster.\n\nThe source tiles are downloaded, mosaicked and warped to a projected grid\n(UTM by default), with the same code and the same parameter names as\n``lsdtt-fetch-raster``. The Copernicus DEM (the default ``cop30_aws``\nsource) stores the sea as exactly 0 m, not as nodata, so mask it before\nflow routing: ``dem = mask_to_nodata(dem, 0.0)``. Cells outside the source\nfootprint are nodata.\n\nBesides the global 30 m sources there are keyless national and polar\nhigh-resolution DEMs (``us_3dep``, ``arctic_arcticdem``,\n``antarctic_rema``, ``no_dtm``, ``nl_ahn``, ``es_mdt``, ``pl_nmt``,\n``ca_hrdem``, ``ch_swissalti3d``, ``nz_lidar``, ``gb_sct_lidar``,\n``jp_gsi``) and Google's near-global 15 m GEM-15 (``gem15``, a terrain\nmodel by default; its water bodies and salt pans are nodata, which\n``run_fetched_nodata_fill`` fills); ``dem_sources()`` lists each one's resolutions, surface models\n(DSM or DTM), vertical datum, coverage and attribution. Warnings from the\nfetch (partial coverage, overviews read, a LERC-compressed source this GDAL\ncannot read, older Scottish collections covering the area) are issued as\n``UserWarning``.\n\nOr, with ``frame`` (a ``RotationFrame``) or ``fetch_from_linear_feature``,\nfetch a strip along a fault, river or range warped straight from the source\ntiles into an oblique frame (one resampling pass), with the feature along\n+x. The return type is always ``Raster``; keep the ``RotationFrame`` to\nrotate products back with ``rotate_back``.\n\nParameters\n----------\nwest, south, east, north : float, optional\n    WGS84 bounds in decimal degrees (longitude west/east, latitude\n    south/north). Antimeridian-crossing requests are not supported:\n    ``west`` must be less than ``east``. ``VectorBounds.bbox`` from\n    ``bounds_from_vector`` can be unpacked here: ``fetch_dem(*b.bbox)``.\n    Required unless ``frame`` or ``fetch_from_linear_feature`` gives the\n    area; refused with them.\nsource : str, optional\n    ``cop30_aws`` (default) is a keyless global 30 m Copernicus DEM.\n    OpenTopography reads its key only from the ``OT_API_KEY`` or\n    ``OT_API_KEY_FILE`` environment variables (never pass a key as an\n    argument). ``planetary_computer`` is keyless. The national and polar\n    sources are listed by ``dem_sources()``.\ntarget_epsg : int, optional\n    Output EPSG code. Zero selects the UTM zone of the bounding-box centre.\ngrid_spacing : float or None, optional\n    Output cell size in target CRS units (m for UTM). None (default) uses\n    the frame's cell size with ``frame``, the source's native resolution\n    (``source_resolution_metres`` if set) for a national or polar source,\n    and 30 otherwise. Output cells are always square.\nresampling : str, optional\n    GDAL warp resampling method (``\"cubic\"`` default, ``\"bilinear\"``,\n    ``\"near\"``, ...).\nnodata_value : float, optional\n    Nodata value of the output (default -9999).\nsize_pixels : int, optional\n    If > 0, crop an exact ``size_pixels`` x ``size_pixels`` square from the\n    centre of the warped grid; 0 keeps the full extent.\ncache_dir : str, optional\n    Persistent cache directory. This is the only optional disk output; the\n    returned raster itself is kept in memory. Empty means no caching.\not_dem_type : str, optional\n    OpenTopography dataset, for example ``\"COP30\"``, ``\"SRTMGL1\"``,\n    ``\"NASADEM\"`` (see ``opentopography_datasets()``); other sources ignore it.\npc_collection, pc_asset : str, optional\n    Planetary Computer STAC collection and asset key (defaults\n    ``\"cop-dem-glo-30\"`` and ``\"data\"``); other sources ignore them.\nhttp_timeout_seconds : int, optional\n    Total time limit per HTTP request in seconds.\nhttp_connect_timeout_seconds : int, optional\n    Connection time limit per HTTP request in seconds.\nhttp_max_retry : int, optional\n    Number of retries of a failed HTTP request.\nframe : RotationFrame or None, optional\n    Fetch the frame's rectangle, warped into the frame. ``grid_spacing``,\n    if given, must equal ``frame.cell_size``; ``target_epsg`` and ``size_pixels``\n    are refused (the frame carries its rotate-back target).\nfetch_from_linear_feature : bool, optional\n    Build the frame from ``fetch_feature_fname`` here, as lsdtt-fetch-raster\n    does; the same as ``frame=RotationFrame.from_feature(fetch_feature_fname,\n    linear_feature_fetch_width, linear_feature_fetch_end_buffer,\n    grid_spacing, fetch_feature_layer)``, which is the frame to keep for\n    ``rotate_back``.\nfetch_feature_fname : str, optional\n    Line, two-point or polygon file (any OGR format and CRS).\nfetch_feature_layer : str, optional\n    Layer of the feature file; empty reads the first.\nlinear_feature_fetch_width : float, optional\n    Full strip width in metres; required for a line or two points.\nlinear_feature_fetch_end_buffer : float, optional\n    Length beyond each axis end in metres (all sides for a polygon);\n    negative means 10 cells.\nrotate_after_fetch : bool, optional\n    With ``fetch_from_linear_feature``: True (default) returns the strip in\n    the oblique frame; False returns the frame's WGS84 envelope in UTM, as a\n    plain fetch.\nsource_resolution_metres : float, optional\n    Native resolution (m) to fetch from a source that offers several (for\n    example 1, 2 or 10 for ``arctic_arcticdem``); 0 (default) uses the\n    source's default. Refused for a source that does not offer it.\nsurface_model_choice : {\"source_default\", \"dtm\", \"dsm\"}, optional\n    Terrain (DTM) or surface (DSM) model. ``source_default`` takes the DTM\n    where the source has one. Asking for a model the source lacks raises\n    ``RuntimeError``; the Copernicus sources are DSMs only.\nsource_collection_choice : str, optional\n    ``gb_sct_lidar`` only: ``latest`` (default) uses the newest collection\n    with tiles in the area (a warning names older ones that also cover it);\n    a collection label (``phase-1`` ... ``phase-6``,\n    ``national-lidar-programme``) uses that one. Collections are never mixed.\nmax_output_pixels : int, optional\n    Largest output grid (cells) allowed, checked before any download; for\n    the WCS sources the native cells requested are counted too.\nmax_download_megabytes : float, optional\n    Largest download allowed (MB): an estimate checked before the fetch,\n    and a running count that stops the transfer where lsdtt3 does the HTTP.\nmax_tiles : int, optional\n    Largest number of tiles, source files or service requests allowed.\nrequest_delay_milliseconds : int, optional\n    Pause between requests to tile services (ms).\nrun_fetched_nodata_fill : bool, optional\n    Fill the fetched DEM's nodata voids (GEM-15's water bodies and salt\n    pans, lidar gaps) from a second DEM fetched over the same area, as\n    lsdtt-fetch-raster does, with the same routine. Default False. The sea is\n    never filled, and no valid cell is removed for its elevation. A secondary\n    that cannot be fetched raises ``RuntimeError``.\nnodata_fill_secondary_source : str, optional\n    The ``source`` the voids are filled from (default ``cop30_aws``,\n    Copernicus GLO-30: keyless, global, EGM2008 like GEM-15).\nnodata_fill_method_choice : str, optional\n    ``delta_surface`` (default: the secondary's shape, offset to meet the DEM\n    at each void's rim; see :func:`fill_raster_voids`), ``secondary_direct``,\n    ``laplacian``, ``iterative_weighted_average`` or ``flat_minimum``.\nnodata_fill_scope_choice : {\"all\", \"interior\"}, optional\n    ``all`` (default) fills voids touching the DEM edge too (a river leaving\n    the area); ``interior`` only voids not joined to the edge.\nnodata_fill_sea_tolerance_metres : float, optional\n    The about-0 m sea rule (default 0.5): void cells joined to the edge where\n    the secondary is nodata or within this of 0 m are sea. Used when neither\n    ``sea_mask_fname`` nor ``nodata_fill_min_elevation`` is given; a\n    ``UserWarning`` says when it found sea.\nnodata_fill_min_elevation : float, optional\n    When not -9999 (the default, off): void cells joined to the edge where\n    the secondary is nodata or below this (m) are sea, in place of the\n    about-0 m rule.\nsea_mask_fname, sea_mask_layer, sea_mask_side_choice, sea_mask_max_distance_metres : optional\n    A coastline or sea polygon file (any OGR format and CRS): void cells on\n    its sea side are sea and every other void is filled, whatever its\n    elevation. Valid cells of the DEM are not changed. As\n    lsdtt-fetch-raster.\nnodata_fill_allow_datum_mismatch : bool, optional\n    Fill even when the two sources' vertical datums differ (default False:\n    refused).\nnodata_fill_max_iter : int, optional\n    Iteration cap of the fill's solves (default 10000).\n\nWhen a fetch fails, the source's link is checked as in lsdtt-fetch-raster: a\nlink that fails while other hosts answer raises ``RuntimeError`` with \"the\ndownload link for this data product does not appear to be working, please\ncheck with the provider\" and what was being downloaded. See\n:func:`run_source_link_check`.\n\nReturns\n-------\nRaster\n    A projected raster of elevation (m): UTM (or ``target_epsg``), or the\n    oblique frame. Network, GDAL, and invalid-request failures (including\n    an area outside the source's coverage or over a size limit) raise\n    ``RuntimeError``; an inconsistent combination of arguments raises\n    ``ValueError``.\n\nAuthors\n-------\nB. Gailleton\nS. M. Mudd",
       "members": [],
       "signatures": [
         {
-          "definition": "def fetch_dem(west: float = \\0, south: float = \\1, east: float = \\2, north: float = \\3, source: str = \\4, target_epsg: int = \\5, grid_spacing: float | None = \\6, resampling: str = \\7, nodata_value: float = \\8, size_pixels: int = \\9, cache_dir: str = \\10, ot_dem_type: str = \\11, pc_collection: str = \\12, pc_asset: str = \\13, http_timeout_seconds: int = \\14, http_connect_timeout_seconds: int = \\15, http_max_retry: int = \\16, frame: object | None = \\17, fetch_from_linear_feature: bool = \\18, fetch_feature_fname: str = \\19, fetch_feature_layer: str = \\20, linear_feature_fetch_width: float = \\21, linear_feature_fetch_end_buffer: float = \\22, rotate_after_fetch: bool = \\23, source_resolution_metres: float = \\24, surface_model_choice: str = \\25, source_collection_choice: str = \\26, max_output_pixels: int = \\27, max_download_megabytes: float = \\28, max_tiles: int = \\29, request_delay_milliseconds: int = \\30) -> lsdtt3.Raster",
+          "definition": "def fetch_dem(west: float = \\0, south: float = \\1, east: float = \\2, north: float = \\3, source: str = \\4, target_epsg: int = \\5, grid_spacing: float | None = \\6, resampling: str = \\7, nodata_value: float = \\8, size_pixels: int = \\9, cache_dir: str = \\10, ot_dem_type: str = \\11, pc_collection: str = \\12, pc_asset: str = \\13, http_timeout_seconds: int = \\14, http_connect_timeout_seconds: int = \\15, http_max_retry: int = \\16, frame: object | None = \\17, fetch_from_linear_feature: bool = \\18, fetch_feature_fname: str = \\19, fetch_feature_layer: str = \\20, linear_feature_fetch_width: float = \\21, linear_feature_fetch_end_buffer: float = \\22, rotate_after_fetch: bool = \\23, source_resolution_metres: float = \\24, surface_model_choice: str = \\25, source_collection_choice: str = \\26, max_output_pixels: int = \\27, max_download_megabytes: float = \\28, max_tiles: int = \\29, request_delay_milliseconds: int = \\30, run_fetched_nodata_fill: bool = \\31, nodata_fill_secondary_source: str = \\32, nodata_fill_method_choice: str = \\33, nodata_fill_scope_choice: str = \\34, nodata_fill_sea_tolerance_metres: float = \\35, nodata_fill_min_elevation: float = \\36, sea_mask_fname: str = \\37, sea_mask_layer: str = \\38, sea_mask_side_choice: str = \\39, sea_mask_max_distance_metres: float = \\40, nodata_fill_allow_datum_mismatch: bool = \\41, nodata_fill_max_iter: int = \\42) -> lsdtt3.Raster",
           "defaults": [
             "nan",
             "nan",
@@ -7000,7 +7116,19 @@
             250000000,
             2048.0,
             256,
-            200
+            200,
+            false,
+            "cop30_aws",
+            "delta_surface",
+            "all",
+            0.5,
+            -9999.0,
+            "",
+            "",
+            "auto",
+            500.0,
+            false,
+            10000
           ]
         }
       ]
@@ -7048,11 +7176,11 @@
     {
       "name": "fetch_river_lines",
       "kind": "function",
-      "doc": "Fetch or read river centrelines for an area and prepare them for burning.\n\nlsdtt-fetch-river-lines, through the same C++ routines, with its parameter\nnames and the same checks: the lines are clipped to the area (plus a buffer),\nnoded, oriented downstream (a direction vote per network) and given a\ntopology. Nothing is written to disk except the download cache.\n\nParameters\n----------\nriver_line_source : str, keyword-only\n    ``local_file`` (any OGR line file) or ``gb_os_open_rivers`` (OS Open\n    Rivers, downloaded keylessly and cached).\nwest, south, east, north : float or None, default=None\n    The area in WGS84 degrees; or give ``bounds_fname``.\nbounds_fname : str, default=\"\"\n    A raster or vector file whose extent is the area (a raster also sets the\n    output CRS and the clip box).\nbounds_layer : str, default=\"\"\n    Layer of a vector ``bounds_fname``; empty for the first.\noutput_epsg : int, default=0\n    Output CRS; 0 is the bounds raster's CRS, else the UTM zone of the area.\nclip_buffer_metres : float, default=-1.0\n    Margin (m) around the area; negative is 5% of the shorter side, at least\n    200 m.\nriver_lines_fname : str, default=\"\"\n    ``local_file``: the line file.\nriver_lines_layer : str, default=\"\"\n    ``local_file``: its layer; empty for the first.\nfeature_class_field_name : str, default=\"\"\n    ``local_file``: field giving the feature class.\ndirection_field_name : str, default=\"\"\n    ``local_file``: field giving the flow direction.\ndirection_field_mapping : str, default=\"\"\n    ``local_file``: values of that field and their meaning, as\n    ``value=1`` (digitised downstream) / ``value=-1`` (upstream) pairs,\n    comma-separated, e.g. ``\"in_direction=1,in_opposite_direction=-1\"``;\n    spaces in a value are written as underscores.\ndigitised_downstream : bool, default=False\n    ``local_file``: the lines are digitised downstream.\nstart_node_field_name : str, default=\"\"\n    ``local_file``: field of the start node id (with ``end_node_field_name``).\nend_node_field_name : str, default=\"\"\n    ``local_file``: field of the end node id.\nculvert_field_name : str, default=\"\"\n    ``local_file``: field flagging culverts.\nriver_feature_classes : str, default=\"river,stream,lake_connector\"\n    Feature classes kept, comma-separated (river, stream, lake_connector,\n    canal, drain, tidal, other).\nnode_snap_tolerance_metres : float, default=-1.0\n    Ends within this distance (m) are one node; negative is 1 m.\nmin_line_length_metres : float, default=0.0\n    Shorter dangling lines are dropped.\ndirection_repair_algorithm_choice : str, default=\"network_outlet\"\n    ``network_outlet`` flips lines against their network's flow; ``none``\n    only flags them.\ngap_bridge_algorithm_choice : str, default=\"none\"\n    ``facing_tips`` joins dangling ends that face each other across a gap.\nmax_gap_length_metres : float, default=25.0\n    Gap bridging: longest road-associated bridge (m).\nmax_nonroad_gap_metres : float, default=30.0\n    Gap bridging: longest bridge not crossing a road (m).\nmax_facing_angle_degrees : float, default=45.0\n    Gap bridging: largest angle between a tip and the bridge.\nmax_heading_misalignment_degrees : float, default=50.0\n    Gap bridging: largest misalignment of the two tips' headings.\nroad_max_facing_angle_degrees : float, default=60.0\n    Gap bridging: facing angle allowed across a road.\ntangent_fit_length_metres : float, default=15.0\n    Gap bridging: length (m) of line used for a tip's heading.\nroad_intersection_tolerance_metres : float, default=10.0\n    Gap bridging: distance (m) within which a bridge crosses a road.\nrequire_mutual_best : bool, default=True\n    Gap bridging: only join tips that are each other's best candidate.\nroad_vector_fname : str, default=\"\"\n    Gap bridging: road centrelines (any OGR line file).\nroad_layer : str, default=\"\"\n    Gap bridging: the roads layer; empty for the first.\nroad_name_field : str, default=\"roadName\"\n    Gap bridging: the roads' name field.\nriver_cache_dir : str, default=\"\"\n    Download cache; empty is the user cache directory.\nhttp_timeout_seconds : int, default=60\n    Download timeout (s).\nhttp_connect_timeout_seconds : int, default=15\n    Connection timeout (s).\nhttp_max_retry : int, default=3\n    Download retries.\n\nReturns\n-------\nRiverLinesResult\n    ``lines``, ``nodes``, ``topology``, ``attribution`` and ``report``.\n\nAuthors\n-------\nB. Gailleton",
+      "doc": "Fetch or read river centrelines for an area and prepare them for burning.\n\nlsdtt-fetch-river-lines, through the same C++ routines, with its parameter\nnames and the same checks: the lines are clipped to the area (plus a buffer),\nnoded, oriented downstream (a direction vote per network) and given a\ntopology. Nothing is written to disk except the download cache.\n\nParameters\n----------\nriver_line_source : str, keyword-only\n    ``local_file`` (any OGR line file) or ``gb_os_open_rivers`` (OS Open\n    Rivers, downloaded keylessly and cached).\nwest, south, east, north : float or None, default=None\n    The area in WGS84 degrees; or give ``bounds_fname``.\nbounds_fname : str, default=\"\"\n    A raster or vector file whose extent is the area (a raster also sets the\n    output CRS and the clip box).\nbounds_layer : str, default=\"\"\n    Layer of a vector ``bounds_fname``; empty for the first.\noutput_epsg : int, default=0\n    Output CRS; 0 is the bounds raster's CRS, else the UTM zone of the area.\nclip_buffer_metres : float, default=-1.0\n    Margin (m) around the area; negative is 5% of the shorter side, at least\n    200 m.\nriver_lines_fname : str, default=\"\"\n    ``local_file``: the line file.\nriver_lines_layer : str, default=\"\"\n    ``local_file``: its layer; empty for the first.\nfeature_class_field_name : str, default=\"\"\n    ``local_file``: field giving the feature class.\ndirection_field_name : str, default=\"\"\n    ``local_file``: field giving the flow direction.\ndirection_field_mapping : str, default=\"\"\n    ``local_file``: values of that field and their meaning, as\n    ``value=1`` (digitised downstream) / ``value=-1`` (upstream) pairs,\n    comma-separated, e.g. ``\"in_direction=1,in_opposite_direction=-1\"``;\n    spaces in a value are written as underscores.\ndigitised_downstream : bool, default=False\n    ``local_file``: the lines are digitised downstream.\nstart_node_field_name : str, default=\"\"\n    ``local_file``: field of the start node id (with ``end_node_field_name``).\nend_node_field_name : str, default=\"\"\n    ``local_file``: field of the end node id.\nculvert_field_name : str, default=\"\"\n    ``local_file``: field flagging culverts.\nriver_feature_classes : str, default=\"river,stream,lake_connector\"\n    Feature classes kept, comma-separated (river, stream, lake_connector,\n    canal, drain, tidal, other).\nnode_snap_tolerance_metres : float, default=-1.0\n    Ends within this distance (m) are one node; negative is 1 m.\nmin_line_length_metres : float, default=0.0\n    Shorter dangling lines are dropped.\ndirection_repair_algorithm_choice : str, default=\"network_outlet\"\n    ``network_outlet`` flips lines against their network's flow; ``none``\n    only flags them.\ngap_bridge_algorithm_choice : str, default=\"none\"\n    ``facing_tips`` joins dangling ends that face each other across a gap.\nmax_gap_length_metres : float, default=25.0\n    Gap bridging: longest road-associated bridge (m).\nmax_nonroad_gap_metres : float, default=30.0\n    Gap bridging: longest bridge not crossing a road (m).\nmax_facing_angle_degrees : float, default=45.0\n    Gap bridging: largest angle between a tip and the bridge.\nmax_heading_misalignment_degrees : float, default=50.0\n    Gap bridging: largest misalignment of the two tips' headings.\nroad_max_facing_angle_degrees : float, default=60.0\n    Gap bridging: facing angle allowed across a road.\ntangent_fit_length_metres : float, default=15.0\n    Gap bridging: length (m) of line used for a tip's heading.\nroad_intersection_tolerance_metres : float, default=10.0\n    Gap bridging: distance (m) within which a bridge crosses a road.\nrequire_mutual_best : bool, default=True\n    Gap bridging: only join tips that are each other's best candidate.\nroad_vector_fname : str, default=\"\"\n    Gap bridging: road centrelines (any OGR line file).\nroad_layer : str, default=\"\"\n    Gap bridging: the roads layer; empty for the first.\nroad_name_field : str, default=\"roadName\"\n    Gap bridging: the roads' name field.\nriver_cache_dir : str, default=\"\"\n    Download cache; empty is the user cache directory.\nhttp_timeout_seconds : int, default=60\n    Download timeout (s).\nhttp_connect_timeout_seconds : int, default=15\n    Connection timeout (s).\nhttp_max_retry : int, default=3\n    Download retries.\nmax_download_megabytes : float, default=2048.0\n    ``gb_os_open_rivers`` only: OS publishes Open Rivers as one national file\n    (about 52 MB), downloaded once into the cache. Its size, from the OS\n    Downloads API listing, is checked against this before the download\n    (``RuntimeError`` if larger; nothing downloaded). 0 disables the check; a\n    cached file is never checked. A failed download is diagnosed as in\n    lsdtt-fetch-river-lines: a link that fails while other hosts answer gives\n    \"the download link for this data product does not appear to be working,\n    please check with the provider\".\n\nReturns\n-------\nRiverLinesResult\n    ``lines``, ``nodes``, ``topology``, ``attribution`` and ``report``.\n\nAuthors\n-------\nB. Gailleton",
       "members": [],
       "signatures": [
         {
-          "definition": "def fetch_river_lines(*, river_line_source: str, west: float | None = \\0, south: float | None = \\1, east: float | None = \\2, north: float | None = \\3, bounds_fname: str = \\4, bounds_layer: str = \\5, output_epsg: int = \\6, clip_buffer_metres: float = \\7, river_lines_fname: str = \\8, river_lines_layer: str = \\9, feature_class_field_name: str = \\10, direction_field_name: str = \\11, direction_field_mapping: str = \\12, digitised_downstream: bool = \\13, start_node_field_name: str = \\14, end_node_field_name: str = \\15, culvert_field_name: str = \\16, river_feature_classes: str = \\17, node_snap_tolerance_metres: float = \\18, min_line_length_metres: float = \\19, direction_repair_algorithm_choice: str = \\20, gap_bridge_algorithm_choice: str = \\21, max_gap_length_metres: float = \\22, max_nonroad_gap_metres: float = \\23, max_facing_angle_degrees: float = \\24, max_heading_misalignment_degrees: float = \\25, road_max_facing_angle_degrees: float = \\26, tangent_fit_length_metres: float = \\27, road_intersection_tolerance_metres: float = \\28, require_mutual_best: bool = \\29, road_vector_fname: str = \\30, road_layer: str = \\31, road_name_field: str = \\32, river_cache_dir: str = \\33, http_timeout_seconds: int = \\34, http_connect_timeout_seconds: int = \\35, http_max_retry: int = \\36) -> lsdtt3.RiverLinesResult",
+          "definition": "def fetch_river_lines(*, river_line_source: str, west: float | None = \\0, south: float | None = \\1, east: float | None = \\2, north: float | None = \\3, bounds_fname: str = \\4, bounds_layer: str = \\5, output_epsg: int = \\6, clip_buffer_metres: float = \\7, river_lines_fname: str = \\8, river_lines_layer: str = \\9, feature_class_field_name: str = \\10, direction_field_name: str = \\11, direction_field_mapping: str = \\12, digitised_downstream: bool = \\13, start_node_field_name: str = \\14, end_node_field_name: str = \\15, culvert_field_name: str = \\16, river_feature_classes: str = \\17, node_snap_tolerance_metres: float = \\18, min_line_length_metres: float = \\19, direction_repair_algorithm_choice: str = \\20, gap_bridge_algorithm_choice: str = \\21, max_gap_length_metres: float = \\22, max_nonroad_gap_metres: float = \\23, max_facing_angle_degrees: float = \\24, max_heading_misalignment_degrees: float = \\25, road_max_facing_angle_degrees: float = \\26, tangent_fit_length_metres: float = \\27, road_intersection_tolerance_metres: float = \\28, require_mutual_best: bool = \\29, road_vector_fname: str = \\30, road_layer: str = \\31, road_name_field: str = \\32, river_cache_dir: str = \\33, http_timeout_seconds: int = \\34, http_connect_timeout_seconds: int = \\35, http_max_retry: int = \\36, max_download_megabytes: float = \\37) -> lsdtt3.RiverLinesResult",
           "defaults": [
             null,
             null,
@@ -7090,7 +7218,8 @@
             "",
             60,
             15,
-            3
+            3,
+            2048.0
           ]
         }
       ]
@@ -7229,6 +7358,32 @@
             9.999999747378752e-05,
             0,
             "binary"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fill_raster_voids",
+      "kind": "function",
+      "doc": "Fill the nodata voids of a DEM, optionally from a second DEM.\n\nThe fill stage of lsdtt-raster-preprocessing (``interior_nodata_method:\nfill``), through the same C++ routine (``fill_raster_voids``) and with its\nparameter names. The sea is never filled, and land below sea level is never\nremoved: see the \"Filling holes in a DEM\" page of the documentation.\n\nParameters\n----------\nraster : Raster\n    The DEM to fill (the primary).\nsecondary : Raster, str or None, default=None\n    A second DEM to fill from: a Raster (for example from :func:`fetch_dem`)\n    or a raster file path. Any CRS and cell size: it is warped onto the\n    primary's grid in memory with ``resampling_method``, and cells whose\n    kernel touches its nodata or edge are not used, so give it a margin\n    beyond the primary. Needed by ``delta_surface``, ``secondary_direct`` and\n    scope ``all``. Both DEMs must be on the same vertical datum (this is not\n    checked for in-memory rasters).\nnodata_fill_method_choice : str, keyword-only, default=\"laplacian\"\n    ``laplacian`` (a smooth membrane from each void's rim),\n    ``iterative_weighted_average``, ``delta_surface`` (the secondary's shape,\n    offset by the primary - secondary difference measured on a 2-pixel ring\n    round each void, with 3-MAD outliers in a moving 500 m window rejected,\n    and interpolated across the void; after Grohman, Kroenung and Strebeck,\n    2006), ``secondary_direct`` (the secondary pasted in), or\n    ``flat_minimum`` (each void at its lowest rim elevation). With\n    ``delta_surface`` and ``secondary_direct``, interior voids the secondary\n    also misses are filled by ``laplacian``.\nnodata_fill_scope_choice : {\"interior\", \"all\"}, keyword-only, default=\"interior\"\n    ``interior``: only voids not joined to the raster edge through nodata.\n    ``all``: voids touching the edge too (a river leaving the DEM); needs\n    ``delta_surface`` or ``secondary_direct`` and a secondary.\nnodata_fill_sea_tolerance_metres : float, keyword-only, default=0.5\n    The about-0 m sea rule, used when neither ``sea_mask_fname`` nor\n    ``nodata_fill_min_elevation`` is given: a void cell joined to the edge\n    where the secondary is nodata or within this of 0 m is sea.\nnodata_fill_min_elevation : float, keyword-only, default=-9999.0\n    When not -9999: a void cell joined to the edge where the secondary is\n    nodata or below this elevation (m) is sea, in place of the about-0 m\n    rule. Ignored (with a warning) when ``sea_mask_fname`` is given.\nsea_mask_fname : str, keyword-only, default=\"\"\n    A coastline or sea (or land) polygon file, any OGR format and CRS: void\n    cells on its sea side are sea and every other void is filled, whatever\n    its elevation.\nsea_mask_layer : str, keyword-only, default=\"\"\n    Layer of ``sea_mask_fname``; empty for the first.\nsea_mask_side_choice : str, keyword-only, default=\"auto\"\n    ``auto``, ``sea_inside``, ``land_inside``, ``sea_left`` or ``sea_right``,\n    as lsdtt-raster-preprocessing.\nsea_mask_max_distance_metres : float, keyword-only, default=500.0\n    Lines only: after a leak, the sea side within this distance (m).\nresampling_method : str, keyword-only, default=\"cubic\"\n    GDAL resampling of the secondary onto the primary grid.\nnodata_fill_allow_datum_mismatch : bool, keyword-only, default=False\n    Fill even when a secondary file's LSDTT_VERTICAL_DATUM differs from the\n    primary's.\nnodata_fill_max_iter : int, keyword-only, default=10000\n    Iteration cap of the solves (positive).\nn_threads : int, keyword-only, default=0\n    OpenMP threads; 0 uses all.\n\nReturns\n-------\nVoidFillResult\n    ``filled`` (the filled Raster), ``code`` (what was done per cell), the\n    counts and percentages, and ``provenance``. Warnings (the datum\n    assumption, a void with no secondary) are issued as ``UserWarning``.\n    Inconsistent options raise ``ValueError``; a failed fill raises\n    ``RuntimeError``.\n\nAuthors\n-------\nB. Gailleton",
+      "members": [],
+      "signatures": [
+        {
+          "definition": "def fill_raster_voids(raster: lsdtt3.Raster, secondary: object | None = \\0, *, nodata_fill_method_choice: str = \\1, nodata_fill_scope_choice: str = \\2, nodata_fill_sea_tolerance_metres: float = \\3, nodata_fill_min_elevation: float = \\4, sea_mask_fname: str = \\5, sea_mask_layer: str = \\6, sea_mask_side_choice: str = \\7, sea_mask_max_distance_metres: float = \\8, resampling_method: str = \\9, nodata_fill_allow_datum_mismatch: bool = \\10, nodata_fill_max_iter: int = \\11, n_threads: int = \\12) -> lsdtt3.VoidFillResult",
+          "defaults": [
+            null,
+            "laplacian",
+            "interior",
+            0.5,
+            -9999.0,
+            "",
+            "",
+            "auto",
+            500.0,
+            "cubic",
+            false,
+            10000,
+            0
           ]
         }
       ]
@@ -8596,6 +8751,21 @@
             50,
             1,
             null
+          ]
+        }
+      ]
+    },
+    {
+      "name": "run_source_link_check",
+      "kind": "function",
+      "doc": "Check that each download link a fetch tool uses still works.\n\nThe ``run_source_link_check`` of the fetch CLIs, through the same probes: one\nsmall keyless request per link (and, when it fails, a few well-known\nreference hosts). Downloads no data and needs no area.\n\nParameters\n----------\ntool : str, default=\"fetch_raster\"\n    ``fetch_raster`` (every DEM source, or only ``dem_source``),\n    ``fetch_lithology`` (the Macrostrat tiles and API),\n    ``fetch_erosion_rates`` (the OCTOPUS WFS) or ``fetch_river_lines`` (the OS\n    Downloads API for Open Rivers).\ndem_source : str, default=\"\"\n    ``fetch_raster`` only: check this source alone.\n\nReturns\n-------\nlist of dict\n    One dict per link: ``source``, ``url`` (query masked), ``outcome``\n    (``fine``; ``stale``: the link fails while other hosts answer, so the\n    provider has moved or removed the data; ``offline``: no host answered;\n    ``not_judged``: HTTP 401, 403, 407 or 429), ``http_status``,\n    ``milliseconds``, ``reason`` and ``reference_host_answered``.\n    ``pandas.DataFrame(rows)`` makes a table. An unknown ``tool`` or\n    ``dem_source`` raises ``ValueError``.\n\nAuthors\n-------\nB. Gailleton",
+      "members": [],
+      "signatures": [
+        {
+          "definition": "def run_source_link_check(tool: str = \\0, dem_source: str = \\1) -> list",
+          "defaults": [
+            "fetch_raster",
+            ""
           ]
         }
       ]

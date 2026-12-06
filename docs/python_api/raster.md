@@ -283,7 +283,7 @@ edge (see ``RasterMeta``). Typical round trip::
     out = lsdtt3.Raster.from_numpy(z * 2, dem.mask_numpy(), dem.metadata)
     out.write("doubled.tif")
 
-Not constructible directly; create one with ``Raster.from_numpy()`` or ``Raster.read()``. It is also returned by ``add()``, ``add_uniform_noise()``, ``aspect()``, ``breach_depressions()`` and 286 more.
+Not constructible directly; create one with ``Raster.from_numpy()`` or ``Raster.read()``. It is also returned by ``add()``, ``add_uniform_noise()``, ``aspect()``, ``breach_depressions()`` and 288 more.
 
 Attributes
 ----------
@@ -1142,6 +1142,136 @@ Signed distance (m) from the baseline (sign gives the side).
 #### `table`
 
 One row per along-axis bin: along_axis_centre (m), n_pixels, mean, and percentile columns p0, p5, ..., p100 (5% steps).
+
+---
+
+## `VoidFillResult`
+
+Result of :func:`fill_raster_voids` (and the fill stage of
+lsdtt-fetch-raster / lsdtt-raster-preprocessing): the filled raster, what was
+done to each cell, and the counts.
+
+Returned by ``fill_raster_voids()``; not constructible directly.
+
+Attributes
+----------
+code : Raster
+    What the fill did per cell, as a Raster (nodata 255): 0 valid in the input, 1 filled by laplacian or iterative_weighted_average, 2 secondary + delta (delta_surface), 3 secondary pasted in (secondary_direct), 4 left nodata, 5 flat_minimum, 6 sea.
+filled : Raster
+    The filled raster (a new Raster).
+filled_percent : float
+    Filled cells as a percentage of the voids.
+left_percent : float
+    Cells left nodata as a percentage of the voids.
+n_filled_algorithmic : int
+    Cells filled by laplacian or iterative_weighted_average (code 1).
+n_filled_secondary : int
+    Cells filled from the secondary (codes 2 and 3).
+n_flat_minimum : int
+    Cells filled by flat_minimum (code 5).
+n_left : int
+    Void cells left nodata (code 4).
+n_rim_rejected : int
+    delta_surface: rim cells whose delta was rejected as an outlier (solved for, not fixed).
+n_sea : int
+    Void cells classed as sea and left nodata (code 6).
+n_void : int
+    Nodata cells in the input.
+notes : list[str]
+    Information lines (the sea vector read, and the side used).
+provenance : dict
+    The LSDTT_NODATA_FILL_* metadata items the CLIs write, as a dict.
+rim_delta_median : float
+    delta_surface: median of the accepted rim deltas (primary - secondary, m).
+sea_percent : float
+    Sea cells as a percentage of the voids.
+solver_iterations : int
+    Conjugate-gradient iterations of the main solve.
+summary : str
+    One-line summary, as the CLIs print.
+void_percent : float
+    Voids as a percentage of all cells.
+
+Authors
+-------
+B. Gailleton
+
+### Members
+
+#### `code`
+
+What the fill did per cell, as a Raster (nodata 255): 0 valid in the input,
+1 filled by laplacian or iterative_weighted_average, 2 secondary + delta
+(delta_surface), 3 secondary pasted in (secondary_direct), 4 left nodata,
+5 flat_minimum, 6 sea.
+
+#### `filled`
+
+The filled raster (a new Raster).
+
+#### `filled_percent`
+
+Filled cells as a percentage of the voids.
+
+#### `left_percent`
+
+Cells left nodata as a percentage of the voids.
+
+#### `n_filled_algorithmic`
+
+Cells filled by laplacian or iterative_weighted_average (code 1).
+
+#### `n_filled_secondary`
+
+Cells filled from the secondary (codes 2 and 3).
+
+#### `n_flat_minimum`
+
+Cells filled by flat_minimum (code 5).
+
+#### `n_left`
+
+Void cells left nodata (code 4).
+
+#### `n_rim_rejected`
+
+delta_surface: rim cells whose delta was rejected as an outlier (solved for, not fixed).
+
+#### `n_sea`
+
+Void cells classed as sea and left nodata (code 6).
+
+#### `n_void`
+
+Nodata cells in the input.
+
+#### `notes`
+
+Information lines (the sea vector read, and the side used).
+
+#### `provenance`
+
+The LSDTT_NODATA_FILL_* metadata items the CLIs write, as a dict.
+
+#### `rim_delta_median`
+
+delta_surface: median of the accepted rim deltas (primary - secondary, m).
+
+#### `sea_percent`
+
+Sea cells as a percentage of the voids.
+
+#### `solver_iterations`
+
+Conjugate-gradient iterations of the main solve.
+
+#### `summary`
+
+One-line summary, as the CLIs print.
+
+#### `void_percent`
+
+Voids as a percentage of all cells.
 
 ---
 
@@ -2316,6 +2446,89 @@ B. Gailleton
 ```python
 def fill_pits_with_sinks(raster: lsdtt3.Raster, sinks: lsdtt3.Raster, min_slope: float = 9.999999747378752e-05, n_threads: int = 0, priority_flood_backend: str = 'binary') -> lsdtt3.Raster
 def fill_pits_with_sinks(raster: lsdtt3.Raster, sinks: object, min_slope: float = 9.999999747378752e-05, n_threads: int = 0, priority_flood_backend: str = 'binary') -> lsdtt3.Raster
+```
+
+---
+
+## `fill_raster_voids`
+
+Fill the nodata voids of a DEM, optionally from a second DEM.
+
+The fill stage of lsdtt-raster-preprocessing (``interior_nodata_method:
+fill``), through the same C++ routine (``fill_raster_voids``) and with its
+parameter names. The sea is never filled, and land below sea level is never
+removed: see the "Filling holes in a DEM" page of the documentation.
+
+Parameters
+----------
+raster : Raster
+    The DEM to fill (the primary).
+secondary : Raster, str or None, default=None
+    A second DEM to fill from: a Raster (for example from :func:`fetch_dem`)
+    or a raster file path. Any CRS and cell size: it is warped onto the
+    primary's grid in memory with ``resampling_method``, and cells whose
+    kernel touches its nodata or edge are not used, so give it a margin
+    beyond the primary. Needed by ``delta_surface``, ``secondary_direct`` and
+    scope ``all``. Both DEMs must be on the same vertical datum (this is not
+    checked for in-memory rasters).
+nodata_fill_method_choice : str, keyword-only, default="laplacian"
+    ``laplacian`` (a smooth membrane from each void's rim),
+    ``iterative_weighted_average``, ``delta_surface`` (the secondary's shape,
+    offset by the primary - secondary difference measured on a 2-pixel ring
+    round each void, with 3-MAD outliers in a moving 500 m window rejected,
+    and interpolated across the void; after Grohman, Kroenung and Strebeck,
+    2006), ``secondary_direct`` (the secondary pasted in), or
+    ``flat_minimum`` (each void at its lowest rim elevation). With
+    ``delta_surface`` and ``secondary_direct``, interior voids the secondary
+    also misses are filled by ``laplacian``.
+nodata_fill_scope_choice : {"interior", "all"}, keyword-only, default="interior"
+    ``interior``: only voids not joined to the raster edge through nodata.
+    ``all``: voids touching the edge too (a river leaving the DEM); needs
+    ``delta_surface`` or ``secondary_direct`` and a secondary.
+nodata_fill_sea_tolerance_metres : float, keyword-only, default=0.5
+    The about-0 m sea rule, used when neither ``sea_mask_fname`` nor
+    ``nodata_fill_min_elevation`` is given: a void cell joined to the edge
+    where the secondary is nodata or within this of 0 m is sea.
+nodata_fill_min_elevation : float, keyword-only, default=-9999.0
+    When not -9999: a void cell joined to the edge where the secondary is
+    nodata or below this elevation (m) is sea, in place of the about-0 m
+    rule. Ignored (with a warning) when ``sea_mask_fname`` is given.
+sea_mask_fname : str, keyword-only, default=""
+    A coastline or sea (or land) polygon file, any OGR format and CRS: void
+    cells on its sea side are sea and every other void is filled, whatever
+    its elevation.
+sea_mask_layer : str, keyword-only, default=""
+    Layer of ``sea_mask_fname``; empty for the first.
+sea_mask_side_choice : str, keyword-only, default="auto"
+    ``auto``, ``sea_inside``, ``land_inside``, ``sea_left`` or ``sea_right``,
+    as lsdtt-raster-preprocessing.
+sea_mask_max_distance_metres : float, keyword-only, default=500.0
+    Lines only: after a leak, the sea side within this distance (m).
+resampling_method : str, keyword-only, default="cubic"
+    GDAL resampling of the secondary onto the primary grid.
+nodata_fill_allow_datum_mismatch : bool, keyword-only, default=False
+    Fill even when a secondary file's LSDTT_VERTICAL_DATUM differs from the
+    primary's.
+nodata_fill_max_iter : int, keyword-only, default=10000
+    Iteration cap of the solves (positive).
+n_threads : int, keyword-only, default=0
+    OpenMP threads; 0 uses all.
+
+Returns
+-------
+VoidFillResult
+    ``filled`` (the filled Raster), ``code`` (what was done per cell), the
+    counts and percentages, and ``provenance``. Warnings (the datum
+    assumption, a void with no secondary) are issued as ``UserWarning``.
+    Inconsistent options raise ``ValueError``; a failed fill raises
+    ``RuntimeError``.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def fill_raster_voids(raster: lsdtt3.Raster, secondary: object | None = None, *, nodata_fill_method_choice: str = 'laplacian', nodata_fill_scope_choice: str = 'interior', nodata_fill_sea_tolerance_metres: float = 0.5, nodata_fill_min_elevation: float = -9999.0, sea_mask_fname: str = '', sea_mask_layer: str = '', sea_mask_side_choice: str = 'auto', sea_mask_max_distance_metres: float = 500.0, resampling_method: str = 'cubic', nodata_fill_allow_datum_mismatch: bool = False, nodata_fill_max_iter: int = 10000, n_threads: int = 0) -> lsdtt3.VoidFillResult
 ```
 
 ---
