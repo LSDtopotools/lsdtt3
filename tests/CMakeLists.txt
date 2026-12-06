@@ -7178,6 +7178,19 @@ add_test(NAME unit_cosmo_raster_axis_order COMMAND lsdtt-test-cosmo-raster-axis-
 lsdtt_set_tests_properties(unit_cosmo_raster_axis_order PROPERTIES
     LABELS "cosmo")
 
+# Cosmogenic sand-storage tracer, Stage 0 (detectability): the per-pathway
+# closed forms equal lsdtt_crn_particle for every non-emulator muon scheme, the
+# inversion round-trips, the two-isotope island lines meet at saturation, and
+# stone / lsdn / CRONUS-emulator site production behaves as each scheme says.
+# Plan: docs/plan_docs/plan_cosmo_storage_tracer.md, tests T-V1 to T-V1c.
+add_executable(lsdtt-test-cosmo-storage-detectability cpp/test_cosmo_storage_detectability.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-detectability PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_detectability
+         COMMAND lsdtt-test-cosmo-storage-detectability
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_detectability PROPERTIES
+    LABELS "cosmo")
+
 # Stage 11: four-cardinal centred-difference gradient shared by the
 # vertical-units check and the LEM timestep diagnosis (C18).
 add_executable(lsdtt-test-raster-central-difference cpp/test_raster_central_difference.cpp)
@@ -12016,6 +12029,29 @@ add_test(NAME smoke_cosmo_landslides_help COMMAND lsdtt-cosmo-landslides -h)
 lsdtt_set_tests_properties(smoke_cosmo_landslides_help PROPERTIES
     LABELS "cli;landslide"
     PASS_REGULAR_EXPRESSION "long_term_erosion_rate_mm_kyr")
+
+# lsdtt-cosmo-storage (experimental, held out of the wheel and the CLI
+# reference: tools/experimental_clis.txt). Help renders, and a small Stage 0
+# detectability run over the four production choices writes its CSVs with no
+# inversion failures. The numbers are tested at library level in
+# unit_cosmo_storage_detectability.
+add_test(NAME smoke_cosmo_storage_help COMMAND lsdtt-cosmo-storage -h)
+lsdtt_set_tests_properties(smoke_cosmo_storage_help PROPERTIES
+    LABELS "cli;cosmo"
+    PASS_REGULAR_EXPRESSION "store_elevation_drops_metres")
+
+add_lsdtt_cli_smoke_test(
+    smoke_cosmo_storage_detectability
+    lsdtt-cosmo-storage
+    cosmo_storage_detectability.param.in
+    cstore_detectability_storage.csv
+    --stdout-contains "lsdn + cronusEmulatorLSDn"
+    --stdout-contains "0 inversion failures"
+    --expect-file-contains "cstore_detectability_storage.csv:detectable_ratio_C14_Be10"
+    --expect-file-contains "cstore_detectability_summary.csv:crossover_C14_Be10_mm_kyr"
+)
+lsdtt_set_tests_properties(smoke_cosmo_storage_detectability
+    PROPERTIES LABELS "cli;cosmo")
 
 # End-to-end on the tiny fixture: an event is placed and the inventory written.
 add_lsdtt_cli_smoke_test(

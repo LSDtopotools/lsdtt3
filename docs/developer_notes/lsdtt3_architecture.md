@@ -42,6 +42,7 @@ lsdtt3/
 │   ├── lsdtt-cosmo-column-tool.cpp
 │   ├── lsdtt-cosmo-landslides.cpp
 │   ├── lsdtt-cosmo-prediction.cpp
+│   ├── lsdtt-cosmo-storage.cpp
 │   ├── lsdtt-cosmo-tool.cpp
 │   ├── lsdtt-cross-sections.cpp
 │   ├── lsdtt-distributed-hydrology.cpp
@@ -122,7 +123,7 @@ lsdtt3/
 ├── src/
 │   ├── core/
 │   │   ├── lsdtt_types.hpp                  — all lightweight shared primitive types (see below)
-│   │   ├── lsdtt_raster_meta.hpp            — metadata struct + CRS validation
+│   │   ├── lsdtt_raster_meta.hpp/.cpp       — metadata struct; CRS methods in the .cpp (no GDAL in the header)
 │   │   ├── lsdtt_raster_base.hpp/.cpp       — abstract raster dispatch interface
 │   │   ├── lsdtt_raster_result.hpp          — plain data-transfer struct for rasters returned by core-layer engines
 │   │   ├── lsdtt_gdal_init.hpp/.cpp         — one-time GDAL/PROJ init and data pinning
@@ -141,7 +142,6 @@ lsdtt3/
 │   │   ├── lsdtt_junction_network_base.hpp  — abstract channel network interface + lsdtt_junction_network_options
 │   │   ├── lsdtt_flow_base.hpp              — abstract D8 flow interface + lsdtt_flowinfo_options
 │   │   ├── lsdtt_hydraulic_base.hpp         — abstract graph-based hydraulic routing interface + lsdtt_hydraulic_options
-│   │   ├── lsdtt_raster_meta.hpp/.cpp       — raster metadata; CRS methods in the .cpp
 │   │   ├── lsdtt_crs_suggest.hpp/.cpp       — CRS inspection and projection recommendation
 │   │   ├── lsdtt_raster_reproject.hpp/.cpp  — CRS reprojection
 │   │   ├── lsdtt_raster_warp.hpp/.cpp       — GDAL warp helpers
@@ -319,6 +319,7 @@ lsdtt3/
 │   │   ├── lsdtt_least_cost_path.hpp/.cpp                    — least-cost path computation
 │   │   ├── lsdtt_cosmo_raster_cpu.hpp/.cpp                   — raster CRN: production, SS/step-change concentration, flow accumulation
 │   │   ├── lsdtt_cosmo_site_cpu.hpp/.cpp                     — single-site CRN calculations
+│   │   ├── lsdtt_cosmo_storage_detectability_cpu.hpp/.cpp    — storage-tracer Stage 0 detectability
 │   │   ├── lsdtt_crn_parameters.hpp/.cpp                     — Stone 2000 scaling, muon schemes, ERA40/palaeomagnetic correction
 │   │   ├── lsdtt_crn_column.hpp/.cpp                         — 1-D transient CRN column simulation
 │   │   ├── lsdtt_crn_particle.hpp                            — header-only: SS and transient nuclide concentration particle
@@ -416,7 +417,7 @@ the utility-layer numerical functions.
 modules by subsystem so you can find your way around; they are not maintained
 line-by-line against the build. To see exactly what is compiled, read
 `LSDTT3_CORE_SOURCES`, `LSDTT3_UTILS_SOURCES` and `LSDTT3_CPU_SOURCES` in
-`CMakeLists.txt`. At the time of writing (2026-11-23) that is 34 core, 11 utils and 173 CPU
+`CMakeLists.txt`. At the time of writing (2026-12-06) that is 35 core, 12 utils and 181 CPU
 translation units, plus `lsdtt_chi_ksn_inversion_cpu` when Eigen3 is found.
 
 
@@ -462,7 +463,7 @@ raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 *Lithology and erodibility*: `lsdtt_lithology_channel_stats_cpu`, `lsdtt_lithology_relative_erodibility_cpu`, `lsdtt_erodibility_calibration_cpu` (the lithology-map reader, `lsdtt_lithology_map_cpu`, is listed under landscape evolution)
 
 
-*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
+*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_cosmo_storage_detectability_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
 
 
 *Landslides*: `lsdtt_landslide_crn_cpu`, `lsdtt_landslide_event_cpu`, `lsdtt_landslide_placement_cpu`, `lsdtt_landslide_size_cpu`
@@ -635,7 +636,8 @@ real hardware. There is no `lsdtt_raster_gpu`; `lsdtt_backend_factory.cpp`
 includes such a header under `#ifdef LSDTT_GPU_ENABLED`, a macro CMake never
 defines. See [`gpu_compute.md`](gpu_compute.md) for what is actually built.
 
-**`src/utils/`** — header-only utilities with no backend dependency.
+**`src/utils/`** — backend-neutral numerics with no raster or GDAL dependency:
+the `lsdtt3_utils` static library plus header-only helpers.
 
 **Abstract interface pattern:**
 ```
@@ -1233,6 +1235,14 @@ Current CLI programs are:
   Cosmogenic nuclide analysis for earthquake-triggered landslides. Models CRN 
   concentration in landslide samples accounting for burial, incomplete exhumation, 
   and depth-integrated production. Supports ensemble models for undated samples.
+
+- **`lsdtt-cosmo-storage.cpp`** *(experimental; held out of the wheel and the
+  CLI reference by `tools/experimental_clis.txt`)*  
+  Cosmogenic nuclides in sand stored in valley deposits. One mode so far,
+  `detectability`: idealised single-site storage, step-change and landslide
+  histories, reported as concentrations, C-14/Be-10 and Al-26/Be-10 ratios,
+  apparent erosion rates and detectability flags. Uses
+  `lsdtt_cosmo_storage_detectability_cpu`.
 
 - **`lsdtt-basin-surface-metrics.cpp`**  
   Per-basin surface metrics extraction. Computes hillshade, relief, roughness, 

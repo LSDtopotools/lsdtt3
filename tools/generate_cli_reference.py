@@ -54,9 +54,32 @@ def expected_page(source: pathlib.Path, docs_dir: pathlib.Path) -> pathlib.Path:
     return docs_dir / f"cli_reference_{suffix}.md"
 
 
-def validate_inventory(cli_dir: pathlib.Path, docs_dir: pathlib.Path) -> list[pathlib.Path]:
-    sources = sorted(cli_dir.glob("lsdtt-*.cpp"), key=lambda path: path.name)
+def experimental_clis(root: pathlib.Path) -> set:
+    """Names in tools/experimental_clis.txt: CLIs held out of the reference
+    (and the wheel) until their algorithms are final."""
+    path = root / "tools" / "experimental_clis.txt"
+    if not path.is_file():
+        return set()
+    names = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        entry = line.split("#", 1)[0].strip()
+        if entry:
+            names.add(entry)
+    return names
+
+
+def validate_inventory(cli_dir: pathlib.Path, docs_dir: pathlib.Path,
+                       held_out: set) -> list:
+    all_sources = sorted(cli_dir.glob("lsdtt-*.cpp"), key=lambda path: path.name)
+    unknown = sorted(held_out - {source.stem for source in all_sources})
+    if unknown:
+        fail(f"tools/experimental_clis.txt lists names with no cli/ source: {unknown}")
+    sources = [source for source in all_sources if source.stem not in held_out]
     pages = set(docs_dir.glob("cli_reference_lsdtt_*.md"))
+    for source in all_sources:
+        if source.stem in held_out and expected_page(source, docs_dir) in pages:
+            fail(f"{source.stem} is listed in tools/experimental_clis.txt but has a "
+                 f"reference page; remove it from that file to release it")
     expected = {expected_page(source, docs_dir) for source in sources}
     if pages != expected:
         missing = sorted(str(path) for path in expected - pages)
@@ -193,7 +216,15 @@ def main() -> int:
     bin_dir = args.bin_dir.resolve()
     cli_dir = root / "cli"
     docs_dir = root / "docs" / "cli_reference"
-    sources = validate_inventory(cli_dir, docs_dir)
+    held_out = experimental_clis(root)
+    sources = validate_inventory(cli_dir, docs_dir, held_out)
+
+    # A held-out CLI must really be experimental: a stable tool cannot hide here.
+    for name in sorted(held_out):
+        payload = load_help(bin_dir / name, cli_dir / f"{name}.cpp")
+        if payload["status"] != "experimental":
+            fail(f"{name} is listed in tools/experimental_clis.txt but its status is "
+                 f"{payload['status']!r}, not 'experimental'")
 
     changed = []
     total_parameters = 0
@@ -214,7 +245,8 @@ def main() -> int:
         fail(f"CLI reference sections are stale or missing:\n{relative}")
 
     action = "updated" if args.update else "checked"
-    print(f"{action} {len(sources)} CLI reference pages ({total_parameters} parameters)")
+    print(f"{action} {len(sources)} CLI reference pages ({total_parameters} parameters); "
+          f"{len(held_out)} experimental CLI(s) held out: {', '.join(sorted(held_out)) or 'none'}")
     return 0
 
 

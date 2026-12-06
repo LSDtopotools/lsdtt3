@@ -526,6 +526,7 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_crn_diagnostics.cpp
     src/cpu/lsdtt_cosmo_raster_cpu.cpp
     src/cpu/lsdtt_cosmo_site_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_detectability_cpu.cpp
     src/cpu/lsdtt_cronus_v3_input.cpp
     src/cpu/lsdtt_landslide_size_cpu.cpp
     src/cpu/lsdtt_landslide_placement_cpu.cpp
@@ -727,6 +728,7 @@ lsdtt_cli(lsdtt-cosmo-tool             cli/lsdtt-cosmo-tool.cpp)
 lsdtt_cli(lsdtt-cosmo-prediction       cli/lsdtt-cosmo-prediction.cpp)
 lsdtt_cli(lsdtt-cosmo-landslides       cli/lsdtt-cosmo-landslides.cpp)
 lsdtt_cli(lsdtt-cosmo-column-tool      cli/lsdtt-cosmo-column-tool.cpp)
+lsdtt_cli(lsdtt-cosmo-storage          cli/lsdtt-cosmo-storage.cpp)
 lsdtt_cli(lsdtt-marsh-topography       cli/lsdtt-marsh-topography.cpp)
 lsdtt_cli(lsdtt-linear-stats           cli/lsdtt-linear-stats.cpp)
 lsdtt_cli(lsdtt-swath-profile          cli/lsdtt-swath-profile.cpp)

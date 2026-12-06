@@ -796,6 +796,9 @@ lsdtt_evidence(unit_cosmo_units unit characterisation exact_solution)   # locked
 lsdtt_evidence(unit_cosmo_ratio unit characterisation property)
 lsdtt_evidence(unit_cosmo_lsdn_grid_lookup unit characterisation)       # old bilinear_regular verbatim
 lsdtt_evidence(unit_cosmo_raster_axis_order unit metamorphic)
+lsdtt_evidence(unit_cosmo_storage_detectability unit metamorphic exact_solution property negative)
+lsdtt_evidence(smoke_cosmo_storage_help system smoke)
+lsdtt_evidence(smoke_cosmo_storage_detectability system smoke)
 lsdtt_evidence(unit_quartz_fertility unit exact_solution)
 lsdtt_evidence(unit_step_change unit exact_solution property)
 lsdtt_evidence(unit_landslide_size unit exact_solution)
