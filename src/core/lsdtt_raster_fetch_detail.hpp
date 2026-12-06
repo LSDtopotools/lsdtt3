@@ -373,10 +373,14 @@ lsdtt_fetch_result opentopography_download_failure(const lsdtt_fetch_options& op
 //                              replies and count calls
 //   set_link_probe_overrides   replaces the probe of the sources it names
 //   set_simulate_no_http       fetch_dem behaves as on a GDAL without curl
+//   set_quiet_passes_debug     GDAL debug messages (which carry URLs) pass
+//                              the fetch's silenced error handler, for the
+//                              test byte counter only
 lsdtt_link_prober set_link_prober(lsdtt_link_prober prober);
 std::vector<std::pair<lsdtt_dem_source, lsdtt_link_probe_spec>>
 set_link_probe_overrides(std::vector<std::pair<lsdtt_dem_source, lsdtt_link_probe_spec>> overrides);
 bool set_simulate_no_http(bool simulate);
+bool set_quiet_passes_debug(bool pass);
 
 // Pre-flight size estimates. Pixels of the output grid for `extent` at
 // grid_spacing; bytes downloaded for `n_cells` source cells of `bytes_per_cell`.

@@ -398,6 +398,17 @@ struct lsdtt_fetch_options
     // no network request they did not ask for; lsdtt-fetch-raster turns it on.
     bool diagnose_link_failures = false;
 
+    // An output with no valid cell (an area wholly masked in GEM-15, a box
+    // over open water) is kept and returned ok, with a warning, instead of
+    // being an error. Only for a caller that fills the voids afterwards
+    // (lsdtt-fetch-raster with fill_fetched_nodata, and the void-fill
+    // secondary itself). Such an output is never copied into cache_dir.
+    bool allow_no_valid_cells = false;
+
+    // This fetch is the void-fill secondary of another fetch: a stale-link
+    // message says so in its "You were trying to download" line.
+    bool void_fill_secondary = false;
+
     // Frame mode (lsdtt_oblique_frame.hpp). When use_frame is true the output
     // is warped straight from the source tiles into the frame (one resampling
     // pass; -te/-ts in frame metres, no -tap): the bounding box above is

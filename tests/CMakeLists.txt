@@ -1101,6 +1101,108 @@ add_lsdtt_cli_smoke_test(
     --expect-valid-percent tiny_edge_nodata_filled.tif:96
 )
 
+# fill_voids and the templated CG behind fill_interior_nodata: analytic checks
+# on synthetic in-memory DEMs (delta surface, robust rim delta, sea flood,
+# flat_minimum, codes and counts, refusals) and output hashes of
+# fill_interior_nodata pinned from the code before the CG was templated.
+add_executable(lsdtt-test-void-fill cpp/test_void_fill.cpp)
+target_link_libraries(lsdtt-test-void-fill PRIVATE lsdtt3_cpu)
+add_test(NAME unit_void_fill COMMAND lsdtt-test-void-fill)
+lsdtt_set_tests_properties(unit_void_fill PROPERTIES
+    LABELS "raster"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+
+# The void-fill stage (src/cpu/lsdtt_raster_fetch_void_fill_cpu) of
+# lsdtt-fetch-raster and lsdtt-raster-preprocessing on synthetic GeoTIFFs: the
+# secondary on another grid warped onto the primary's, the rewritten DEM's
+# grid, codes, counts and provenance, the datum guard, an all-void primary, the
+# refusals, the secondary request (through a fetcher hook) and no /vsimem
+# staging left after a success or a failure.
+add_executable(lsdtt-test-raster-fetch-void-fill cpp/test_raster_fetch_void_fill.cpp)
+target_link_libraries(lsdtt-test-raster-fetch-void-fill PRIVATE lsdtt3_cpu)
+add_test(NAME unit_raster_fetch_void_fill
+         COMMAND lsdtt-test-raster-fetch-void-fill --offline
+                 --output-dir=${CMAKE_CURRENT_BINARY_DIR}/raster_fetch_void_fill_output)
+lsdtt_set_tests_properties(unit_raster_fetch_void_fill PROPERTIES
+    LABELS "fetch;raster"
+    PASS_REGULAR_EXPRESSION "RESULT: PASS")
+if(LSDTT_ENABLE_NETWORK_TESTS)
+    # One small GEM-15 DTM box over Lake Annecy filled from cop30_aws
+    # (delta_surface): the void, filled, left and sea percentages, the rim
+    # delta and the iterations are REPORTED; it asserts only that it ran on the
+    # primary grid and filled something. Skips (77) when offline.
+    add_test(NAME network_raster_fetch_void_fill
+             COMMAND lsdtt-test-raster-fetch-void-fill --network
+                     --output-dir=${CMAKE_CURRENT_BINARY_DIR}/raster_fetch_void_fill_network)
+    lsdtt_set_tests_properties(network_raster_fetch_void_fill
+        PROPERTIES LABELS "network;fetch" SKIP_RETURN_CODE 77)
+endif()
+
+# lsdtt-raster-preprocessing void fill from a local secondary
+# (tests/data/void_fill: a 10 m plane with an interior void of 9 cells and an
+# edge void of 16; the secondary the plane + 5 m on a 15 m grid). delta_surface,
+# scope interior: 384 of 400 cells valid, codes 9 x 2 and 16 x 4 (mean 0.205);
+# the untagged ASCII grids give the datum warning.
+add_lsdtt_cli_smoke_test(
+    smoke_raster_preprocessing_void_fill_delta
+    lsdtt-raster-preprocessing
+    raster_preprocessing_void_fill_delta.param.in
+    vfd_nodata_filled.tif
+    --expect vfd_nodata_fill_code.tif
+    --expect-valid-percent vfd_nodata_filled.tif:96
+    --expect-raster-stat vfd_nodata_fill_code.tif:mean:0.2049:0.2051
+    --stdout-contains "filled 36.00 %, left 64.00 %, sea 0.00 % of the voids"
+    --stderr-contains "is not recorded (no LSDTT_VERTICAL_DATUM tag)"
+)
+# Scope all: the edge void is filled too.
+add_lsdtt_cli_smoke_test(
+    smoke_raster_preprocessing_void_fill_scope_all
+    lsdtt-raster-preprocessing
+    raster_preprocessing_void_fill_scope_all.param.in
+    vfall_nodata_filled.tif
+    --expect-valid-percent-100 vfall_nodata_filled.tif
+)
+# Refused: delta_surface without a secondary DEM.
+add_lsdtt_cli_smoke_test(
+    failure_raster_preprocessing_void_fill_no_secondary
+    lsdtt-raster-preprocessing
+    raster_preprocessing_void_fill_no_secondary.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "nodata_fill_method_choice delta_surface fills from a secondary DEM, and none is given: set nodata_fill_secondary_raster_fname"
+)
+# The _nodata_filled.tif sea fix: an interior sea_mask_fname lagoon (36 cells)
+# is nodata in the written file (1564 / 1600 valid). The old code wrote it
+# before the sea was set back, so the file was 100 % valid.
+add_lsdtt_cli_smoke_test(
+    smoke_raster_preprocessing_sea_mask_nodata_filled
+    lsdtt-raster-preprocessing
+    raster_preprocessing_sea_mask_lagoon_nodata_filled.param.in
+    smlagf_nodata_filled.tif
+    --expect-valid-percent smlagf_nodata_filled.tif:97.75
+    --stdout-contains "Sea mask kept: 36 filled sea cell(s) set back to nodata"
+)
+# The secondary methods are only in fetch-raster and raster-preprocessing:
+# every other CLI still refuses them with the existing message.
+add_lsdtt_cli_smoke_test(
+    failure_nodata_fill_delta_drainage_analysis
+    lsdtt-drainage-analysis
+    drainage_analysis_nodata_fill_delta_refused.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "nodata_fill_method_choice must be laplacian or iterative_weighted_average, not 'delta_surface'"
+)
+
+# Large-void solver measurement for the delta-surface fill (float vs double,
+# with and without the CG restart). REPORTED, NEVER ASSERTED; heavy, so it is
+# outside `ctest -LE heavy`.
+add_executable(lsdtt-measure-void-fill-solver cpp/measure_void_fill_solver.cpp)
+target_link_libraries(lsdtt-measure-void-fill-solver PRIVATE lsdtt3_cpu)
+add_test(NAME perf_void_fill_solver COMMAND lsdtt-measure-void-fill-solver)
+lsdtt_set_tests_properties(perf_void_fill_solver PROPERTIES
+    LABELS "raster;heavy"
+    TIMEOUT 3600)
+
 # Oblique frames in lsdtt-raster-preprocessing: rotation by a line, a polygon
 # and the valid-data footprint, the rotate-back mode, and the refusals. The
 # frame geometry and the round trip onto the source pixels are asserted in
@@ -9307,6 +9409,37 @@ add_lsdtt_cli_smoke_test(
     unused_expected_output
     --expect-failure
     --stderr-contains "cannot be used with bounds_mode: outlets"
+)
+
+# Refused before any download: fill_fetched_nodata with bounds_mode outlets.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_outlets
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_outlets.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: fill_fetched_nodata is not available with bounds_mode: outlets"
+)
+# Refused before any download: nodata_fill_scope_choice all with laplacian.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_bad_scope
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_bad_scope.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: nodata_fill_scope_choice all fills voids that touch the raster edge"
+)
+# fill_fetched_nodata is off by default: a fill option alone is ignored with a
+# warning and the fetch runs unchanged (refused offline by the pre-flight
+# coverage check), with no void-fill stage.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_off_by_default
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_off.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "WARNING: nodata_fill_method_choice is set but fill_fetched_nodata is false, so it is ignored."
+    --stderr-not-contains "void-fill"
 )
 
 # -h dem_source describes us_3dep as the USGS 3DEP seamless DEM, a digital

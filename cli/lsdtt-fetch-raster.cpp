@@ -70,6 +70,7 @@
 #include "../src/core/lsdtt_secret.hpp"
 #include "../src/core/lsdtt_data_loader.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
+#include "../src/cpu/lsdtt_raster_fetch_void_fill_cpu.hpp"
 #include "../src/cpu/lsdtt_flowinfo_cpu.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
 #include "../src/cpu/lsdtt_basin_cpu.hpp"
@@ -675,6 +676,14 @@ int main(int argc, char* argv[])
         "a fetch fails, and stop with an error naming the link if it is stale.",
         "Network", "param", ""};
 
+    // --- Void filling (fill_fetched_nodata) ---
+    // delta_surface is the default here: the recommended method once filling
+    // is switched on (the switch itself is off by default).
+    lsdtt::declare_void_fill_parameters(bool_default_map, int_default_map, float_default_map,
+                                        string_default_map, help_map,
+                                        lsdtt::void_fill_parameter_context::fetch_raster,
+                                        "delta_surface");
+
     // -------------------------------------------------------------------------
     // Help
     // -------------------------------------------------------------------------
@@ -1256,6 +1265,56 @@ int main(int argc, char* argv[])
     const std::string lerc_warning = lsdtt::lerc_source_warning(options.source);
     if (!lerc_warning.empty()) std::cerr << "WARNING: " << lerc_warning << "\n";
 
+    // -------------------------------------------------------------------------
+    // Void filling: checked before any download, so a bad option costs nothing.
+    // -------------------------------------------------------------------------
+    const bool fill_fetched_nodata = bf["fill_fetched_nodata"];
+    lsdtt::lsdtt_fetched_void_fill_options void_fill_options;
+    if (fill_fetched_nodata)
+    {
+        if (bounds_mode == "outlets")
+        {
+            std::cerr << "FATAL: fill_fetched_nodata is not available with bounds_mode: "
+                         "outlets (each group DEM is verified by flow routing as it is "
+                         "fetched). Fetch the groups first, then fetch each with "
+                         "bounds_fname: <group>_DEM.tif and fill_fetched_nodata: true.\n";
+            return 1;
+        }
+        if (!parse_source_or_fail(sf["nodata_fill_secondary_source"],
+                                  "nodata_fill_secondary_source",
+                                  void_fill_options.secondary_source))
+            return 1;
+        void_fill_options.stage.fill.method = sf["nodata_fill_method_choice"];
+        void_fill_options.stage.fill.scope = sf["nodata_fill_scope_choice"];
+        void_fill_options.stage.fill.sea_tolerance_metres =
+            static_cast<double>(ff["nodata_fill_sea_tolerance_metres"]);
+        void_fill_options.stage.fill.max_iter = ifs["nodata_fill_max_iter"];
+        void_fill_options.stage.resampling = sf["resampling_method"];
+        void_fill_options.stage.allow_datum_mismatch = bf["nodata_fill_allow_datum_mismatch"];
+        if (bf["write_nodata_fill_code_raster"])
+            void_fill_options.stage.code_raster_path =
+                pp.make_output_path("_nodata_fill_code.tif");
+        const std::string fill_error = lsdtt::check_void_fill_options(
+            void_fill_options.stage.fill, true, "nodata_fill_secondary_source");
+        if (!fill_error.empty())
+        {
+            std::cerr << "FATAL: " << fill_error << ".\n";
+            return 1;
+        }
+        // An area with no valid cell is kept so it can be filled.
+        options.allow_no_valid_cells = true;
+    }
+    else
+    {
+        for (const char* key : {"nodata_fill_method_choice", "nodata_fill_secondary_source",
+                                "nodata_fill_scope_choice", "nodata_fill_sea_tolerance_metres",
+                                "nodata_fill_allow_datum_mismatch",
+                                "write_nodata_fill_code_raster", "nodata_fill_max_iter"})
+            if (pp.parameter_supplied(key))
+                std::cerr << "WARNING: " << key << " is set but fill_fetched_nodata is false, "
+                             "so it is ignored.\n";
+    }
+
     if (rotate_after_fetch)
     {
         options.use_frame = true;
@@ -1586,7 +1645,13 @@ int main(int argc, char* argv[])
                 << "WARNING: " << stage_label << ": OpenTopography auth failed; "
                 << "falling back from opentopography to "
                 << lsdtt::dem_source_name(auth_fallback_source)
-                << ". Reason: " << safe_message << "\n";
+                << ". Reason: " << safe_message << "\n"
+                << "WARNING: if you meant to use your OpenTopography API key, it did "
+                   "not work: the key was rejected, or a proxy or firewall refused the "
+                   "request (HTTP 401/403/407/429). The data below come from "
+                << lsdtt::dem_source_name(auth_fallback_source)
+                << ", not OpenTopography. Check the key, or set "
+                   "allow_auth_fallback_to_keyless: false to stop instead.\n";
 
             lsdtt::lsdtt_fetch_options fallback_options = used_options;
             fallback_options.source = auth_fallback_source;
@@ -1664,6 +1729,96 @@ int main(int argc, char* argv[])
                              "(NSF awards 2410799, 2410800, 2410801).\n\n";
             }
         }
+    };
+
+    // The void fill of a fetched DEM (fill_fetched_nodata): fetch the
+    // secondary, fill, rewrite the DEM. False (after printing why) when the
+    // fill could not be done; the unfilled DEM is then removed, so a workflow
+    // never mistakes it for the filled one it asked for.
+    auto run_void_fill = [&](const lsdtt::lsdtt_fetch_options& used_options,
+                             const std::string& out_path) -> bool
+    {
+        lsdtt::lsdtt_fetched_void_fill_options fill_options = void_fill_options;
+        const lsdtt::lsdtt_dem_source_info& secondary =
+            lsdtt::dem_source_info(fill_options.secondary_source);
+        std::cout << "--- Void fill ---\n"
+                  << "Secondary   : " << secondary.name << " (" << secondary.title << ")\n"
+                  << "Method      : " << fill_options.stage.fill.method
+                  << " (scope " << fill_options.stage.fill.scope << ")\n";
+
+        const auto remove_unfilled = [&]() -> std::string
+        {
+            std::error_code ec;
+            std::filesystem::remove(out_path, ec);
+            if (used_options.use_frame && !used_options.frame_file_path.empty())
+                std::filesystem::remove(used_options.frame_file_path, ec);
+            return "The unfilled DEM " + out_path + " was removed, because "
+                   "fill_fetched_nodata: true asked for a filled one" +
+                   (used_options.cache_dir.empty()
+                        ? std::string()
+                        : " (the raw fetch stays in cache_dir)") +
+                   ". Set fill_fetched_nodata: false to keep the DEM unfilled.";
+        };
+
+        if (fill_options.secondary_source == lsdtt::lsdtt_dem_source::opentopography)
+        {
+            // The same key resolution as dem_source: never a parameter.
+            lsdtt::lsdtt_secret_request request;
+            request.env_var      = "OT_API_KEY";
+            request.file_env_var = "OT_API_KEY_FILE";
+            request.prompt       = "OpenTopography API key (input hidden): ";
+            const lsdtt::lsdtt_secret_result secret = lsdtt::resolve_secret(request);
+            if (!secret.found)
+            {
+                std::cerr << "FATAL: the void-fill secondary, " << secondary.title << " ("
+                          << secondary.name << "), needs an OpenTopography API key: "
+                          << secret.message << "\n" << remove_unfilled() << "\n";
+                return false;
+            }
+            if (!secret.warning.empty()) std::cerr << "WARNING: " << secret.warning << "\n";
+            fill_options.secondary_api_key = secret.value;
+        }
+
+        const lsdtt::lsdtt_void_fill_stage_result vf =
+            lsdtt::fill_fetched_dem_voids(out_path, used_options, fill_options);
+        for (const std::string& w : vf.warnings)
+            std::cerr << "WARNING: " << lsdtt::mask_secret(w, fill_options.secondary_api_key)
+                      << "\n";
+        if (!vf.ok)
+        {
+            const std::string message =
+                lsdtt::mask_secret(vf.message, fill_options.secondary_api_key);
+            if (vf.secondary_fetch_failed && !vf.secondary_link_stale)
+                std::cerr << "FATAL: " << message << "\n"
+                          << "No void fill without the secondary.\n";
+            else
+                std::cerr << "FATAL: " << message << "\n";
+            std::cerr << remove_unfilled() << "\n";
+            return false;
+        }
+
+        std::cout << "Secondary tiles: ";
+        for (std::size_t i = 0; i < vf.secondary_tiles.size(); ++i)
+            std::cout << (i ? ", " : "") << vf.secondary_tiles[i];
+        std::cout << "\n" << vf.message << "\n"
+                  << std::fixed << std::setprecision(2)
+                  << "Voids       : " << vf.void_percent << " % of the cells ("
+                  << vf.fill.n_void << ")\n"
+                  << "  filled    : " << vf.filled_percent << " % of the voids\n"
+                  << "  left      : " << vf.left_percent << " % (code 4)\n"
+                  << "  sea       : " << vf.sea_percent << " % (code 6)\n"
+                  << std::defaultfloat << std::setprecision(6);
+        for (const auto& kv : vf.provenance)
+            lsdtt::lsdtt_run_record::add_provenance(kv.first, kv.second);
+        std::cout << "Rewrote: " << out_path << " (filled)\n";
+        if (!vf.code_raster_path.empty())
+        {
+            std::cout << "Wrote: " << vf.code_raster_path << "\n";
+            lsdtt::lsdtt_run_record::add_output(vf.code_raster_path);
+        }
+        std::cout << "\n--- Please acknowledge the void-fill data ---\n"
+                  << vf.secondary_licence << "\n\n";
+        return true;
     };
 
     struct group_verify_result
@@ -2893,6 +3048,8 @@ int main(int argc, char* argv[])
         }
 
         print_fetch_success(used_options, result);
+
+        if (fill_fetched_nodata && !run_void_fill(used_options, out_path)) return 1;
     }
 
     // -------------------------------------------------------------------------

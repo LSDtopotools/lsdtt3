@@ -200,6 +200,21 @@ lsdtt_evidence(smoke_interior_nodata_edge_not_filled_drainage_analysis system sm
 lsdtt_evidence(smoke_interior_nodata_fill_preprocessing system smoke property exact_solution)
 lsdtt_evidence(smoke_nodata_min_elevation_negative_preprocessing system smoke exact_solution)  # 7 cells, min -79
 lsdtt_evidence(smoke_nodata_edge_unfilled system smoke exact_solution)
+# fill_voids: analytic fills, refusals, and fill_interior_nodata hashes pinned
+# from the code before the CG was templated.
+lsdtt_evidence(unit_void_fill unit exact_solution property metamorphic negative characterisation)
+lsdtt_evidence(perf_void_fill_solver unit performance)
+# The void-fill stage of fetch-raster and raster-preprocessing.
+lsdtt_evidence(unit_raster_fetch_void_fill unit exact_solution property negative)
+lsdtt_evidence(network_raster_fetch_void_fill unit smoke)  # measurements reported, not asserted
+lsdtt_evidence(smoke_raster_preprocessing_void_fill_delta system smoke exact_solution)
+lsdtt_evidence(smoke_raster_preprocessing_void_fill_scope_all system smoke property)
+lsdtt_evidence(failure_raster_preprocessing_void_fill_no_secondary system negative)
+lsdtt_evidence(smoke_raster_preprocessing_sea_mask_nodata_filled system smoke exact_solution)  # 1564/1600
+lsdtt_evidence(failure_nodata_fill_delta_drainage_analysis system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_outlets system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_bad_scope system negative)
+lsdtt_evidence(failure_fetch_raster_void_fill_off_by_default system negative)
 
 # True-north bearings on planes dipping to a known azimuth.
 lsdtt_evidence(smoke_surface_metrics_true_north_frame system smoke exact_solution)  # 200

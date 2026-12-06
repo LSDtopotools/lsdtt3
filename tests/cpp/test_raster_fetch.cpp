@@ -1313,9 +1313,32 @@ void test_catalogue_warp_offline()
           !r.ok && !r.skipped && contains(r.message, "'ft'") &&
           contains(r.message, "metres"), r.message);
 
+    // An area the source does not cover (east of the plane): no valid cell.
+    // By default an error and nothing left; with allow_no_valid_cells (a void
+    // fill follows) the output is kept, warned and stamped 0.0 % valid.
+    {
+        lsdtt::lsdtt_fetch_options e = o;
+        e.west = -105.20; e.east = -105.19;
+        r = fd::warp_catalogue_files(e, {src}, "/vsimem/plane_out_void.tif");
+        VSIStatBufL st;
+        check("catalogue warp: no valid cell is an error by default, the output removed",
+              !r.ok && !r.skipped && contains(r.message, "has no valid cells") &&
+              VSIStatL("/vsimem/plane_out_void.tif", &st) != 0, r.message);
+        e.allow_no_valid_cells = true;
+        r = fd::warp_catalogue_files(e, {src}, "/vsimem/plane_out_void.tif");
+        bool warned = false;
+        for (const std::string& w : r.warnings)
+            if (contains(w, "no valid cells") && contains(w, "kept because a void fill follows"))
+                warned = true;
+        check("catalogue warp: allow_no_valid_cells keeps it, warned, LSDTT_VALID_PERCENT 0.0",
+              r.ok && warned &&
+              metadata_item("/vsimem/plane_out_void.tif", "LSDTT_VALID_PERCENT") == "0.0",
+              r.message);
+    }
+
     for (const char* f : {"/vsimem/plane_4269.tif", "/vsimem/plane_ft.tif",
                           "/vsimem/plane_out_10.tif", "/vsimem/plane_out_30.tif",
-                          "/vsimem/plane_out_ft.tif"})
+                          "/vsimem/plane_out_ft.tif", "/vsimem/plane_out_void.tif"})
         VSIUnlink(f);
 }
 
@@ -2801,6 +2824,38 @@ void test_link_diagnosis(const std::string& data_dir, const std::string& output_
     canned_prober probes;
     const lsdtt::lsdtt_link_prober previous_prober = fd::set_link_prober(probes.prober());
 
+    // ---- a stale void-fill secondary says so in its message ----
+    {
+        const auto saved = probes.replies;
+        const auto& cop = lsdtt::dem_source_info(lsdtt::lsdtt_dem_source::cop30_aws);
+        lsdtt::lsdtt_fetch_options o;
+        o.source = lsdtt::lsdtt_dem_source::cop30_aws;
+        o.diagnose_link_failures = true;
+        o.void_fill_secondary = true;
+        // References first: the cop30 probe is also a reference host's URL
+        // (skipped as the provider's own host), so the 404 must be set last.
+        probes.references_answer();
+        probes.replies[fd::link_probe_for_fetch(cop, o).url] = canned_no_such_key();
+        lsdtt::lsdtt_fetch_result tiles_missing;
+        tiles_missing.ok = false;
+        tiles_missing.skipped = true;
+        tiles_missing.message = "lsdtt::fetch_dem: could not open source tile(s)";
+        const auto secondary = fd::diagnose_link_failure(cop, o, tiles_missing);
+        check("link policy: a stale void-fill secondary is named as the void-fill secondary",
+              secondary.link_stale && starts_with(secondary.message, k_stale_sentence) &&
+              contains(secondary.message, "You were trying to download (as the void-fill "
+                                          "secondary): " + cop.title + " (cop30_aws)"),
+              secondary.message);
+        o.void_fill_secondary = false;
+        const auto primary = fd::diagnose_link_failure(cop, o, tiles_missing);
+        check("link policy: an ordinary fetch is not called the void-fill secondary",
+              primary.link_stale &&
+              contains(primary.message, "You were trying to download: " + cop.title) &&
+              !contains(primary.message, "void-fill"), primary.message);
+        probes.replies = saved;
+        probes.asked.clear();
+    }
+
     // ---- GEM-15 catalogue failures (the static-STAC walk) ----
     {
         const std::string collection = read_text_file(data_dir + "/gem15_stac/collection.json");
@@ -2893,6 +2948,26 @@ void test_link_diagnosis(const std::string& data_dir, const std::string& output_
               item.link_stale && !item.skipped && starts_with(item.message, k_stale_sentence) &&
               contains(item.message, "Response: HTTP 404") && contains(item.message, "w6s45") &&
               probes.asked.empty(), item.message);
+
+        // "No GEM-15 data in this area" (an unlisted cell) is diagnosed too:
+        // a catalogue that stopped listing cells reads the same as a gap.
+        lsdtt::lsdtt_fetch_options unlisted = o;
+        unlisted.west = 5.10; unlisted.east = 5.15;   // w5s45, not in the fixture group
+        probes.replies[gem_probe] = canned_no_such_key();
+        probes.asked.clear();
+        const auto gone = fd::fetch_static_stac_source(unlisted, row, never);
+        check("link policy: unlisted cell, probe 404 -> stale, the 'no GEM-15 data' text kept",
+              !gone.ok && gone.link_stale && starts_with(gone.message, k_stale_sentence) &&
+              contains(gone.message, "no GEM-15 data in this area") && !probes.asked.empty(),
+              gone.message);
+        probes.replies[gem_probe] =
+            canned_reply(200, "{\"type\": \"Catalog\", \"id\": \"gem-15-catalog\"}");
+        probes.asked.clear();
+        const auto gap = fd::fetch_static_stac_source(unlisted, row, never);
+        check("link policy: unlisted cell, probe fine -> the 'no GEM-15 data' error unchanged",
+              !gap.ok && !gap.skipped && !gap.link_stale &&
+              starts_with(gap.message, "lsdtt::fetch_dem: no GEM-15 data in this area") &&
+              probes.asked.size() == 1, gap.message);
         fd::set_static_stac_request_hook(previous_hook);
     }
 
@@ -3032,11 +3107,13 @@ struct vsicurl_byte_counter
         previous_debug_ = previous ? previous : "";
         CPLSetConfigOption("CPL_DEBUG", "ON");
         VSICurlClearCache();   // a block cached by an earlier fetch would not be counted
+        previous_pass_ = lsdtt::fetch_detail::set_quiet_passes_debug(true);
         CPLPushErrorHandlerEx(handler, this);
     }
     ~vsicurl_byte_counter()
     {
         CPLPopErrorHandler();
+        lsdtt::fetch_detail::set_quiet_passes_debug(previous_pass_);
         CPLSetConfigOption("CPL_DEBUG", previous_debug_.empty() ? nullptr : previous_debug_.c_str());
     }
 
@@ -3057,6 +3134,7 @@ struct vsicurl_byte_counter
 
 private:
     std::string previous_debug_;
+    bool        previous_pass_ = false;
 };
 
 std::string megabytes_text(double bytes)

@@ -110,15 +110,23 @@ private:
 // (docs/developer_notes/testing_and_benchmarking.md rule 4): GDAL error messages include the failing URL, so a key in
 // a query string would otherwise leak to stderr on any failure.
 // -----------------------------------------------------------------------------
+// Debug messages (CPL_DEBUG=ON) are silenced too, because they carry the
+// requested URL. Only the test byte counter (fetch_detail::
+// set_quiet_passes_debug) lets them through to the handler below it, so it
+// can sum VSICURL range reads.
+bool& quiet_passes_debug()
+{
+    static bool pass = false;
+    return pass;
+}
+
 class quiet_gdal_errors
 {
 public:
-    // Errors only: debug messages (CPL_DEBUG=ON) still reach the handler
-    // below, so a caller that counts VSICURL range reads sees them all.
     quiet_gdal_errors()
     {
         CPLPushErrorHandler(CPLQuietErrorHandler);
-        CPLSetCurrentErrorHandlerCatchDebug(FALSE);
+        if (quiet_passes_debug()) CPLSetCurrentErrorHandlerCatchDebug(FALSE);
     }
     ~quiet_gdal_errors() { CPLPopErrorHandler(); }
 
@@ -3643,7 +3651,8 @@ lsdtt_fetch_result diagnose_link_failure_impl(const lsdtt_dem_source_info& info,
             r.link_tested_url = masked_link_url(d.tested_url, options);
             r.link_http_status = d.http_status;
             r.message = fetch_detail::link_stale_message(
-                info, options, d, {"The fetch reported: " + original.message});
+                info, options, d, {"The fetch reported: " + original.message},
+                options.void_fill_secondary);
             return r;
         case lsdtt_link_outcome::offline:
             return r;
@@ -3673,7 +3682,8 @@ lsdtt_fetch_result diagnose_link_failure_impl(const lsdtt_dem_source_info& info,
                 info, options, d,
                 {"The link above answered correctly, but a file the catalogue lists "
                  "could not be opened: " + masked_link_url(detail, options),
-                 "The fetch reported: " + original.message});
+                 "The fetch reported: " + original.message},
+                options.void_fill_secondary);
             return r;
     }
     return r;
@@ -3924,9 +3934,11 @@ lsdtt_fetch_result fetch_xyz_source(const lsdtt_fetch_options&   options,
         if (ok && not_image)
         {
             remove_tiles();
-            return make_error("lsdtt::fetch_dem: " + info.name + " tile " + tile_name +
-                              ": the service returned '" + content_type + "', not a PNG: " +
-                              body.substr(0, 200));
+            // A non-image reply may be a moved service's landing page.
+            return fetch_detail::diagnose_link_failure(info, options, make_error(
+                "lsdtt::fetch_dem: " + info.name + " tile " + tile_name +
+                ": the service returned '" + content_type + "', not a PNG: " +
+                body.substr(0, 200)));
         }
         if (!ok)
         {
@@ -4169,7 +4181,8 @@ lsdtt_fetch_result static_stac_stale_link(const lsdtt_dem_source_info& info,
     // A 404 is the response; an href outside the prefix was never requested.
     if (http_status >= 400) d.http_status = http_status;
     r.message = fetch_detail::link_stale_message(info, options, d,
-                                                 {"The fetch reported: " + r.message});
+                                                 {"The fetch reported: " + r.message},
+                                                 options.void_fill_secondary);
     return r;
 }
 
@@ -4374,11 +4387,13 @@ lsdtt_fetch_result fetch_static_stac_source(const lsdtt_fetch_options&   options
     {
         std::vector<std::string> ids;
         for (const auto& cell : cells) ids.push_back(cell.id);
-        return make_error("lsdtt::fetch_dem: no GEM-15 data in this area: cell(s) " +
-                          names_of(ids) + (present.empty() ? std::string(" are")
-                                                           : std::string(" lying in it are")) +
-                          " not listed in the GEM-15 v1.1 catalogue (coverage: " +
-                          info.coverage_text + ")");
+        // A catalogue that stopped listing cells reads the same as a coverage gap.
+        return fetch_detail::diagnose_link_failure(info, options, make_error(
+            "lsdtt::fetch_dem: no GEM-15 data in this area: cell(s) " +
+            names_of(ids) + (present.empty() ? std::string(" are")
+                                             : std::string(" lying in it are")) +
+            " not listed in the GEM-15 v1.1 catalogue (coverage: " +
+            info.coverage_text + ")"));
     }
 
     // ---- 5. each listed cell's Item: the asset href and the CRS ----
@@ -4675,21 +4690,35 @@ lsdtt_fetch_result warp_catalogue_files(const lsdtt_fetch_options&      options,
     if (!written.ok) return written;
 
     const double valid = valid_percent(written.path);
-    if (!(valid > 0.0))
+    if (!(valid > 0.0) && options.allow_no_valid_cells)
+    {
+        // Kept for a void fill that follows (fill_fetched_nodata).
+        written.warnings.push_back(
+            "the " + info.name + " output has no valid cells" +
+            (info.static_stac_root.empty()
+                 ? std::string(" (the area may lie in a gap of its coverage)")
+                 : std::string(": the area is masked in GEM-15 (water, salt pan, "
+                               "snow/ice or dense forest)")) +
+            "; kept because a void fill follows");
+    }
+    else if (!(valid > 0.0))
     {
         VSIUnlink(written.path.c_str());
+        // An all-NoData output can also be a provider serving placeholder files.
         if (!info.static_stac_root.empty())
-            return make_error("lsdtt::fetch_dem: the " + info.name + " output has no valid "
-                              "cells: the area is listed in the GEM-15 catalogue but masked "
-                              "in GEM-15 (water, salt pan, snow/ice or dense forest), not a "
-                              "gap in its coverage");
-        return make_error("lsdtt::fetch_dem: the " + info.name + " output has no valid "
-                          "cells; the area may lie in a gap of its coverage (" +
-                          info.coverage_text + ")");
+            return fetch_detail::diagnose_link_failure(info, options, make_error(
+                "lsdtt::fetch_dem: the " + info.name + " output has no valid "
+                "cells: the area is listed in the GEM-15 catalogue but masked "
+                "in GEM-15 (water, salt pan, snow/ice or dense forest), not a "
+                "gap in its coverage"));
+        return fetch_detail::diagnose_link_failure(info, options, make_error(
+            "lsdtt::fetch_dem: the " + info.name + " output has no valid "
+            "cells; the area may lie in a gap of its coverage (" +
+            info.coverage_text + ")"));
     }
 
     // Static-STAC sources report NoData inside their listed cells themselves.
-    if (valid < 99.95 && info.static_stac_root.empty())
+    if (valid < 99.95 && valid > 0.0 && info.static_stac_root.empty())
     {
         written.warnings.push_back(format_double(100.0 - valid, 1) + " % of the output "
                                    "cells are NoData (outside " + info.name +
@@ -4874,7 +4903,14 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
     {
         const lsdtt_fetch_result catalogue_result =
             fetch_catalogue_source(options, out_path, result);
-        if (catalogue_result.ok && !cached_path.empty() && cached_path != out_path)
+        // An output with no valid cell (allow_no_valid_cells) is never cached:
+        // a later fetch without a fill would otherwise reuse it.
+        bool no_valid_cells = false;
+        for (const auto& kv : catalogue_result.provenance)
+            if (kv.first == "LSDTT_VALID_PERCENT" && kv.second == format_double(0.0, 1))
+                no_valid_cells = true;
+        if (catalogue_result.ok && !no_valid_cells && !cached_path.empty() &&
+            cached_path != out_path)
         {
             quiet_gdal_errors quiet;
             CPLCopyFile(cached_path.c_str(), out_path.c_str());
@@ -5430,6 +5466,13 @@ fetch_detail::set_link_probe_overrides(
 {
     auto previous = link_probe_overrides();
     link_probe_overrides() = std::move(overrides);
+    return previous;
+}
+
+bool fetch_detail::set_quiet_passes_debug(bool pass)
+{
+    const bool previous = quiet_passes_debug();
+    quiet_passes_debug() = pass;
     return previous;
 }
 

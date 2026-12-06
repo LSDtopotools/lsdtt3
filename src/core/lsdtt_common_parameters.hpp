@@ -213,6 +213,41 @@ void declare_interior_nodata_parameters(
     lsdtt_help_registry&                help_map,
     const std::string&                  prefix = "");
 
+// Void filling with a secondary DEM (fill_voids, lsdtt_raster_nodata_filling_cpu;
+// the stage in lsdtt_raster_fetch_void_fill_cpu). Only lsdtt-fetch-raster and
+// lsdtt-raster-preprocessing take these; every other CLI keeps
+// declare_interior_nodata_parameters unchanged, and its nodata_fill_method_choice
+// still refuses the secondary methods.
+//
+//   nodata_fill_method_choice        string  method_default  laplacian |
+//                                    iterative_weighted_average | delta_surface |
+//                                    secondary_direct | flat_minimum
+//   nodata_fill_scope_choice         string  "interior"      interior | all
+//   nodata_fill_sea_tolerance_metres float   0.5             the sea band around 0 m
+//   nodata_fill_allow_datum_mismatch bool    false
+//   write_nodata_fill_code_raster    bool    false           <prefix>_nodata_fill_code.tif
+// raster_preprocessing (call AFTER declare_interior_nodata_parameters, whose
+// nodata_fill_method_choice entry this replaces in place):
+//   nodata_fill_secondary_raster_fname string ""
+// fetch_raster:
+//   fill_fetched_nodata              bool    false           the stage switch (D2)
+//   nodata_fill_secondary_source     string  "cop30_aws"     any dem_source
+//   nodata_fill_max_iter             int     10000
+enum class void_fill_parameter_context
+{
+    fetch_raster,
+    raster_preprocessing
+};
+
+void declare_void_fill_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, int>&         int_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    void_fill_parameter_context         context,
+    const std::string&                  method_default = "laplacian");
+
 // Channel-initiation threshold.
 void declare_channel_initiation_parameters(
     std::map<std::string, int>& int_default_map,

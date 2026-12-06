@@ -200,6 +200,141 @@ void declare_interior_nodata_parameters(
 }
 
 // -----------------------------------------------------------------------------
+void declare_void_fill_parameters(
+    std::map<std::string, bool>&        bool_default_map,
+    std::map<std::string, int>&         int_default_map,
+    std::map<std::string, float>&       float_default_map,
+    std::map<std::string, std::string>& string_default_map,
+    lsdtt_help_registry&                help_map,
+    void_fill_parameter_context         context,
+    const std::string&                  method_default)
+{
+    const bool fetch = context == void_fill_parameter_context::fetch_raster;
+    const std::string group = "Void filling";
+    // What switches the fill on, and what gives the secondary, in this CLI.
+    const std::string trigger_text =
+        fetch ? "Used when fill_fetched_nodata is true."
+              : "Used when interior_nodata_method is fill or write_filled_nodata_raster is true.";
+    const std::string secondary_key =
+        fetch ? "nodata_fill_secondary_source" : "nodata_fill_secondary_raster_fname";
+    const std::string parent = fetch ? "fill_fetched_nodata" : "";
+
+    if (fetch)
+    {
+        bool_default_map["fill_fetched_nodata"] = false;
+        help_map["fill_fetched_nodata"] = {"bool", "false",
+            "Fill the NoData voids of the fetched DEM from a second DEM source.",
+            "After the fetch, nodata_fill_secondary_source is fetched over the same area "
+            "(padded by one of its pixels plus the resampling kernel, at its native "
+            "resolution, held in memory and discarded), put onto the fetched grid, and "
+            "the voids are filled with nodata_fill_method_choice; the DEM is then "
+            "rewritten with LSDTT_NODATA_FILL_* provenance. For GEM-15 (gem15), whose "
+            "water bodies, salt pans, snow/ice and some dense forest are NoData. The sea "
+            "is never filled (nodata_fill_sea_tolerance_metres). A secondary that cannot "
+            "be fetched is fatal: no unfilled DEM is left in place of the filled one. An "
+            "area with no valid cell is kept rather than refused, so it can be filled "
+            "(with nodata_fill_scope_choice: all). Not available with bounds_mode: "
+            "outlets. The cache (cache_dir) holds the raw fetch, never the filled one.",
+            group, "switch", ""};
+
+        string_default_map["nodata_fill_secondary_source"] = "cop30_aws";
+        help_map["nodata_fill_secondary_source"] = {"string", "cop30_aws",
+            "The DEM source the voids are filled from (any dem_source).",
+            "cop30_aws (the default: Copernicus GLO-30, keyless, global, EGM2008 like "
+            "GEM-15 v1.1) covers the GEM-15 voids. GLO-30 is a SURFACE model: filling a "
+            "terrain model (the gem15 default) from it carries canopy and buildings at the "
+            "void rim, which delta_surface reduces with a robust rim offset. A keyed "
+            "source (opentopography) uses the same key as dem_source (OT_API_KEY or "
+            "OT_API_KEY_FILE). A failed or stale secondary link names the void-fill "
+            "secondary in its message.",
+            group, "param", parent};
+    }
+    else
+    {
+        string_default_map["nodata_fill_secondary_raster_fname"] = "";
+        help_map["nodata_fill_secondary_raster_fname"] = {"string", "",
+            "A second DEM to fill the voids from (empty: none).",
+            "Relative to read_path unless absolute. Any GDAL raster with a CRS and any cell "
+            "size: it is warped onto the DEM grid in memory (resampling_method; cells whose "
+            "kernel touches its NoData or edge are not used), so give it a margin beyond "
+            "the DEM. Needed by delta_surface and secondary_direct and by "
+            "nodata_fill_scope_choice: all; with the other methods it only marks the sea "
+            "(nodata_fill_sea_tolerance_metres). Elevations in metres. " + trigger_text,
+            group, "param", ""};
+    }
+
+    // nodata_fill_method_choice: the same name and the same first two methods
+    // as declare_interior_nodata_parameters, plus the secondary methods.
+    string_default_map["nodata_fill_method_choice"] = method_default;
+    help_map["nodata_fill_method_choice"] = {"string", method_default,
+        "Method for filling nodata voids: laplacian, iterative_weighted_average, "
+        "delta_surface, secondary_direct or flat_minimum.",
+        "laplacian: smooth Dirichlet interpolation from the void rim. "
+        "iterative_weighted_average: fast, well-suited to thin voids. Both fill only "
+        "voids not touching the raster edge, and turn a river void into a surface at "
+        "bank height. delta_surface (needs " + secondary_key + "): the secondary's "
+        "shape kept, offset by the primary - secondary difference measured on a "
+        "2-pixel ring round each void (median, outliers beyond 3 MADs rejected) and "
+        "interpolated across the void; after Grohman, Kroenung & Strebeck (2006), "
+        "recommended for rivers and lakes. secondary_direct (needs " + secondary_key +
+        "): secondary values pasted in, leaving a step at the rim (for comparison). "
+        "flat_minimum: each void set to its lowest rim elevation (closed lakes; wrong "
+        "for rivers). With delta_surface and secondary_direct, interior voids the "
+        "secondary also misses are filled by laplacian. " + trigger_text,
+        fetch ? group : std::string("Interior nodata"), "param", parent};
+
+    string_default_map["nodata_fill_scope_choice"] = "interior";
+    help_map["nodata_fill_scope_choice"] = {"string", "interior",
+        "Which voids are filled: interior or all.",
+        "interior (the default): only voids not connected to the raster edge through "
+        "NoData. all: voids touching the edge too (a river leaving the DEM, an "
+        "all-NoData area); needs delta_surface or secondary_direct and " + secondary_key +
+        ", because extrapolating a membrane off the edge is refused. The sea is never "
+        "filled in either case. " + trigger_text,
+        group, "param", parent};
+
+    float_default_map["nodata_fill_sea_tolerance_metres"] = 0.5f;
+    help_map["nodata_fill_sea_tolerance_metres"] = {"float", "0.5",
+        "Band around 0 m (metres, +/-) within which a secondary cell counts as sea.",
+        "A void cell is sea, and stays NoData, when a flood from the raster edge through "
+        "void cells reaches it and the secondary there is NoData or within this band of "
+        "0 m (GLO-30 stores the sea surface at 0 m). Decided per cell, so an estuary "
+        "joined to a river void is split. A salt pan or lake well below 0 m (e.g. -80 m) "
+        "is not sea and is filled. Not min_elevation, which removes cells at or below a "
+        "threshold. PROVISIONAL: the default will be set from a measured coast." +
+        std::string(fetch ? "" : " Cells removed by sea_mask_fname, and cells removed by "
+                                 "min_elevation that touch the raster edge, are always "
+                                 "sea.") + " " + trigger_text,
+        group, "param", parent};
+
+    bool_default_map["nodata_fill_allow_datum_mismatch"] = false;
+    help_map["nodata_fill_allow_datum_mismatch"] = {"bool", "false",
+        "Fill even when the DEM and the secondary carry different vertical datums.",
+        "Each side's LSDTT_VERTICAL_DATUM tag (stamped by lsdtt-fetch-raster) is read. "
+        "Both present and different: the fill is refused unless this is true. Either "
+        "missing (most rasters not fetched by lsdtt3): a warning names the assumption "
+        "that both are on the same datum. " + trigger_text,
+        group, "param", parent};
+
+    bool_default_map["write_nodata_fill_code_raster"] = false;
+    help_map["write_nodata_fill_code_raster"] = {"bool", "false",
+        "Write a raster of what the void fill did per cell (<write_fname>_nodata_fill_code.tif).",
+        "uint8: 0 valid in the DEM, 1 filled by an algorithm (laplacian, "
+        "iterative_weighted_average), 2 secondary + delta (delta_surface), 3 secondary "
+        "pasted in, 4 left NoData, 5 flat_minimum, 6 sea; 255 is NoData. The counts are "
+        "printed and recorded in the run summary either way. " + trigger_text,
+        group, "switch", parent};
+
+    if (fetch)
+    {
+        int_default_map["nodata_fill_max_iter"] = 10000;
+        help_map["nodata_fill_max_iter"] = {"int", "10000",
+            "Maximum iterations for iterative nodata fill methods.",
+            trigger_text, group, "param", parent};
+    }
+}
+
+// -----------------------------------------------------------------------------
 void declare_fill_min_slope_parameter(
     std::map<std::string, float>& float_default_map,
     lsdtt_help_registry&          help_map,
