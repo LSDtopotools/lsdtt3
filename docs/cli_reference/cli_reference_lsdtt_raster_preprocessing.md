@@ -252,7 +252,7 @@ Output files:
 | `breach_before_fill` | bool | `false` | Run breaching before pit filling. The breached DEM is then used as input to the fill step. Recommended for lidar DEMs where channelised flow paths must be carved before residual pits are filled. |
 | `fill_remainder_after_breach` | bool | `true` | Fill pits that could not be fully breached. Used with `breach_before_fill` or least-cost breaching. |
 | `breach_algorithm_choice` | string | `lindsay2016` | Breaching algorithm. `lindsay2016`: Lindsay (2016) efficient breaching. `least_cost`: Lindsay (2020) pit-centric least-cost breaching. |
-| `breach_lc_max_dist` | int | `1000` | Maximum search radius in pixels for least-cost breaching. Only used when `breach_algorithm_choice` is `least_cost`. |
+| `breach_lc_max_dist` | int | `1000` (`breach_lc_edge_policy: outlet`) / `100` (`whitebox`) | Maximum breach path length in cells for least-cost breaching, counted in steps from the pit (a diagonal step counts as one), not a radius. Pits needing a longer path are left unbreached. Only used when `breach_algorithm_choice` is `least_cost`. |
 | `breach_lc_max_cost` | float | unlimited | Maximum total elevation lowering allowed for a breach path. Paths requiring more lowering are skipped. Only used when `breach_algorithm_choice` is `least_cost`. |
 | `breach_lc_flat_increment` | float | `0.0` | Small elevation increment added along flat breach paths to ensure drainage. Only used when `breach_algorithm_choice` is `least_cost`. |
 
