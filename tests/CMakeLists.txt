@@ -1078,6 +1078,7 @@ add_lsdtt_cli_smoke_test(
     raster_preprocessing_interior_nodata_fill.param.in
     tiny_interior_fill_fill.tif
     --stdout-contains "Interior nodata: 1 pixel(s) filled by laplacian"
+    --stderr-contains "min_elevation = 0 m (the default): 0 valid cell(s) at or below it were set to NoData"
     --expect-valid-percent-100 tiny_interior_fill_fill.tif
 )
 # A negative min_elevation is a threshold, not "disabled" (only -9999 or lower
@@ -1088,6 +1089,7 @@ add_lsdtt_cli_smoke_test(
     raster_preprocessing_min_elevation_negative.param.in
     tiny_below_sea_fill.tif
     --stdout-contains "Threshold masking changed 7 pixel(s)"
+    --stderr-contains "min_elevation = -80 m: 7 valid cell(s) at or below it were set to NoData"
     --expect-raster-stat tiny_below_sea_fill.tif:min:-79:-79
 )
 
@@ -1181,6 +1183,7 @@ add_lsdtt_cli_smoke_test(
     smlagf_nodata_filled.tif
     --expect-valid-percent smlagf_nodata_filled.tif:97.75
     --stdout-contains "Sea mask kept: 36 filled sea cell(s) set back to nodata"
+    --stderr-contains "min_elevation is off (-9999): no cell is removed for being low"
 )
 # The secondary methods are only in fetch-raster and raster-preprocessing:
 # every other CLI still refuses them with the existing message.
@@ -9449,7 +9452,20 @@ add_lsdtt_cli_smoke_test(
     unused_expected_output
     --expect-failure
     --stderr-contains "WARNING: nodata_fill_method_choice is set but run_fetched_nodata_fill is false, so it is ignored."
+    --stderr-contains "WARNING: elevation thresholds in lsdtt-fetch-raster: none are applied."
+    --stderr-not-contains "The NoData fill leaves as sea"
     --stderr-not-contains "void-fill"
+)
+# The elevation-threshold warning names the fill's sea rule before the fetch
+# (nodata_fill_min_elevation here); the fetch then fails offline.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_void_fill_min_elevation_warning
+    lsdtt-fetch-raster
+    fetch_raster_void_fill_min_elevation.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "The NoData fill leaves as sea (NoData) the voids chosen by nodata_fill_min_elevation = -100 m"
+    --stderr-contains "lies outside gem15 coverage"
 )
 
 # -h dem_source describes us_3dep as the USGS 3DEP seamless DEM, a digital

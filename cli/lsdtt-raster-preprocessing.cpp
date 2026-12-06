@@ -1768,10 +1768,12 @@ int main(int argc, char* argv[])
     lsdtt::lsdtt_raster_cpu min_elevation_removed;
 
     // -9999 (or lower) disables; any other value, negative included, applies.
+    std::size_t n_removed_min = 0, n_removed_min_below_minus1 = 0, n_removed_max = 0;
     if (min_elev > -9998.0f)
     {
         std::cout << "\nMasking pixels at or below " << min_elev << " m\n";
         const std::vector<uint8_t> mask_before = dem.get_mask();
+        const std::vector<float>   z_before    = dem.get_data();
         dem = lsdtt::mask_to_nodata_using_threshold(dem, min_elev, true);
         const std::vector<uint8_t>& mask_after = dem.get_mask();
         std::vector<float> removed(mask_before.size(), 0.0f);
@@ -1781,6 +1783,8 @@ int main(int argc, char* argv[])
             {
                 removed[i] = 1.0f;
                 any_removed = true;
+                ++n_removed_min;
+                if (z_before[i] < -1.0f) ++n_removed_min_below_minus1;
             }
         if (any_removed)
             min_elevation_removed = lsdtt::lsdtt_raster_cpu(
@@ -1789,7 +1793,45 @@ int main(int argc, char* argv[])
     if (max_elev < 30000.0f)
     {
         std::cout << "Masking pixels above " << max_elev << " m\n";
+        const std::size_t before = count_valid(dem);
         dem = lsdtt::mask_to_nodata_using_threshold(dem, max_elev, false);
+        n_removed_max = before - count_valid(dem);
+    }
+
+    // What was done to the elevation range, always said (Simon, 2026-12-06):
+    // lsdtt-raster-preprocessing removes cells by elevation, unlike
+    // lsdtt-fetch-raster, and land below sea level is removed with the sea
+    // unless min_elevation is lowered or switched off.
+    {
+        std::ostringstream w;
+        w << "WARNING: elevation thresholds in lsdtt-raster-preprocessing:\n";
+        if (min_elev > -9998.0f)
+        {
+            w << "  min_elevation = " << min_elev << " m"
+              << (pp.parameter_supplied("min_elevation") ? "" : " (the default)")
+              << ": " << n_removed_min << " valid cell(s) at or below it were set to NoData "
+                 "(treated as sea; those touching the DEM edge are an open boundary and are "
+                 "never refilled).\n"
+              << "  Land below sea level is removed too: polders, fens and low coasts on "
+                 "some geoids, Death Valley (-86 m), the Dead Sea (-430 m).";
+            if (n_removed_min_below_minus1 > 0)
+                w << " " << n_removed_min_below_minus1 << " of the removed cells were below "
+                     "-1 m; if they are land, lower min_elevation below the lowest land, set "
+                     "it to -9999 and give the coastline as sea_mask_fname, or both.";
+            else
+                w << " To keep it, set min_elevation below the lowest land, or to -9999 with "
+                     "the coastline as sea_mask_fname.";
+            w << "\n";
+        }
+        else
+            w << "  min_elevation is off (-9999): no cell is removed for being low; land "
+                 "below sea level is kept, and the sea is removed only by sea_mask_fname.\n";
+        if (max_elev < 30000.0f)
+            w << "  maximum_elevation = " << max_elev << " m: " << n_removed_max
+              << " valid cell(s) above it were set to NoData.\n";
+        else
+            w << "  maximum_elevation is off (30000): no cell is removed for being high.\n";
+        std::cerr << w.str();
     }
 
     if (count_valid(dem) < valid_before_masking)

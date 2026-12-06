@@ -1362,6 +1362,38 @@ int main(int argc, char* argv[])
                              "so it is ignored.\n";
     }
 
+    // What is done to the elevation range, always said (Simon, 2026-12-06):
+    // unlike lsdtt-raster-preprocessing, no valid cell is removed here.
+    {
+        std::ostringstream w;
+        w << "WARNING: elevation thresholds in lsdtt-fetch-raster: none are applied. No valid "
+             "cell is removed for being low or high, so land below sea level is kept, and the "
+             "sea is left as the source stores it (NoData in GEM-15 and other water-masked "
+             "sources; valid cells near 0 m in GLO-30 and most global DEMs). To remove the sea "
+             "or an elevation range, run lsdtt-raster-preprocessing on the output "
+             "(min_elevation, maximum_elevation, sea_mask_fname).\n";
+        if (run_fetched_nodata_fill)
+        {
+            const auto& st = void_fill_options.stage;
+            w << "  The NoData fill leaves as sea (NoData) the voids chosen by ";
+            if (!st.sea_vector_path.empty())
+                w << "sea_mask_fname " << st.sea_vector_path << ": voids on its sea side. "
+                     "Every other void is filled, whatever its elevation.\n";
+            else if (std::isfinite(st.fill.min_elevation))
+                w << "nodata_fill_min_elevation = " << st.fill.min_elevation << " m: voids "
+                     "joined to the DEM edge where the secondary is below it or NoData. Land "
+                     "below sea level but above " << st.fill.min_elevation << " m is filled.\n";
+            else
+                w << "the about-0 m rule: voids joined to the DEM edge where the secondary is "
+                     "NoData or within " << st.fill.sea_tolerance_metres << " m of 0 m "
+                     "(nodata_fill_sea_tolerance_metres). Land below sea level is filled. Low "
+                     "coastal land within that band of 0 m and joined to the sea may be left "
+                     "NoData: give the coastline as sea_mask_fname, or set "
+                     "nodata_fill_min_elevation, to decide it yourself.\n";
+        }
+        std::cerr << w.str();
+    }
+
     if (rotate_after_fetch)
     {
         options.use_frame = true;
