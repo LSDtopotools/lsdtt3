@@ -527,6 +527,9 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_cosmo_raster_cpu.cpp
     src/cpu/lsdtt_cosmo_site_cpu.cpp
     src/cpu/lsdtt_cosmo_storage_detectability_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_stratigraphy_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_network_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_reach_capacity_cpu.cpp
     src/cpu/lsdtt_cronus_v3_input.cpp
     src/cpu/lsdtt_landslide_size_cpu.cpp
     src/cpu/lsdtt_landslide_placement_cpu.cpp

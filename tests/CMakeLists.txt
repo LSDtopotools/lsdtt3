@@ -7182,13 +7182,48 @@ lsdtt_set_tests_properties(unit_cosmo_raster_axis_order PROPERTIES
 # closed forms equal lsdtt_crn_particle for every non-emulator muon scheme, the
 # inversion round-trips, the two-isotope island lines meet at saturation, and
 # stone / lsdn / CRONUS-emulator site production behaves as each scheme says.
-# Plan: docs/plan_docs/plan_cosmo_storage_tracer.md, tests T-V1 to T-V1c.
 add_executable(lsdtt-test-cosmo-storage-detectability cpp/test_cosmo_storage_detectability.cpp)
 target_link_libraries(lsdtt-test-cosmo-storage-detectability PRIVATE lsdtt3_cpu)
 add_test(NAME unit_cosmo_storage_detectability
          COMMAND lsdtt-test-cosmo-storage-detectability
                  ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
 lsdtt_set_tests_properties(unit_cosmo_storage_detectability PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the atom-carrying stratigraphic
+# stack. A deposit buried in place has the particle burial profile at every
+# depth, before and after a partial removal; a thin released slab equals the
+# Stage 0 point value; removals conserve mass and atoms; lazy update equals
+# annual stepping; split removals equal one removal.
+add_executable(lsdtt-test-cosmo-storage-stratigraphy cpp/test_cosmo_storage_stratigraphy.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-stratigraphy PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_stratigraphy
+         COMMAND lsdtt-test-cosmo-storage-stratigraphy
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_stratigraphy PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the network engine. With no storage
+# the routed concentration is the accumulation kernel's, bit for bit; mixing is
+# in atoms at confluences; a one-year hold at every link conserves mass and
+# atoms; links are receiver chains with one outlet pixel.
+add_executable(lsdtt-test-cosmo-storage-network cpp/test_cosmo_storage_network.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-network PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_network COMMAND lsdtt-test-cosmo-storage-network)
+lsdtt_set_tests_properties(unit_cosmo_storage_network PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the reach_capacity storage model
+# (event deposits in each link's valley floor, depth removal most recent
+# first, borrowed event supply repaid by withholding outflow, network fill
+# held at a target). Width law, zero-event identity, exact sediment budget,
+# equilibrium and relaxed fill, determinism, stored fraction and residence.
+add_executable(lsdtt-test-cosmo-storage-reach-capacity cpp/test_cosmo_storage_reach_capacity.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-reach-capacity PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_reach_capacity
+         COMMAND lsdtt-test-cosmo-storage-reach-capacity
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_reach_capacity PROPERTIES
     LABELS "cosmo")
 
 # Stage 11: four-cardinal centred-difference gradient shared by the

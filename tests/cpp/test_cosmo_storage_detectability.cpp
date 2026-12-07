@@ -7,9 +7,7 @@
 // Released under the GNU Affero General Public Licence v3 or later (AGPL-3.0-or-later)
 //
 // -----------------------------------------------------------------------------
-// Stage 0 of the cosmogenic sand-storage tracer (plan
-// docs/plan_docs/plan_cosmo_storage_tracer.md, tests T-V1, T-V1a, T-V1b,
-// T-V1c). The closed forms in lsdtt_cosmo_storage_detectability_cpu are
+// Stage 0 of the cosmogenic sand-storage tracer (detectability). The closed forms in lsdtt_cosmo_storage_detectability_cpu are
 // written against per-pathway production so that the CRONUS emulator schemes
 // can use them; for every non-emulator scheme they must be the particle's own
 // numbers.

@@ -9,7 +9,6 @@
 //
 // -----------------------------------------------------------------------------
 // Stage 0 of the cosmogenic sand-storage tracer: the detectability analysis.
-// (Plan: docs/plan_docs/plan_cosmo_storage_tracer.md, section 3.)
 //
 // Idealised single-site histories, no landscape:
 //   * a grain inherits the steady-state concentration of a source eroding at
@@ -22,7 +21,7 @@
 // Each mixture is formed in atoms per unit quartz mass and only then turned
 // into a ratio or an apparent (steady-state) erosion rate.
 //
-// PRODUCTION. One scaling scheme and one muon scheme per run (plan D14), with
+// PRODUCTION. One scaling scheme and one muon scheme per run, with
 // the same names and meanings as lsdtt-cosmo-prediction:
 //   scaling_scheme  stone | lsdn
 //   muon_scheme     Braucher | BraucherBorchers | Granger | Schaller |
@@ -184,7 +183,7 @@ struct DetectabilitySettings
 
     // Detection limit = analytical relative uncertainty + buffer. A negative
     // uncertainty means "not set": the matching flags are not computed.
-    // Be-10 and C-14 default to the same value (plan D21); a ratio's limit is
+    // Be-10 and C-14 default to the same value; a ratio's limit is
     // the two combined in quadrature, plus the buffer.
     double be10_relative_uncertainty = 0.03;
     double c14_relative_uncertainty  = 0.03;
