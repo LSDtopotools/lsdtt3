@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "lsdtt_cosmo_raster_cpu.hpp"
+#include "lsdtt_cosmo_storage_detectability_cpu.hpp"
 #include "lsdtt_cosmo_storage_network_cpu.hpp"
 
 namespace lsdtt
@@ -156,6 +157,21 @@ std::vector<ProfileRow> network_profile(const StorageNetwork& net,
                                         const std::vector<double>& p_source_mean,
                                         const std::vector<double>& p_store_by_link,
                                         const DetectionLimits& limits);
+
+// Production in each link's stores: the site production (same functions as
+// Stage 0, build_site_production) at the link's outlet pixel, with its
+// latitude and longitude from the DEM's CRS, its elevation and its
+// topographic shielding (topo_shield may be null: unshielded). Indexed by
+// link id. If p_store_scaling is given it receives each link's Be-10 scaling
+// factor times its topographic shielding: the quantity a production raster
+// from lsdtt-cosmo-prediction holds, for P_store / P_source.
+std::vector<std::array<PathwayProduction, kNuclides>> build_link_production(
+    const StorageNetwork& net,
+    const lsdtt_raster_cpu& dem,
+    const lsdtt_raster_cpu* topo_shield,
+    const ProductionChoice& choice,
+    const CrnNcData& nc,
+    std::vector<double>* p_store_scaling = nullptr);
 
 }  // namespace cosmo_storage
 }  // namespace lsdtt

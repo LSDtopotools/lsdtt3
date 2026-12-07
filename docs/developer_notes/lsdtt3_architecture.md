@@ -1244,11 +1244,20 @@ Current CLI programs are:
 
 - **`lsdtt-cosmo-storage.cpp`** *(experimental; held out of the wheel and the
   CLI reference by `tools/experimental_clis.txt`)*  
-  Cosmogenic nuclides in sand stored in valley deposits. One mode so far,
+  Cosmogenic nuclides in sand stored in valley deposits. Two modes.
   `detectability`: idealised single-site storage, step-change and landslide
   histories, reported as concentrations, C-14/Be-10 and Al-26/Be-10 ratios,
-  apparent erosion rates and detectability flags. Uses
-  `lsdtt_cosmo_storage_detectability_cpu`.
+  apparent erosion rates and detectability flags
+  (`lsdtt_cosmo_storage_detectability_cpu`). `network`: reads the per-pixel
+  concentration and quartz-weight rasters `lsdtt-cosmo-prediction` writes,
+  routes them on the same DEM with the same routing options, and runs the
+  instantaneous, active-bed reference and full (active bed + `reach_capacity`
+  or `well_mixed`) runs; writes per-run concentration, storage/transit signal
+  and stored-fraction rasters, a trunk profile, sample inversions and a summary
+  (`lsdtt_cosmo_storage_network_cpu`, `_reach_capacity_cpu`,
+  `_active_layer_cpu`, `_well_mixed_cpu`, `_scenario_cpu`). Its instantaneous
+  rasters equal `lsdtt-cosmo-prediction`'s `_crn_acc` rasters bit for bit
+  (`unit_cosmo_storage_coupling`).
 
 - **`lsdtt-basin-surface-metrics.cpp`**  
   Per-basin surface metrics extraction. Computes hillshade, relief, roughness, 

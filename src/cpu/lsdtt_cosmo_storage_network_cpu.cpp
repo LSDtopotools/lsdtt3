@@ -27,7 +27,8 @@ namespace cosmo_storage
 NetworkSources build_network_sources(const MultiNuclideRasters& conc,
                                      const lsdtt_raster_cpu& weight,
                                      WeightKind kind,
-                                     const lsdtt_raster_cpu& bulk_eff_erate)
+                                     const lsdtt_raster_cpu& bulk_eff_erate,
+                                     const lsdtt_raster_cpu* window_fraction)
 {
     const lsdtt_raster_meta& meta = conc.Be10.get_meta();
     auto same_grid = [&](const lsdtt_raster_meta& m, const char* what)
@@ -40,6 +41,7 @@ NetworkSources build_network_sources(const MultiNuclideRasters& conc,
     same_grid(conc.C14.get_meta(), "C14 raster");
     same_grid(weight.get_meta(), "weight raster");
     same_grid(bulk_eff_erate.get_meta(), "erosion-rate raster");
+    if (window_fraction) same_grid(window_fraction->get_meta(), "sieve-window fraction raster");
 
     const int nr = meta.n_rows, nc = meta.n_cols;
     const std::int64_t n = static_cast<std::int64_t>(nr) * nc;
@@ -64,8 +66,16 @@ NetworkSources build_network_sources(const MultiNuclideRasters& conc,
         const int row = static_cast<int>(k / nc), col = static_cast<int>(k % nc);
         // Same validity rule as calculate_accumulated_crn_raster_multi.
         if (!bm(row, col) || !am(row, col) || !cm(row, col) || !wm(row, col)) continue;
+        double wv = static_cast<double>(w(row, col));
+        if (window_fraction)
+        {
+            if (!window_fraction->get_mask_array()(row, col)) continue;
+            const double fr = static_cast<double>(window_fraction->get_data_array()(row, col));
+            if (!(fr >= 0.0 && fr <= 1.0))
+                throw std::invalid_argument("build_network_sources: sieve-window fraction outside [0, 1]");
+            wv *= fr;
+        }
         Flux& f = s.pixel[static_cast<std::size_t>(k)];
-        const double wv = static_cast<double>(w(row, col));
         f.weight = wv;
         f.atoms[0] = static_cast<double>(b(row, col)) * wv;
         f.atoms[1] = static_cast<double>(a(row, col)) * wv;

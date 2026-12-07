@@ -14,19 +14,34 @@
 // EXPERIMENTAL and held out of the wheel and the CLI reference
 // (tools/experimental_clis.txt) while its algorithms are still changing.
 //
-// analysis_mode: detectability (Stage 0, the only mode so far)
+// analysis_mode: detectability (Stage 0)
 //   Idealised single-site histories, no landscape: storage at depth for a
 //   time, then mixing with unstored grains; a step change in erosion rate; and
 //   landslide supply. Every case is reported as concentrations, the
 //   C-14/Be-10 and Al-26/Be-10 ratios, apparent (steady-state) erosion rates,
 //   two-isotope-diagram coordinates and detectability flags.
+//   Outputs (CSV, write_path + write_fname + suffix):
+//     _detectability_summary.csv   site production, tau_eff, muon shares, crossover
+//     _detectability_storage.csv   storage cases
+//     _detectability_step_change.csv
+//     _detectability_landslide.csv
+//     _detectability_island.csv    steady-erosion and constant-exposure lines
 //
-// Outputs (CSV, write_path + write_fname + suffix):
-//   _detectability_summary.csv   site production, tau_eff, muon shares, crossover
-//   _detectability_storage.csv   storage cases
-//   _detectability_step_change.csv
-//   _detectability_landslide.csv
-//   _detectability_island.csv    steady-erosion and constant-exposure lines
+// analysis_mode: network
+//   Sand routed through a channel network with storage. Sources are read from
+//   the per-pixel concentration rasters (and quartz weight raster) that
+//   lsdtt-cosmo-prediction writes, and routed on the same DEM with the same
+//   routing options, so the instantaneous run equals its accumulated rasters.
+//   Three runs share one flood stream: instantaneous (no transit, no
+//   storage), reference (active bed only) and full (active bed + the chosen
+//   storage model). Outputs:
+//     _storage_<inst|ref|full>_<Be10|Al26|C14>_conc.tif, _storage_<run>_R1410.tif
+//     _storage_signal_<Be10|C14|R1410>.tif  (full / reference - 1)
+//     _transit_signal_<Be10|C14|R1410>.tif  (reference / instantaneous - 1)
+//     _storage_stored_fraction.tif
+//     _storage_profile.csv   trunk and confluences
+//     _storage_samples.csv   sample points with apparent erosion rates
+//     _storage_summary.csv
 //
 // Usage:
 //   lsdtt-cosmo-storage <path> <parameter_file>
@@ -34,18 +49,40 @@
 //   lsdtt-cosmo-storage -h
 // -----------------------------------------------------------------------------
 
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "../src/core/lsdtt_common_parameters.hpp"
+#include "../src/core/lsdtt_data_loader.hpp"
 #include "../src/core/lsdtt_exe_path.hpp"
+#include "../src/core/lsdtt_flow_base.hpp"
 #include "../src/core/lsdtt_param_parser.hpp"
+#include "../src/core/lsdtt_point_input.hpp"
 #include "../src/core/lsdtt_run_record.hpp"
+#include "../src/core/lsdtt_vector_utils.hpp"
+#include "../src/cpu/lsdtt_cosmo_raster_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_site_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_active_layer_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_detectability_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_network_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_reach_capacity_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_scenario_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_well_mixed_cpu.hpp"
 #include "../src/cpu/lsdtt_crn_parameters.hpp"
+#include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
+#include "../src/cpu/lsdtt_junction_network_cpu.hpp"
+#include "../src/cpu/lsdtt_raster_cpu.hpp"
+#include "../src/cpu/lsdtt_raster_flow_preprocessing_cpu.hpp"
+#include "../src/cpu/lsdtt_raster_nodata_filling_cpu.hpp"
 
 static const std::string k_status    = "experimental";
 static const std::string k_citation  = lsdtt::lsdtt3_citation_url();
@@ -68,6 +105,588 @@ static void print_banner()
         << "=========================================================\n\n";
 }
 
+// -----------------------------------------------------------------------------
+// analysis_mode: network
+// -----------------------------------------------------------------------------
+static void declare_network_parameters(std::map<std::string, bool>& b,
+                                       std::map<std::string, float>& f,
+                                       std::map<std::string, int>& i,
+                                       std::map<std::string, std::string>& s,
+                                       lsdtt::lsdtt_help_registry& h)
+{
+    const std::string src = "Network: sources", rt = "Network: routing",
+                      al = "Network: active layer", st = "Network: storage model",
+                      rc = "Network: reach_capacity", wm = "Network: well_mixed",
+                      run = "Network: run", out = "Network: outputs";
+
+    // Sources (read from lsdtt-cosmo-prediction outputs)
+    for (const char* n : {"be10", "al26", "c14"})
+    {
+        const std::string key = std::string(n) + "_concentration_raster_prefix";
+        s[key] = "NULL";
+        h[key] = {"string", "NULL",
+            std::string("Prefix of the per-pixel ") + n + " concentration raster (atoms/g quartz).",
+            "Network mode. A per-pixel source concentration written by "
+            "lsdtt-cosmo-prediction (e.g. <write_fname>_" + std::string(n == std::string("be10") ? "Be10" : (n == std::string("al26") ? "Al26" : "C14")) +
+            "_step_crn_conc), relative to read_path. Be-10 and C-14 are required; "
+            "Al-26 may be NULL (then it is not reported).",
+            src, "param", ""};
+    }
+    s["quartz_weight_raster_prefix"] = "NULL";
+    h["quartz_weight_raster_prefix"] = {"string", "NULL",
+        "Prefix of the quartz weight raster (kg quartz m^-2 yr^-1).",
+        "Network mode. The <write_fname>_QUARTZ_WEIGHT raster lsdtt-cosmo-prediction "
+        "writes when quartz fertility or ice is used. NULL: mix on the erosion "
+        "rate, as lsdtt-cosmo-prediction does then.",
+        src, "param", ""};
+    s["background_erosion_rate_raster_prefix"] = "NULL";
+    h["background_erosion_rate_raster_prefix"] = {"string", "NULL",
+        "Prefix of the effective erosion rate raster (g/cm2/yr).",
+        "Network mode. Same meaning as in lsdtt-cosmo-prediction: the bulk "
+        "sediment supply, and the mixing weight when no quartz weight raster "
+        "is given. NULL uses effective_erosion_rate everywhere.",
+        src, "param", ""};
+    f["effective_erosion_rate"] = 0.001f;
+    h["effective_erosion_rate"] = {"float", "0.001",
+        "Uniform effective erosion rate (g/cm2/yr) when no raster is given.",
+        "Network mode. Same name and default as lsdtt-cosmo-prediction; use the "
+        "value of the prediction run.",
+        src, "param", ""};
+    f["sieve_window_fraction"] = 1.0f;
+    h["sieve_window_fraction"] = {"float", "1",
+        "Fraction of each source's quartz supply in the sample's sieve window.",
+        "Network mode. Multiplies the mixing weight, so samples are means over "
+        "quartz in the window. A uniform value does not change concentrations; "
+        "use sieve_window_fraction_raster_prefix where sources differ.",
+        src, "param", ""};
+    s["sieve_window_fraction_raster_prefix"] = "NULL";
+    h["sieve_window_fraction_raster_prefix"] = {"string", "NULL",
+        "Prefix of a raster of the sieve-window fraction per source pixel (0-1).",
+        "Network mode. Overrides sieve_window_fraction. Nodata pixels are not "
+        "sources.",
+        src, "param", ""};
+
+    // Routing: the same names and defaults as lsdtt-cosmo-prediction.
+    lsdtt::declare_fill_before_routing_parameter(b, h);
+    f["min_slope_for_fill"] = 0.0001f;
+    h["min_slope_for_fill"] = {"float", "0.0001",
+        "Minimum slope imposed when filling pits.",
+        "Network mode. Use the value of the lsdtt-cosmo-prediction run.",
+        rt, "param", ""};
+    s["boundary_conditions"] = "oooo";
+    h["boundary_conditions"] = {"string", "oooo",
+        "Flow boundary conditions (north, east, south, west).",
+        "Network mode. Use the value of the lsdtt-cosmo-prediction run.",
+        rt, "param", ""};
+    lsdtt::declare_channel_initiation_parameters(i, h);
+    lsdtt::declare_interior_nodata_parameters(i, s, h);
+
+    // Production
+    s["topographic_shielding_raster_prefix"] = "NULL";
+    h["topographic_shielding_raster_prefix"] = {"string", "NULL",
+        "Prefix of a topographic shielding raster (0-1).",
+        "Network mode. Shields store production (at each link's outlet pixel) "
+        "and the inversion at sample points. NULL uses topo_shield_value.",
+        "Production", "param", ""};
+    f["topo_shield_value"] = 1.0f;
+    h["topo_shield_value"] = {"float", "1",
+        "Uniform topographic shielding factor when no raster is given.", "",
+        "Production", "param", ""};
+
+    // Active layer
+    f["virtual_velocity_m_yr"] = 130.0f;
+    h["virtual_velocity_m_yr"] = {"float", "130",
+        "Virtual velocity of bed-material sand (m/yr).",
+        "Network mode. Long-term mean of hop length over rest time. 130 m/yr is "
+        "Benda & Dunne's value for a gravel-dominated bed; sand moves faster.",
+        al, "param", ""};
+    f["active_layer_thickness_metres"] = 0.5f;
+    h["active_layer_thickness_metres"] = {"float", "0.5",
+        "Active-layer thickness (m) over which production is averaged.", "",
+        al, "param", ""};
+    f["water_depth_metres"] = 0.0f;
+    h["water_depth_metres"] = {"float", "0",
+        "Water depth shielding the bed (m).",
+        "Network mode. 0 = bed exposed (the upper bound on production).",
+        al, "param", ""};
+
+    // Storage model
+    s["storage_model"] = "reach_capacity";
+    h["storage_model"] = {"string", "reach_capacity",
+        "Storage model of the full run.",
+        "reach_capacity = deposits in links filled and emptied by Gumbel floods "
+        "with exact stratigraphy. well_mixed_yanites = one well-mixed bucket per "
+        "link (Yanites et al. 2009). well_mixed_lauer_willenbring = a floodplain "
+        "exchanging with the channel at every pixel (Lauer & Willenbring 2010).",
+        st, "param", ""};
+    f["channel_width_coefficient"] = 1.1265e-3f;
+    h["channel_width_coefficient"] = {"float", "0.0011265",
+        "k in channel width W = k A^b (A in m^2, W in m).",
+        "Default fitted to ~1 m at 4 km^2 and ~10 m at 694 km^2.",
+        st, "param", ""};
+    f["channel_width_exponent"] = 0.4466f;
+    h["channel_width_exponent"] = {"float", "0.4466", "b in W = k A^b.", "", st, "param", ""};
+    f["valley_to_channel_width_ratio"] = 10.0f;
+    h["valley_to_channel_width_ratio"] = {"float", "10",
+        "Valley-floor (store) width over channel width.", "", st, "param", ""};
+    f["fill_density_kg_m3"] = 1800.0f;   // shared with detectability (already declared)
+
+    // reach_capacity
+    f["max_storage_thickness_metres"] = 2.0f;
+    h["max_storage_thickness_metres"] = {"float", "2", "Thickness of a full store (m).", "", rc, "param", ""};
+    f["flood_anchor_return_period_1_yr"] = 10.0f;
+    h["flood_anchor_return_period_1_yr"] = {"float", "10",
+        "Return period (yr) of the first flood-size anchor.",
+        "Package size (years of the link's mean load) is linear in the Gumbel "
+        "reduced variate through two anchors. An assumption to test.",
+        rc, "param", ""};
+    f["flood_anchor_load_years_1"] = 0.5f;
+    h["flood_anchor_load_years_1"] = {"float", "0.5",
+        "Package of the first anchor flood, in years of the link's mean load.", "", rc, "param", ""};
+    f["flood_anchor_return_period_2_yr"] = 100.0f;
+    h["flood_anchor_return_period_2_yr"] = {"float", "100",
+        "Return period (yr) of the second flood-size anchor.", "", rc, "param", ""};
+    f["flood_anchor_load_years_2"] = 5.0f;
+    h["flood_anchor_load_years_2"] = {"float", "5",
+        "Package of the second anchor flood, in years of the link's mean load.", "", rc, "param", ""};
+    s["flood_extent"] = "basin";
+    h["flood_extent"] = {"string", "basin",
+        "basin = one flood per year for the whole network; link = each link draws its own.",
+        "", rc, "param", ""};
+    s["flood_response"] = "erode_or_deposit";
+    h["flood_response"] = {"string", "erode_or_deposit",
+        "erode_or_deposit or erode_then_deposit.",
+        "erode_or_deposit: at each link a flood erodes or deposits its package; "
+        "the equilibrium controller sets the share that erode. "
+        "erode_then_deposit: every flood erodes then deposits.",
+        rc, "param", ""};
+    f["target_fill_fraction"] = 0.5f;
+    h["target_fill_fraction"] = {"float", "0.5",
+        "Network fill (stored mass over capacity) held after spin-up.",
+        "A starting guess to test; there are no data.", rc, "param", ""};
+    f["target_fill_drift_per_kyr"] = 0.0f;
+    h["target_fill_drift_per_kyr"] = {"float", "0",
+        "Change in the target fill per kyr after spin-up (relaxed mode).", "", rc, "param", ""};
+    f["withhold_fraction"] = 0.5f;
+    h["withhold_fraction"] = {"float", "0.5",
+        "Share of a link's outflow withheld to repay borrowed event supply.", "", rc, "param", ""};
+    f["controller_window_yr"] = 200.0f;
+    h["controller_window_yr"] = {"float", "200",
+        "Years between adjustments of the equilibrium controller.", "", rc, "param", ""};
+    i["random_seed"] = 33;
+    h["random_seed"] = {"int", "33", "Seed of the flood stream and the erode-or-deposit draws.", "",
+        rc, "param", ""};
+
+    // well_mixed
+    f["storage_depth_coefficient"] = 2.0f;
+    h["storage_depth_coefficient"] = {"float", "2",
+        "Store thickness h = c A^d (A in m^2, h in m): c.",
+        "Yanites bucket depth or Lauer & Willenbring bank height.", wm, "param", ""};
+    f["storage_depth_exponent"] = 0.0f;
+    h["storage_depth_exponent"] = {"float", "0", "d in h = c A^d.", "", wm, "param", ""};
+    f["migration_rate_m_yr"] = 0.24f;
+    h["migration_rate_m_yr"] = {"float", "0.24", "Channel migration rate (m/yr).",
+        "Lauer & Willenbring. Default: the Neuse value of their Table 2.", wm, "param", ""};
+    f["sinuosity"] = 1.8f;
+    h["sinuosity"] = {"float", "1.8", "Channel sinuosity.", "Lauer & Willenbring.", wm, "param", ""};
+    f["aggradation_rate_m_yr"] = 0.0f;
+    h["aggradation_rate_m_yr"] = {"float", "0", "Valley aggradation rate (m/yr).",
+        "Lauer & Willenbring: material lost to the valley fill.", wm, "param", ""};
+    f["floodplain_class_fraction"] = 0.75f;
+    h["floodplain_class_fraction"] = {"float", "0.75",
+        "Fraction of the floodplain in the tracked size class.", "Lauer & Willenbring.",
+        wm, "param", ""};
+
+    // Run
+    i["spin_up_yr"] = 3000;
+    h["spin_up_yr"] = {"int", "3000", "Years run before reporting.",
+        "Long enough for every store to reach its own steady state; for C-14 "
+        "in floodplains that can be ~30 kyr.", run, "param", ""};
+    i["report_window_yr"] = 5000;
+    h["report_window_yr"] = {"int", "5000",
+        "Years over which reported values are flux-weighted means.", "", run, "param", ""};
+
+    // Samples
+    s["sample_points_fname"] = "NULL";
+    h["sample_points_fname"] = {"string", "NULL",
+        "CSV of sample points (latitude, longitude).",
+        "Network mode. Points are snapped to the channel and inverted for "
+        "apparent erosion rates in every run.", run, "param", ""};
+    i["sample_snap_max_search_radius_pixels"] = 3;
+    h["sample_snap_max_search_radius_pixels"] = {"int", "3",
+        "Maximum search radius (pixels) when snapping samples to the channel.", "", run, "param", ""};
+
+    // Outputs
+    s["write_output_format"] = "cog";
+    h["write_output_format"] = {"string", "cog", "Raster format: cog, gtiff or same_as_input.", "",
+        out, "param", ""};
+    b["write_run_concentration_rasters"] = true;
+    h["write_run_concentration_rasters"] = {"bool", "true",
+        "Write per-run concentration and C-14/Be-10 rasters.", "", out, "switch", ""};
+    b["write_storage_signal_rasters"] = true;
+    h["write_storage_signal_rasters"] = {"bool", "true",
+        "Write storage and transit signal rasters.", "", out, "switch", ""};
+    b["write_stored_fraction_raster"] = true;
+    h["write_stored_fraction_raster"] = {"bool", "true",
+        "Write the share of the flux that has been stored.", "", out, "switch", ""};
+}
+
+template <class Map>
+static double num(Map& m, const char* k) { return static_cast<double>(m[k]); }
+
+static int run_network(lsdtt::lsdtt_param_parser& pp,
+                       std::map<std::string, bool>& bf,
+                       std::map<std::string, float>& ff,
+                       std::map<std::string, int>& ifs,
+                       std::map<std::string, std::string>& sf)
+{
+    using namespace lsdtt;
+    using namespace lsdtt::cosmo_storage;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    if (sf["be10_concentration_raster_prefix"] == "NULL" || sf["c14_concentration_raster_prefix"] == "NULL")
+        throw std::invalid_argument("network mode needs be10_concentration_raster_prefix and "
+                                    "c14_concentration_raster_prefix");
+    const std::string model_name = sf["storage_model"];
+    if (model_name != "reach_capacity" && model_name != "well_mixed_yanites"
+        && model_name != "well_mixed_lauer_willenbring")
+        throw std::invalid_argument("storage_model must be reach_capacity, well_mixed_yanites or "
+                                    "well_mixed_lauer_willenbring");
+    if (sf["flood_extent"] != "basin" && sf["flood_extent"] != "link")
+        throw std::invalid_argument("flood_extent must be basin or link");
+    if (sf["flood_response"] != "erode_or_deposit" && sf["flood_response"] != "erode_then_deposit")
+        throw std::invalid_argument("flood_response must be erode_or_deposit or erode_then_deposit");
+    raster_output_format out_fmt = raster_output_format::cog;
+    if (sf["write_output_format"] == "gtiff") out_fmt = raster_output_format::gtiff;
+    else if (sf["write_output_format"] == "same_as_input") out_fmt = raster_output_format::same_as_input;
+
+    // Site config, validated before any I/O (same as lsdtt-cosmo-prediction).
+    CosmoSiteConfig site_cfg;
+    site_cfg.muon_scheme = sf["muon_scheme"];
+    site_cfg.scaling_scheme = sf["scaling_scheme"];
+    site_cfg.atmosphere = sf["atmosphere"];
+    site_cfg.crn_nc_file = sf["crn_nc_fname"];
+    site_cfg.topographic_shielding_raster_prefix = sf["topographic_shielding_raster_prefix"];
+    site_cfg.topo_shield_value = num(ff, "topo_shield_value");
+    site_cfg.read_path = pp.get_read_path();
+    constexpr CosmoSiteCaps caps = CosmoSiteCaps::Production | CosmoSiteCaps::ShieldingScalars
+                                   | CosmoSiteCaps::ShieldingRasters;
+    validate_cosmo_site_config(site_cfg, caps);
+
+    // DEM and routing, as lsdtt-cosmo-prediction does them.
+    lsdtt_data_loader loader;
+    std::cout << "Loading DEM: " << pp.get_full_read_path() << "\n";
+    loader.open_raster(pp.get_full_read_path());
+    lsdtt_raster_cpu dem(loader);
+    std::cout << apply_interior_nodata_method(dem, sf["interior_nodata_method"],
+                                              sf["nodata_fill_method_choice"],
+                                              ifs["nodata_fill_max_iter"], 0) << "\n";
+    const lsdtt_raster_meta& meta = dem.get_meta();
+    lsdtt_raster_cpu dem_for_flow = dem;
+    if (bf["fill_before_routing"])
+        dem_for_flow = fill_pits(dem, static_cast<float>(ff["min_slope_for_fill"]));
+    lsdtt_flowinfo_options fo;
+    fo.boundary_conditions = sf["boundary_conditions"];
+    fo.build_topological_order = true;
+    fo.build_s_vector = sf["sample_points_fname"] != "NULL";
+    std::unique_ptr<lsdtt_flow_base> flow_ptr =
+        make_flow_base(dem_for_flow.get_data_array(), dem_for_flow.get_mask_array(), dem_for_flow.get_meta(), fo);
+    const auto& flow = dynamic_cast<const lsdtt_flowinfo&>(*flow_ptr);
+    const lsdtt_junction_network_cpu junctions(
+        flow, flow.get_sources_index_threshold(ifs["threshold_contributing_pixels"]));
+
+    // Source rasters.
+    auto load = [&](const std::string& prefix) {
+        const std::string path = pp.add_read_path_if_needed(prefix + ".tif");
+        std::cout << "Loading " << path << "\n";
+        lsdtt_data_loader ld;
+        ld.open_raster(path);
+        return lsdtt_raster_cpu(ld);
+    };
+    const bool have_al26 = sf["al26_concentration_raster_prefix"] != "NULL";
+    lsdtt_raster_cpu be10 = load(sf["be10_concentration_raster_prefix"]);
+    lsdtt_raster_cpu c14 = load(sf["c14_concentration_raster_prefix"]);
+    lsdtt_raster_cpu al26 = have_al26 ? load(sf["al26_concentration_raster_prefix"])
+                                      : load_raster_or_uniform(be10, "NULL", "", 0.0);
+    const MultiNuclideRasters conc{std::move(be10), std::move(al26), std::move(c14)};
+    const lsdtt_raster_cpu erate = load_raster_or_uniform(
+        dem, sf["background_erosion_rate_raster_prefix"], pp.get_read_path(), num(ff, "effective_erosion_rate"));
+    const bool have_quartz = sf["quartz_weight_raster_prefix"] != "NULL";
+    const lsdtt_raster_cpu weight = have_quartz ? load(sf["quartz_weight_raster_prefix"]) : erate;
+    std::unique_ptr<lsdtt_raster_cpu> window;
+    if (sf["sieve_window_fraction_raster_prefix"] != "NULL")
+        window = std::make_unique<lsdtt_raster_cpu>(load(sf["sieve_window_fraction_raster_prefix"]));
+    else if (num(ff, "sieve_window_fraction") != 1.0)
+        window = std::make_unique<lsdtt_raster_cpu>(
+            load_raster_or_uniform(dem, "NULL", "", num(ff, "sieve_window_fraction")));
+    const NetworkSources sources = build_network_sources(
+        conc, weight, have_quartz ? WeightKind::quartz_kg_m2_yr : WeightKind::erosion_eff, erate, window.get());
+
+    // Site (production, shielding) for the inversion and P_source; Be-10 and
+    // C-14 rasters differ under lsdn.
+    site_cfg.nuclide = "Be10";
+    const CosmoSite site_be = build_cosmo_site(dem, site_cfg, caps);
+    std::cout << site_be.summary() << "\n";
+    site_cfg.nuclide = "C14";
+    const CosmoSite site_c = build_cosmo_site(dem, site_cfg, caps);
+
+    // Network and per-pixel geometry.
+    StorageNetwork probe(flow, junctions, sources);
+    const std::int64_t n = probe.n_pixels();
+    std::cout << "Channel network: " << probe.channel_order().size() << " channel pixels, "
+              << probe.links().size() << " links\n";
+    const std::vector<double> area = flow.accumulate();
+    std::vector<double> length(static_cast<std::size_t>(n), meta.cell_size);
+    for (std::int64_t k = 0; k < n; ++k)
+    {
+        if (!flow.is_valid_cell(k)) continue;
+        const std::int64_t r = flow.receiver_of_unchecked(k);
+        if (r >= 0 && r != k && (r / meta.n_cols) != (k / meta.n_cols) && (r % meta.n_cols) != (k % meta.n_cols))
+            length[k] = meta.cell_size * std::sqrt(2.0);
+    }
+    const ProductionChoice choice{sf["scaling_scheme"], sf["muon_scheme"], sf["atmosphere"]};
+    std::vector<double> p_store;
+    const auto link_prod = build_link_production(probe, dem, &site_be.topographic_shielding(), choice,
+                                                 site_be.crn_nc(), &p_store);
+    // Quartz-weighted mean source scaling (x shielding) upstream of every pixel.
+    std::vector<double> p_source(static_cast<std::size_t>(n), 0.0);
+    {
+        lsdtt_raster_cpu ps = site_be.production();
+        auto& d = ps.get_data_array();
+        const auto& t = site_be.topographic_shielding().get_data_array();
+        for (int r = 0; r < meta.n_rows; ++r)
+            for (int c = 0; c < meta.n_cols; ++c) d(r, c) *= t(r, c);
+        const lsdtt_raster_cpu acc = calculate_accumulated_crn_raster(ps, weight, flow);
+        for (std::int64_t k = 0; k < n; ++k)
+            if (acc.get_mask_array().data()[k]) p_source[k] = acc.get_data()[static_cast<std::size_t>(k)];
+    }
+
+    // Models.
+    StorageNetwork inst_net(flow, junctions, sources), ref_net(flow, junctions, sources),
+        full_net(flow, junctions, sources);
+    ActiveLayerParams ap;
+    ap.virtual_velocity_m_yr = num(ff, "virtual_velocity_m_yr");
+    ap.thickness_m = num(ff, "active_layer_thickness_metres");
+    ap.fill_density_kg_m3 = num(ff, "fill_density_kg_m3");
+    ap.water_depth_m = num(ff, "water_depth_metres");
+    ActiveLayerModel al_ref(ref_net, length, link_prod, ap), al_full(full_net, length, link_prod, ap);
+    al_ref.initialise_at_instantaneous(ref_net);
+    al_full.initialise_at_instantaneous(full_net);
+
+    std::unique_ptr<ReachCapacityModel> rcm;
+    std::unique_ptr<WellMixedModel> wmm;
+    StorageModel* store = nullptr;
+    if (model_name == "reach_capacity")
+    {
+        ReachCapacityParams rp;
+        rp.width_coefficient = num(ff, "channel_width_coefficient");
+        rp.width_exponent = num(ff, "channel_width_exponent");
+        rp.valley_to_channel_width_ratio = num(ff, "valley_to_channel_width_ratio");
+        rp.max_storage_thickness_m = num(ff, "max_storage_thickness_metres");
+        rp.fill_density_kg_m3 = num(ff, "fill_density_kg_m3");
+        rp.flood_anchor_return_period_1_yr = num(ff, "flood_anchor_return_period_1_yr");
+        rp.flood_anchor_load_years_1 = num(ff, "flood_anchor_load_years_1");
+        rp.flood_anchor_return_period_2_yr = num(ff, "flood_anchor_return_period_2_yr");
+        rp.flood_anchor_load_years_2 = num(ff, "flood_anchor_load_years_2");
+        rp.basin_wide_floods = sf["flood_extent"] == "basin";
+        rp.flood_erodes_or_deposits = sf["flood_response"] == "erode_or_deposit";
+        rp.target_fill_fraction = num(ff, "target_fill_fraction");
+        rp.target_fill_drift_per_kyr = num(ff, "target_fill_drift_per_kyr");
+        rp.withhold_fraction = num(ff, "withhold_fraction");
+        rp.controller_window_yr = num(ff, "controller_window_yr");
+        rp.seed = static_cast<std::uint64_t>(ifs["random_seed"]);
+        rcm = std::make_unique<ReachCapacityModel>(full_net, sources, area, length, link_prod, rp);
+        store = rcm.get();
+    }
+    else
+    {
+        WellMixedParams wp;
+        wp.form = model_name == "well_mixed_yanites" ? WellMixedForm::yanites_bucket
+                                                     : WellMixedForm::lauer_willenbring;
+        wp.width_coefficient = num(ff, "channel_width_coefficient");
+        wp.width_exponent = num(ff, "channel_width_exponent");
+        wp.valley_to_channel_width_ratio = num(ff, "valley_to_channel_width_ratio");
+        wp.storage_depth_coefficient = num(ff, "storage_depth_coefficient");
+        wp.storage_depth_exponent = num(ff, "storage_depth_exponent");
+        wp.fill_density_kg_m3 = num(ff, "fill_density_kg_m3");
+        wp.migration_rate_m_yr = num(ff, "migration_rate_m_yr");
+        wp.sinuosity = num(ff, "sinuosity");
+        wp.aggradation_rate_m_yr = num(ff, "aggradation_rate_m_yr");
+        wp.floodplain_class_fraction = num(ff, "floodplain_class_fraction");
+        wmm = std::make_unique<WellMixedModel>(full_net, sources, area, length, link_prod, wp);
+        wmm->initialise_at_instantaneous(full_net);
+        store = wmm.get();
+    }
+    CompositeStorageModel full({&al_full, store});
+
+    ThreeRunParams tp;
+    tp.spin_up_yr = ifs["spin_up_yr"];
+    tp.report_yr = ifs["report_window_yr"];
+    std::cout << "Running " << tp.spin_up_yr << " spin-up + " << tp.report_yr
+              << " reported years (instantaneous, reference, full: " << model_name << ")...\n";
+    const ThreeRunResult r = run_three(inst_net, ref_net, al_ref, full_net, full, tp);
+    const Signals sig = compute_signals(r);
+
+    // ---- rasters ----------------------------------------------------------------
+    const float nodata = static_cast<float>(meta.no_data_value);
+    auto write = [&](const std::vector<double>& v, const std::string& suffix) {
+        std::vector<float> d(static_cast<std::size_t>(n), nodata);
+        for (std::int64_t k = 0; k < n; ++k)
+            if (std::isfinite(v[k])) d[k] = static_cast<float>(v[k]);
+        const std::string path = pp.make_output_path(suffix, ".tif");
+        std::cout << "Writing " << path << "\n";
+        loader.write_full(d, meta, path, out_fmt);
+    };
+    const char* nucs[3] = {"Be10", "Al26", "C14"};
+    const char* runs[3] = {"inst", "ref", "full"};
+    if (bf["write_run_concentration_rasters"])
+    {
+        // The instantaneous run is written from the one-year accumulated flux,
+        // which is the lsdtt-cosmo-prediction accumulation exactly.
+        for (int c = 0; c < kNuclides; ++c)
+        {
+            if (c == 1 && !have_al26) continue;
+            std::vector<double> inst(static_cast<std::size_t>(n), std::numeric_limits<double>::quiet_NaN());
+            for (std::int64_t k = 0; k < n; ++k)
+                if (inst_net.instantaneous()[k].weight > 0.0) inst[k] = inst_net.instantaneous()[k].concentration(c);
+            write(inst, std::string("_storage_inst_") + nucs[c] + "_conc");
+            for (int run = 1; run < kRuns; ++run)
+                write(r.conc[run][c], std::string("_storage_") + runs[run] + "_" + nucs[c] + "_conc");
+        }
+        for (int run = 0; run < kRuns; ++run)
+        {
+            std::vector<double> ratio(static_cast<std::size_t>(n));
+            for (std::int64_t k = 0; k < n; ++k) ratio[k] = r.conc[run][2][k] / r.conc[run][0][k];
+            write(ratio, std::string("_storage_") + runs[run] + "_R1410");
+        }
+    }
+    if (bf["write_storage_signal_rasters"])
+    {
+        write(sig.storage[0], "_storage_signal_Be10");
+        write(sig.storage[2], "_storage_signal_C14");
+        write(sig.storage_c14_be10, "_storage_signal_R1410");
+        write(sig.transit[0], "_transit_signal_Be10");
+        write(sig.transit[2], "_transit_signal_C14");
+        write(sig.transit_c14_be10, "_transit_signal_R1410");
+    }
+    if (bf["write_stored_fraction_raster"]) write(r.stored_fraction, "_storage_stored_fraction");
+
+    // ---- profile ----------------------------------------------------------------
+    DetectionLimits lim;
+    lim.be10_relative_uncertainty = num(ff, "be10_relative_uncertainty");
+    lim.c14_relative_uncertainty = num(ff, "c14_relative_uncertainty");
+    lim.detection_buffer = num(ff, "detection_buffer");
+    const auto prof = network_profile(full_net, r, sig, area, length, p_source, p_store, lim);
+    {
+        const std::string path = pp.make_output_path("_storage_profile", ".csv");
+        std::ofstream o(path);
+        o << std::setprecision(10)
+          << "row,col,on_trunk,confluence,drainage_area_m2,distance_from_outlet_metres,stored_fraction,"
+             "storage_signal_Be10,storage_signal_R1410,transit_signal_Be10,transit_signal_R1410,"
+             "p_store_over_p_source,storage_Be10_below_limit,storage_R1410_below_limit\n";
+        for (const auto& p : prof)
+            o << p.node / meta.n_cols << "," << p.node % meta.n_cols << "," << p.on_trunk << ","
+              << p.confluence << "," << p.drainage_area_m2 << "," << p.distance_from_outlet_m << ","
+              << p.stored_fraction << "," << p.storage_be10 << "," << p.storage_c14_be10 << ","
+              << p.transit_be10 << "," << p.transit_c14_be10 << "," << p.p_store_over_p_source << ","
+              << p.be10_below_limit << "," << p.ratio_below_limit << "\n";
+        std::cout << "Wrote " << path << " (" << prof.size() << " rows)\n";
+    }
+
+    // ---- samples ----------------------------------------------------------------
+    if (sf["sample_points_fname"] != "NULL")
+    {
+        const std::string pts_path = pp.add_read_path_if_needed(sf["sample_points_fname"]);
+        std::vector<lsdtt_input_point> pts = load_csv_latitude_longitude_points_in_raster_crs(pts_path, meta);
+        lsdtt_square_snap_options so;
+        so.contributing_pixels_threshold = static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
+        so.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
+        so.min_search_radius_pixels = 1;
+        std::vector<std::int64_t> nodes;
+        std::vector<int> ids;
+        for (const auto& pt : pts)
+        {
+            if (pt.status != lsdtt_point_input_status::success) continue;
+            const lsdtt_snap_result sn =
+                snap_pixel_to_contributing_pixels_threshold_expanding_square(flow, pt.row, pt.col, so);
+            if (sn.status != lsdtt_snap_status::success) continue;
+            nodes.push_back(sn.snapped_flat);
+            ids.push_back(pt.point_id);
+        }
+        InversionInputs inv;
+        inv.muon_scheme = sf["muon_scheme"];
+        inv.production = {&site_be.production(), nullptr, &site_c.production()};
+        inv.topo_shield = &site_be.topographic_shielding();
+        inv.snow_shield = &site_be.snow_shielding();
+        inv.self_shield = &site_be.self_shielding();
+        inv.flow = &flow;
+        inv.emulator = site_be.emulator_inputs();
+        const auto res = invert_at_samples(r, nodes, inv);
+        const lsdtt_raster_cpu true_mean = calculate_upstream_arithmetic_mean_raster(erate, flow);
+        const double to_mm_kyr = 1.0e7 / num(ff, "rock_density_kg_m3");
+        const std::string path = pp.make_output_path("_storage_samples", ".csv");
+        std::ofstream o(path);
+        o << std::setprecision(10) << "point_id,row,col,drainage_area_m2,stored_fraction,true_mean_erate_mm_kyr";
+        for (const char* run : runs)
+            o << "," << run << "_Be10_conc," << run << "_C14_conc," << run << "_R1410," << run
+              << "_apparent_erate_Be10_mm_kyr," << run << "_apparent_erate_C14_mm_kyr";
+        o << "\n";
+        for (std::size_t i = 0; i < res.size(); ++i)
+        {
+            const std::int64_t k = res[i].node;
+            o << ids[i] << "," << k / meta.n_cols << "," << k % meta.n_cols << "," << area[k] << ","
+              << r.stored_fraction[k] << "," << true_mean.get_data()[static_cast<std::size_t>(k)] * to_mm_kyr;
+            for (int run = 0; run < kRuns; ++run)
+                o << "," << r.conc[run][0][k] << "," << r.conc[run][2][k] << ","
+                  << r.conc[run][2][k] / r.conc[run][0][k] << "," << res[i].eff_erate[run][0] * to_mm_kyr << ","
+                  << res[i].eff_erate[run][2] * to_mm_kyr;
+            o << "\n";
+        }
+        std::cout << "Wrote " << path << " (" << res.size() << " of " << pts.size() << " points snapped)\n";
+    }
+
+    // ---- summary ----------------------------------------------------------------
+    {
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const std::int64_t o = prof.empty() ? -1 : prof.front().node;
+        const std::string path = pp.make_output_path("_storage_summary", ".csv");
+        std::ofstream s(path);
+        s << std::setprecision(10) << "quantity,value\n"
+          << "storage_model," << model_name << "\n"
+          << "channel_pixels," << full_net.channel_order().size() << "\n"
+          << "links," << full_net.links().size() << "\n"
+          << "spin_up_yr," << tp.spin_up_yr << "\nreport_window_yr," << tp.report_yr << "\n"
+          << "run_seconds," << secs << "\n";
+        if (o >= 0)
+            s << "outlet_drainage_area_m2," << area[o] << "\noutlet_stored_fraction," << r.stored_fraction[o]
+              << "\noutlet_storage_signal_Be10," << sig.storage[0][o]
+              << "\noutlet_storage_signal_R1410," << sig.storage_c14_be10[o]
+              << "\noutlet_transit_signal_Be10," << sig.transit[0][o]
+              << "\noutlet_transit_signal_R1410," << sig.transit_c14_be10[o] << "\n";
+        if (rcm)
+        {
+            const auto& t = rcm->totals();
+            s << "deposited_g," << t.deposited_g << "\nreleased_g," << t.released_g << "\nborrowed_g,"
+              << t.borrowed_g << "\nwithheld_g," << t.withheld_g << "\nn_deposits," << t.n_deposits
+              << "\nn_removals," << t.n_removals << "\nfinal_fill_fraction," << rcm->total_stored_g() / rcm->total_capacity_g()
+              << "\n";
+        }
+        if (wmm)
+        {
+            const auto& t = wmm->totals();
+            s << "to_store_g," << t.to_store_g << "\nreturned_g," << t.returned_g << "\nto_valley_fill_g,"
+              << t.to_valley_fill_g << "\nn_depleted_pixel_years," << t.n_depleted << "\n";
+        }
+        std::cout << "Wrote " << path << "\n";
+        if (o >= 0)
+            std::cout << "Outlet: stored fraction " << r.stored_fraction[o] << "; storage signal Be-10 "
+                      << 100.0 * sig.storage[0][o] << " %, C-14/Be-10 " << 100.0 * sig.storage_c14_be10[o]
+                      << " %; transit signal Be-10 " << 100.0 * sig.transit[0][o] << " %\n";
+        std::cout << "Network run took " << secs << " s\n";
+    }
+    return 0;
+}
+
 int main(int argc, char* argv[])
 {
     using namespace lsdtt::cosmo_storage;
@@ -87,10 +706,13 @@ int main(int argc, char* argv[])
     // --- Analysis ------------------------------------------------------------
     string_default_map["analysis_mode"] = "detectability";
     help_map["analysis_mode"] = {"string","detectability",
-        "Which analysis to run. Only detectability exists so far.",
+        "Which analysis to run: detectability or network.",
         "detectability = idealised single-site histories (storage, step change, "
         "landslide supply) and whether their effect on Be-10 and on C-14/Be-10 "
-        "exceeds the detection limit.",
+        "exceeds the detection limit. network = sand routed through the channel "
+        "network of a DEM with a storage model, from the source rasters that "
+        "lsdtt-cosmo-prediction writes; three runs (instantaneous, active-bed "
+        "reference, full) give the transit and storage signals at every pixel.",
         "Analysis", "param", ""};
 
     // --- Production (same names and meanings as lsdtt-cosmo-prediction) ------
@@ -258,6 +880,9 @@ int main(int argc, char* argv[])
         "Extra relative margin added to every detection limit.", "",
         "Detection", "param", ""};
 
+    declare_network_parameters(bool_default_map, float_default_map, int_default_map,
+                               string_default_map, help_map);
+
     if (cli_args.help_requested)
     {
         lsdtt::lsdtt_param_parser::print_terminal_help(
@@ -281,12 +906,29 @@ int main(int argc, char* argv[])
                             string_default_map);
     auto bf = pp.get_bool_parameters();
     auto ff = pp.get_float_parameters();
+    auto ifs = pp.get_int_parameters();
     auto sf = pp.get_string_parameters();
+
+    if (sf["analysis_mode"] == "network")
+    {
+        int rc = 1;
+        try { rc = run_network(pp, bf, ff, ifs, sf); }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: " << e.what() << "\n";
+            return 1;
+        }
+        if (rc != 0) return rc;
+        pp.print_help(help_map, pp.get_write_fname() + "_README", k_status, k_citation);
+        pp.print_parameters();
+        std::cout << "\nlsdtt-cosmo-storage: done.\n";
+        return run_record.succeed();
+    }
 
     try
     {
         if (sf["analysis_mode"] != "detectability")
-            throw std::invalid_argument("analysis_mode must be detectability (got \"" +
+            throw std::invalid_argument("analysis_mode must be detectability or network (got \"" +
                                         sf["analysis_mode"] + "\")");
 
         // Sites

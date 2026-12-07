@@ -1,0 +1,200 @@
+// test_cosmo_storage_coupling.cpp
+//
+// Part of lsdtt3 -- https://github.com/LSDtopotools/lsdtt3
+//
+// Copyright (C) 2026 Simon M. Mudd
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Released under the GNU Affero General Public Licence v3 or later (AGPL-3.0-or-later)
+//
+// -----------------------------------------------------------------------------
+// End-to-end coupling of lsdtt-cosmo-storage (analysis_mode: network) to
+// lsdtt-cosmo-prediction by file (T-V4). Three CTest stages use this driver:
+//
+//   --write-fixture <dir>  a projected 65 x 65 diamond-square DEM (30 m,
+//                          synthetic georeference), two sample points, and
+//                          the parameter files of both CLIs
+//   (lsdtt-cosmo-prediction, then lsdtt-cosmo-storage, run on them)
+//   --compare <dir>        T-V4: the storage run's instantaneous rasters equal
+//                          lsdtt-cosmo-prediction's accumulated rasters
+//                          (quartz-weighted, multi-isotope step change) at
+//                          every pixel, bit for bit, with the same nodata
+//                          mask; plus the outputs are present and sane
+//                          (stored fraction in [0, 1], profile rows, both
+//                          samples snapped and inverted)        (metamorphic)
+// -----------------------------------------------------------------------------
+
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "../../src/core/lsdtt_data_loader.hpp"
+#include "../../src/core/lsdtt_vector_utils.hpp"
+#include "../../src/cpu/lsdtt_raster_cpu.hpp"
+#include "../../src/cpu/lsdtt_raster_synthetic_surfaces_cpu.hpp"
+
+using namespace lsdtt;
+
+namespace
+{
+
+int g_checks = 0, g_failures = 0;
+
+void check(bool ok, const std::string& what)
+{
+    ++g_checks;
+    if (!ok) { ++g_failures; std::cerr << "FAIL: " << what << "\n"; }
+}
+
+int write_fixture(const std::string& dir)
+{
+    const int nr = 65, nc = 65;
+    lsdtt_raster_cpu ds = generate_diamond_square_surface(nr, nc, 30.0, 11, 0.55, 1.0, 0.0, 20.0);
+    auto& z = ds.get_data_array();
+    for (int r = 0; r < nr; ++r)
+        for (int c = 0; c < nc; ++c) z(r, c) += static_cast<float>(300.0 + 0.08 * 30.0 * (nr - r));
+    lsdtt_data_loader w;
+    w.write_full(ds.get_data(), ds.get_meta(), dir + "/cstore_dem.tif", raster_output_format::gtiff);
+
+    // Two sample points on the main valley axis.
+    const lsdtt_raster_meta& m = ds.get_meta();
+    const lsdtt_coordinate_transform t = lsdtt_coordinate_transform::from_epsg(m.crs_wkt, 4326);
+    std::ofstream pts(dir + "/cstore_points.csv");
+    pts.precision(12);
+    pts << "sample_name,latitude,longitude\n";
+    for (int r : {nr - 4, nr / 2})
+    {
+        const lsdtt_lonlat ll = cell_center_to_lonlat(m, r, nc / 2, t);
+        pts << "S" << r << "," << ll.latitude << "," << ll.longitude << "\n";
+    }
+
+    std::ofstream p(dir + "/cpred.param");
+    p << "read_path: " << dir << "/\nread_fname: cstore_dem.tif\nwrite_path: " << dir
+      << "/\nwrite_fname: cpred\n"
+         "calculate_multi_isotope_step_change: true\n"
+         "calculate_accumulated_crn_concentration: true\n"
+         "step_change_eff_erate_old_g_cm2_yr: 0.002\n"
+         "step_change_eff_erate_new_g_cm2_yr: 0.02\n"
+         "time_since_change_yr: 8000\n"
+         "effective_erosion_rate: 0.01\n"
+         "quartz_fertility: 0.7\n"
+         "write_quartz_weight_raster: true\n"
+         "threshold_contributing_pixels: 20\n"
+         "write_output_format: gtiff\n";
+    std::ofstream s(dir + "/cstore.param");
+    s << "read_path: " << dir << "/\nread_fname: cstore_dem.tif\nwrite_path: " << dir
+      << "/\nwrite_fname: cstore\n"
+         "analysis_mode: network\n"
+         "be10_concentration_raster_prefix: cpred_Be10_step_crn_conc\n"
+         "al26_concentration_raster_prefix: cpred_Al26_step_crn_conc\n"
+         "c14_concentration_raster_prefix: cpred_C14_step_crn_conc\n"
+         "quartz_weight_raster_prefix: cpred_QUARTZ_WEIGHT\n"
+         "effective_erosion_rate: 0.01\n"
+         "threshold_contributing_pixels: 20\n"
+         "spin_up_yr: 300\n"
+         "report_window_yr: 200\n"
+         "sample_points_fname: cstore_points.csv\n"
+         "sample_snap_max_search_radius_pixels: 10\n"
+         "write_output_format: gtiff\n";
+    std::cout << "wrote the coupling fixture in " << dir << "\n";
+    return 0;
+}
+
+lsdtt_raster_cpu read(const std::string& path)
+{
+    lsdtt_data_loader ld;
+    ld.open_raster(path);
+    return lsdtt_raster_cpu(ld);
+}
+
+int count_lines(const std::string& path)
+{
+    std::ifstream f(path);
+    int n = 0;
+    std::string line;
+    while (std::getline(f, line)) ++n;
+    return n;
+}
+
+int compare(const std::string& dir)
+{
+    long n_cmp = 0, n_bad = 0;
+    for (const char* nuc : {"Be10", "Al26", "C14"})
+    {
+        const lsdtt_raster_cpu a = read(dir + "/cpred_" + nuc + "_crn_acc.tif");
+        const lsdtt_raster_cpu b = read(dir + "/cstore_storage_inst_" + nuc + "_conc.tif");
+        const int nr = a.get_meta().n_rows, nc = a.get_meta().n_cols;
+        check(b.get_meta().n_rows == nr && b.get_meta().n_cols == nc, std::string("grids match ") + nuc);
+        for (int r = 0; r < nr; ++r)
+            for (int c = 0; c < nc; ++c)
+            {
+                const bool va = a.get_mask_array()(r, c) != 0, vb = b.get_mask_array()(r, c) != 0;
+                if (va != vb) { ++n_bad; continue; }
+                if (!va) continue;
+                ++n_cmp;
+                if (a.get_data_array()(r, c) != b.get_data_array()(r, c)) ++n_bad;
+            }
+    }
+    std::cout << "T-V4: " << n_cmp << " pixel-nuclides compared, " << n_bad << " differ\n";
+    check(n_bad == 0 && n_cmp > 3 * 3000, "T-V4 instantaneous run = lsdtt-cosmo-prediction accumulation, bit for bit");
+
+    const lsdtt_raster_cpu sfr = read(dir + "/cstore_storage_stored_fraction.tif");
+    double lo = 1e300, hi = -1e300;
+    long nv = 0;
+    for (int r = 0; r < sfr.get_meta().n_rows; ++r)
+        for (int c = 0; c < sfr.get_meta().n_cols; ++c)
+            if (sfr.get_mask_array()(r, c))
+            {
+                const double v = sfr.get_data_array()(r, c);
+                lo = std::min(lo, v); hi = std::max(hi, v); ++nv;
+            }
+    std::cout << "stored fraction: " << nv << " pixels, " << lo << " .. " << hi << "\n";
+    check(nv > 0 && lo >= 0.0 && hi <= 1.0 && hi > 0.0, "stored fraction in [0, 1] and non-zero somewhere");
+    const int prof = count_lines(dir + "/cstore_storage_profile.csv");
+    const int samp = count_lines(dir + "/cstore_storage_samples.csv");
+    std::cout << "profile rows " << prof - 1 << ", sample rows " << samp - 1 << "\n";
+    check(prof > 10, "profile written");
+    check(samp == 3, "both samples snapped and written");
+    // Every apparent erosion rate in the samples file is finite and positive.
+    std::ifstream f(dir + "/cstore_storage_samples.csv");
+    std::string line, header;
+    std::getline(f, header);
+    bool finite = true;
+    while (std::getline(f, line))
+    {
+        std::stringstream ss(line), hs(header);
+        std::string cell, name;
+        while (std::getline(ss, cell, ',') && std::getline(hs, name, ','))
+            if (name.find("apparent_erate") != std::string::npos)
+                finite = finite && std::isfinite(std::stod(cell)) && std::stod(cell) > 0.0;
+    }
+    check(finite, "apparent erosion rates finite and positive in every run");
+    std::cout << g_checks << " checks, " << g_failures << " failures\n";
+    return g_failures == 0 ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    if (argc != 3)
+    {
+        std::cerr << "Usage: lsdtt-test-cosmo-storage-coupling --write-fixture|--compare <dir>\n";
+        return 2;
+    }
+    try
+    {
+        const std::string mode = argv[1], dir = argv[2];
+        if (mode == "--write-fixture") return write_fixture(dir);
+        if (mode == "--compare") return compare(dir);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "FAIL: unexpected exception: " << e.what() << "\n";
+        return 1;
+    }
+    std::cerr << "unknown mode\n";
+    return 2;
+}

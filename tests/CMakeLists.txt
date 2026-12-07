@@ -7258,6 +7258,40 @@ add_test(NAME unit_cosmo_storage_well_mixed COMMAND lsdtt-test-cosmo-storage-wel
 lsdtt_set_tests_properties(unit_cosmo_storage_well_mixed PROPERTIES
     LABELS "cosmo")
 
+# Cosmogenic sand-storage tracer, Phase 1: end-to-end coupling by file (T-V4).
+# A driver writes a projected synthetic DEM and both parameter files;
+# lsdtt-cosmo-prediction writes the per-pixel concentration, quartz weight and
+# accumulated rasters; lsdtt-cosmo-storage (analysis_mode: network) reads them
+# and runs the three runs; the driver then checks the instantaneous rasters
+# equal the accumulated ones at every pixel, bit for bit. No Python.
+set(LSDTT_COSMO_STORAGE_COUPLING_DIR "${CMAKE_CURRENT_BINARY_DIR}/cosmo_storage_coupling")
+file(MAKE_DIRECTORY "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+add_executable(lsdtt-test-cosmo-storage-coupling cpp/test_cosmo_storage_coupling.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-coupling PRIVATE lsdtt3_cpu)
+add_test(NAME fixture_cosmo_storage_coupling
+         COMMAND lsdtt-test-cosmo-storage-coupling --write-fixture "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(fixture_cosmo_storage_coupling PROPERTIES
+    LABELS "fixture;cosmo"
+    FIXTURES_SETUP cosmo_storage_coupling_inputs)
+add_test(NAME fixture_cosmo_storage_coupling_prediction
+         COMMAND lsdtt-cosmo-prediction "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cpred.param)
+lsdtt_set_tests_properties(fixture_cosmo_storage_coupling_prediction PROPERTIES
+    LABELS "fixture;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_inputs
+    FIXTURES_SETUP cosmo_storage_coupling_prediction)
+add_test(NAME smoke_cosmo_storage_network
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_network
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME unit_cosmo_storage_coupling
+         COMMAND lsdtt-test-cosmo-storage-coupling --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(unit_cosmo_storage_coupling PROPERTIES
+    LABELS "cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_network)
+
 # Stage 11: four-cardinal centred-difference gradient shared by the
 # vertical-units check and the LEM timestep diagnosis (C18).
 add_executable(lsdtt-test-raster-central-difference cpp/test_raster_central_difference.cpp)
@@ -12105,7 +12139,7 @@ lsdtt_set_tests_properties(smoke_cosmo_landslides_help PROPERTIES
 add_test(NAME smoke_cosmo_storage_help COMMAND lsdtt-cosmo-storage -h)
 lsdtt_set_tests_properties(smoke_cosmo_storage_help PROPERTIES
     LABELS "cli;cosmo"
-    PASS_REGULAR_EXPRESSION "store_elevation_drops_metres")
+    PASS_REGULAR_EXPRESSION "virtual_velocity_m_yr")
 
 add_lsdtt_cli_smoke_test(
     smoke_cosmo_storage_detectability

@@ -15,6 +15,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "../core/lsdtt_vector_utils.hpp"
+
 namespace lsdtt
 {
 namespace cosmo_storage
@@ -203,6 +205,39 @@ std::vector<ProfileRow> network_profile(const StorageNetwork& net,
     for (std::int64_t k : net.channel_order())
         if (n_donors[k] >= 2 && !on_trunk[k]) rows.push_back(row(k));
     return rows;
+}
+
+std::vector<std::array<PathwayProduction, kNuclides>> build_link_production(
+    const StorageNetwork& net,
+    const lsdtt_raster_cpu& dem,
+    const lsdtt_raster_cpu* topo_shield,
+    const ProductionChoice& choice,
+    const CrnNcData& nc,
+    std::vector<double>* p_store_scaling)
+{
+    const lsdtt_raster_meta& m = dem.get_meta();
+    if (static_cast<std::int64_t>(m.n_rows) * m.n_cols != net.n_pixels())
+        throw std::invalid_argument("build_link_production: DEM and network differ in size");
+    const lsdtt_coordinate_transform to_wgs84 = lsdtt_coordinate_transform::from_epsg(m.crs_wkt, 4326);
+    const std::int32_t max_link = net.links().empty() ? -1 : net.links().back();
+    std::vector<std::array<PathwayProduction, kNuclides>> out(static_cast<std::size_t>(max_link + 1));
+    if (p_store_scaling) p_store_scaling->assign(out.size(), kNaN);
+    for (std::int32_t l : net.links())
+    {
+        const std::int64_t k = net.link_pixels(l).back();
+        const int row = static_cast<int>(k / m.n_cols), col = static_cast<int>(k % m.n_cols);
+        const lsdtt_lonlat ll = cell_center_to_lonlat(m, row, col, to_wgs84);
+        SiteSpec s;
+        s.latitude_deg = ll.latitude;
+        s.longitude_deg = ll.longitude;
+        s.elevation_m = dem.get_data_array()(row, col);
+        if (topo_shield && topo_shield->get_mask_array()(row, col))
+            s.topo_shielding = topo_shield->get_data_array()(row, col);
+        const SiteProduction sp = build_site_production(s, choice, nc);
+        out[l] = {sp.of(Nuclide::Be10), sp.of(Nuclide::Al26), sp.of(Nuclide::C14)};
+        if (p_store_scaling) (*p_store_scaling)[l] = sp.scaling[0] * s.topo_shielding;
+    }
+    return out;
 }
 
 }  // namespace cosmo_storage

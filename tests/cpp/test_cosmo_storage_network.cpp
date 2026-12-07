@@ -24,6 +24,13 @@
 //       annual flux equals the instantaneous flux                (property)
 //   T   topology: every channel pixel has a link, every link has exactly one
 //       outlet pixel, and its pixels are a receiver chain       (property)
+//   Q   (T-V17) quartz in the sieve window: two lithologies with different
+//       quartz fertility and different window fractions; the instantaneous
+//       concentration at every channel pixel is the upslope mean weighted by
+//       erosion x fertility x window fraction (brute-force sum over every
+//       upslope pixel, 1e-12), and differs from the erosion-weighted mean;
+//       a window fraction of exactly 1 changes nothing, bit for bit
+//                                                       (property, metamorphic)
 //
 // Usage: lsdtt-test-cosmo-storage-network
 // -----------------------------------------------------------------------------
@@ -186,6 +193,63 @@ int main()
             check(all_linked, "T every channel pixel has a link");
             check(one_outlet, "T every link has one outlet pixel, its last");
             check(chain, "T link pixels form a receiver chain");
+        }
+
+        // ---- Q: quartz in the sieve window (T-V17) ------------------------------
+        {
+            // Lithology A (west half): fertility 0.8, window 0.3. B: 0.2, 0.9.
+            const lsdtt_raster_meta& m = tc.dem.get_meta();
+            lsdtt_array2d<float> qw(nr, nc, 0.0f), wf(nr, nc, 0.0f), one(nr, nc, 1.0f);
+            lsdtt_array2d<uint8_t> mk = tc.dem.get_mask_array();
+            for (int r = 0; r < nr; ++r)
+                for (int c = 0; c < nc; ++c)
+                {
+                    const bool a = c < nc / 2;
+                    const double eps = w.get_data_array()(r, c);   // g cm^-2 yr^-1
+                    qw(r, c) = static_cast<float>(eps * 10.0 * (a ? 0.8 : 0.2));   // kg m^-2 yr^-1 quartz
+                    wf(r, c) = a ? 0.3f : 0.9f;
+                }
+            lsdtt_array2d<uint8_t> mk2 = mk, mk3 = mk;
+            const lsdtt_raster_cpu qwr(std::move(qw), std::move(mk), m);
+            const lsdtt_raster_cpu wfr(std::move(wf), std::move(mk2), m);
+            const lsdtt_raster_cpu oner(std::move(one), std::move(mk3), m);
+            const NetworkSources sq = build_network_sources(conc, qwr, WeightKind::quartz_kg_m2_yr, w, &wfr);
+            StorageNetwork nq(flow, jn, sq);
+            // Brute force: every valid pixel adds to every pixel on its path.
+            const std::int64_t n = static_cast<std::int64_t>(nr) * nc;
+            std::vector<double> sw(n, 0.0), sa(n, 0.0), se(n, 0.0), sea(n, 0.0);
+            for (std::int64_t k = 0; k < n; ++k)
+            {
+                const int r = static_cast<int>(k / nc), c = static_cast<int>(k % nc);
+                if (!flow.is_valid_cell(k) || !sq.valid[k]) continue;   // all three nuclides valid
+                const double C = conc.Be10.get_data_array()(r, c);
+                const double wq = static_cast<double>(qwr.get_data_array()(r, c)) * static_cast<double>(wfr.get_data_array()(r, c));
+                const double e = w.get_data_array()(r, c);
+                for (std::int64_t p = k; p >= 0;)
+                {
+                    sw[p] += wq; sa[p] += wq * C; se[p] += e; sea[p] += e * C;
+                    const std::int64_t q = flow.receiver_of_unchecked(p);
+                    if (q == p || q < 0) break;
+                    p = q;
+                }
+            }
+            double worst = 0.0, max_diff = 0.0;
+            for (std::int64_t k : nq.channel_order())
+            {
+                const double got = nq.instantaneous()[k].concentration(0);
+                worst = std::max(worst, std::fabs(got / (sa[k] / sw[k]) - 1.0));
+                max_diff = std::max(max_diff, std::fabs(got / (sea[k] / se[k]) - 1.0));
+            }
+            std::cout << "Q: worst rel error vs quartz-in-window mean " << worst
+                      << "; largest difference from the erosion-weighted mean " << max_diff << "\n";
+            check(worst < 1e-12, "Q (T-V17) concentration = quartz-in-window weighted mean");
+            check(max_diff > 1e-3, "Q (T-V17) differs from the erosion-weighted mean");
+            const NetworkSources s1 = build_network_sources(conc, w, WeightKind::erosion_eff, w, &oner);
+            bool same = true;
+            for (std::size_t k = 0; k < s1.pixel.size(); ++k)
+                same = same && s1.pixel[k].weight == src.pixel[k].weight && s1.pixel[k].atoms == src.pixel[k].atoms
+                       && s1.valid[k] == src.valid[k];
+            check(same, "Q window fraction 1 leaves the sources unchanged bit for bit");
         }
     }
     catch (const std::exception& e)

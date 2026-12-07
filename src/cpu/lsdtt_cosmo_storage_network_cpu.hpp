@@ -95,10 +95,17 @@ struct NetworkSources
 // Builds per-pixel source fluxes. bulk_eff_erate is the effective erosion rate
 // raster (g cm^-2 yr^-1) used for the bulk sediment mass; it may be the same
 // raster as `weight` (kind erosion_eff).
+//
+// window_fraction (optional): per pixel, the fraction of that source's quartz
+// supply that falls in the sample's sieve window. The mixing weight is then
+// weight x window_fraction, so a sample is the mean over quartz IN THE WINDOW
+// (bulk mass is unchanged). A pixel where it is nodata is not a source. With
+// no raster, or a fraction of exactly 1, the sources are unchanged bit for bit.
 NetworkSources build_network_sources(const MultiNuclideRasters& conc,
                                      const lsdtt_raster_cpu& weight,
                                      WeightKind kind,
-                                     const lsdtt_raster_cpu& bulk_eff_erate);
+                                     const lsdtt_raster_cpu& bulk_eff_erate,
+                                     const lsdtt_raster_cpu* window_fraction = nullptr);
 
 // A storage model exchanges material with the flux at channel pixels (if
 // acts_on_pixels()) and with the flux leaving each link.
