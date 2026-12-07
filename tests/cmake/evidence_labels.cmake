@@ -803,6 +803,7 @@ lsdtt_evidence(unit_cosmo_storage_reach_capacity unit exact_solution metamorphic
 lsdtt_evidence(unit_cosmo_storage_active_layer unit exact_solution metamorphic property characterisation negative)
 lsdtt_evidence(unit_cosmo_storage_scenario unit metamorphic property characterisation)
 lsdtt_evidence(unit_cosmo_storage_well_mixed unit exact_solution property negative)
+lsdtt_evidence(unit_cosmo_storage_hollow unit exact_solution property negative)
 lsdtt_evidence(unit_cosmo_storage_coupling system metamorphic)
 lsdtt_evidence(smoke_cosmo_storage_network system smoke)
 lsdtt_evidence(smoke_cosmo_storage_network_no_samples system smoke)

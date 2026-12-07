@@ -7258,6 +7258,14 @@ add_test(NAME unit_cosmo_storage_well_mixed COMMAND lsdtt-test-cosmo-storage-wel
 lsdtt_set_tests_properties(unit_cosmo_storage_well_mixed PROPERTIES
     LABELS "cosmo")
 
+# Cosmogenic sand-storage tracer, Phase 2: hollow placement (one hollow per
+# first-order channel head; prescribed or steep-patch capacity).
+add_executable(lsdtt-test-cosmo-storage-hollow cpp/test_cosmo_storage_hollow.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-hollow PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_hollow COMMAND lsdtt-test-cosmo-storage-hollow)
+lsdtt_set_tests_properties(unit_cosmo_storage_hollow PROPERTIES
+    LABELS "cosmo")
+
 # Cosmogenic sand-storage tracer, Phase 1: end-to-end coupling by file (T-V4).
 # A driver writes a projected synthetic DEM and both parameter files;
 # lsdtt-cosmo-prediction writes the per-pixel concentration, quartz weight and
