@@ -247,5 +247,42 @@ std::vector<std::array<PathwayProduction, kNuclides>> build_link_production(
     return out;
 }
 
+std::vector<std::array<PathwayProduction, kNuclides>> build_hollow_production(
+    const HollowSet& set,
+    const lsdtt_raster_cpu& dem,
+    const lsdtt_raster_cpu* topo_shield,
+    const ProductionChoice& choice,
+    const CrnNcData& nc)
+{
+    const lsdtt_raster_meta& m = dem.get_meta();
+    if (topo_shield && (topo_shield->get_meta().n_rows != m.n_rows || topo_shield->get_meta().n_cols != m.n_cols))
+        throw std::invalid_argument("build_hollow_production: shielding raster not on the DEM grid");
+    const lsdtt_coordinate_transform to_wgs84 = lsdtt_coordinate_transform::from_epsg(m.crs_wkt, 4326);
+    std::vector<std::array<PathwayProduction, kNuclides>> out;
+    out.reserve(set.hollows.size());
+    for (const Hollow& h : set.hollows)
+    {
+        const int row = static_cast<int>(h.head / m.n_cols), col = static_cast<int>(h.head % m.n_cols);
+        const lsdtt_lonlat ll = cell_center_to_lonlat(m, row, col, to_wgs84);
+        double zsum = 0.0, ssum = 0.0;
+        long nz = 0, ns = 0;
+        auto add = [&](std::int64_t k) {
+            const int r = static_cast<int>(k / m.n_cols), c = static_cast<int>(k % m.n_cols);
+            if (dem.get_mask_array()(r, c)) { zsum += dem.get_data_array()(r, c); ++nz; }
+            if (topo_shield && topo_shield->get_mask_array()(r, c)) { ssum += topo_shield->get_data_array()(r, c); ++ns; }
+        };
+        if (h.patch.empty()) add(h.head);
+        else for (std::int64_t k : h.patch) add(k);
+        SiteSpec s;
+        s.latitude_deg = ll.latitude;
+        s.longitude_deg = ll.longitude;
+        s.elevation_m = nz > 0 ? zsum / nz : dem.get_data_array()(row, col);
+        if (ns > 0) s.topo_shielding = ssum / ns;
+        const SiteProduction sp = build_site_production(s, choice, nc);
+        out.push_back({sp.of(Nuclide::Be10), sp.of(Nuclide::Al26), sp.of(Nuclide::C14)});
+    }
+    return out;
+}
+
 }  // namespace cosmo_storage
 }  // namespace lsdtt

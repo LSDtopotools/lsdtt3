@@ -7258,11 +7258,14 @@ add_test(NAME unit_cosmo_storage_well_mixed COMMAND lsdtt-test-cosmo-storage-wel
 lsdtt_set_tests_properties(unit_cosmo_storage_well_mixed PROPERTIES
     LABELS "cosmo")
 
-# Cosmogenic sand-storage tracer, Phase 2: hollow placement (one hollow per
-# first-order channel head; prescribed or steep-patch capacity).
+# Cosmogenic sand-storage tracer, Phase 2: hollows (one per first-order
+# channel head; prescribed or steep-patch capacity; supply-limited filling;
+# storm-driven failure on the flood stream).
 add_executable(lsdtt-test-cosmo-storage-hollow cpp/test_cosmo_storage_hollow.cpp)
 target_link_libraries(lsdtt-test-cosmo-storage-hollow PRIVATE lsdtt3_cpu)
-add_test(NAME unit_cosmo_storage_hollow COMMAND lsdtt-test-cosmo-storage-hollow)
+add_test(NAME unit_cosmo_storage_hollow
+         COMMAND lsdtt-test-cosmo-storage-hollow
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
 lsdtt_set_tests_properties(unit_cosmo_storage_hollow PROPERTIES
     LABELS "cosmo")
 

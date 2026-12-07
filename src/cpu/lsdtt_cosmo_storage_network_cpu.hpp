@@ -70,6 +70,14 @@ struct Flux
         for (int n = 0; n < kNuclides; ++n) atoms[n] += o.atoms[n];
         return *this;
     }
+    // Add (now - before) to every component: replaces a part `before` of this
+    // flux by `now`. Adds exact zeros when now == before.
+    void replace_part(const Flux& before, const Flux& now)
+    {
+        bulk += now.bulk - before.bulk; weight += now.weight - before.weight;
+        stored += now.stored - before.stored;
+        for (int n = 0; n < kNuclides; ++n) atoms[n] += now.atoms[n] - before.atoms[n];
+    }
     // Keep a fraction s of every component (0 <= s <= 1).
     void scale(double s)
     {
@@ -119,6 +127,13 @@ NetworkSources build_network_sources(const MultiNuclideRasters& conc,
 // once per link with the two parts separately, before they are combined and
 // exchange() acts. With a per-pixel model in the chain every channel pixel is
 // stepped and enter_link() is not called.
+//
+// HEADS. If acts_on_heads(), exchange_head() is called once a year for every
+// first-order link (no link feeds it) with the lateral input of its head
+// pixel alone, before that input joins anything, under both steppings. Under
+// link stepping the change is carried into the link's lateral input; the
+// interior pixels of the link, rebuilt for reporting, still show the
+// unchanged head input (exchanges act at the link outlet).
 class StorageModel
 {
 public:
@@ -127,6 +142,8 @@ public:
     // Link stepping only: inflow is the flux entering the link's head pixel
     // from upstream links, lateral the link's summed lateral inputs.
     virtual void enter_link(std::int32_t /*link*/, Flux& /*inflow*/, Flux& /*lateral*/, double /*t*/) {}
+    virtual bool acts_on_heads() const { return false; }
+    virtual void exchange_head(std::int32_t /*link*/, Flux& /*head_lateral*/, double /*t*/) {}
     // f is the flux leaving the channel pixel `flat` (of link `link`) this
     // year, before any link exchange. Called only if acts_on_pixels().
     virtual bool acts_on_pixels() const { return false; }
@@ -156,6 +173,15 @@ public:
     {
         for (auto* m : models_) if (m->acts_on_pixels()) return true;
         return false;
+    }
+    bool acts_on_heads() const override
+    {
+        for (auto* m : models_) if (m->acts_on_heads()) return true;
+        return false;
+    }
+    void exchange_head(std::int32_t link, Flux& head_lateral, double t) override
+    {
+        for (auto* m : models_) if (m->acts_on_heads()) m->exchange_head(link, head_lateral, t);
     }
     bool needs_link_stepping() const override
     {
@@ -245,6 +271,8 @@ public:
     const std::vector<std::int64_t>& link_pixels(std::int32_t link) const;
     // Link fed by a link's outflow, -1 at a network outlet.
     std::int32_t link_receiver(std::int32_t link) const { return d_->link_receiver[link]; }
+    // True if no link feeds this link (its head is a channel head).
+    bool is_first_order(std::int32_t link) const { return d_->link_first_order[link] != 0; }
     // Long-term mean flux entering the network at a channel pixel from its
     // hillslopes and itself (no channel inflow); zero off the channel.
     const Flux& lateral(std::int64_t flat) const;
@@ -267,6 +295,7 @@ private:
         std::vector<Flux> chan_lateral;
         std::vector<Flux> chan_prefix_lateral;     // lateral summed from the link head, inclusive
         std::vector<std::int32_t> links, link_order, link_receiver;
+        std::vector<std::uint8_t> link_first_order;          // by link id
         std::vector<std::vector<std::int64_t>> link_pixels;   // indexed by link id
         std::vector<Flux> link_lateral;
         std::vector<Flux> instantaneous;           // per grid cell

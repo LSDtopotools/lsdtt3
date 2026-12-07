@@ -51,6 +51,7 @@
 
 #include "lsdtt_cosmo_raster_cpu.hpp"
 #include "lsdtt_cosmo_storage_detectability_cpu.hpp"
+#include "lsdtt_cosmo_storage_hollow_cpu.hpp"
 #include "lsdtt_cosmo_storage_network_cpu.hpp"
 
 namespace lsdtt
@@ -172,6 +173,18 @@ std::vector<std::array<PathwayProduction, kNuclides>> build_link_production(
     const ProductionChoice& choice,
     const CrnNcData& nc,
     std::vector<double>* p_store_scaling = nullptr);
+
+// Production in each hollow (set.hollows order): the site production at the
+// head pixel's latitude and longitude, with the mean elevation and mean
+// topographic shielding of the hollow's patch (geometric) or of the head pixel
+// (prescribed). topo_shield may be null (unshielded); nodata shielding pixels
+// are left out of the mean.
+std::vector<std::array<PathwayProduction, kNuclides>> build_hollow_production(
+    const HollowSet& set,
+    const lsdtt_raster_cpu& dem,
+    const lsdtt_raster_cpu* topo_shield,
+    const ProductionChoice& choice,
+    const CrnNcData& nc);
 
 }  // namespace cosmo_storage
 }  // namespace lsdtt

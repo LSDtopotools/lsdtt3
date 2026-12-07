@@ -194,6 +194,10 @@ StorageNetwork::StorageNetwork(const lsdtt_flowinfo& flow,
     // link comes after the links that feed it.
     for (std::size_t c = 0; c < nc; ++c)
         if (d->chan_is_outlet[c]) d->link_order.push_back(d->chan_link[c]);
+    d->link_first_order.assign(nl, 0);
+    for (std::int32_t l : d->links) d->link_first_order[l] = 1;
+    for (std::int32_t l : d->links)
+        if (d->link_receiver[l] >= 0) d->link_first_order[d->link_receiver[l]] = 0;
 
     d_ = std::move(d);
 }
@@ -246,6 +250,7 @@ void StorageNetwork::run_year(double t, StorageModel* model)
                                     "(use the per-pixel active layer)");
     if (model) model->begin_year(t);
     const Description& d = *d_;
+    const bool heads = model && model->acts_on_heads();
     if (pixels)
     {
         const std::size_t nc = d.channel_order.size();
@@ -253,6 +258,9 @@ void StorageNetwork::run_year(double t, StorageModel* model)
         for (std::size_t c = 0; c < nc; ++c)
         {
             const std::int64_t k = d.channel_order[c];
+            const std::int32_t lk = d.chan_link[c];
+            if (heads && d.link_first_order[lk] && d.link_pixels[lk].front() == k)
+                model->exchange_head(lk, work_[c], t);   // no inflow at a channel head
             Flux f = work_[c];
             if (wants_pixels) model->exchange_pixel(k, d.chan_link[c], f, t);
             if (model && d.chan_is_outlet[c]) model->exchange(d.chan_link[c], f, t);
@@ -269,6 +277,13 @@ void StorageNetwork::run_year(double t, StorageModel* model)
         {
             Flux in = in_[l];
             Flux lat = d.link_lateral[l];
+            if (heads && d.link_first_order[l])
+            {
+                const Flux& before = d.chan_lateral[d.chan_index[d.link_pixels[l].front()]];
+                Flux head = before;
+                model->exchange_head(l, head, t);
+                lat.replace_part(before, head);
+            }
             if (model) model->enter_link(l, in, lat, t);
             Flux f = in;
             f += lat;
