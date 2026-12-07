@@ -7226,6 +7226,18 @@ add_test(NAME unit_cosmo_storage_reach_capacity
 lsdtt_set_tests_properties(unit_cosmo_storage_reach_capacity PROPERTIES
     LABELS "cosmo")
 
+# Cosmogenic sand-storage tracer, Phase 1: the active layer (active-bed
+# reference run). Closed-form annual reservoir update = RK4, mass conserved,
+# steady state, transit signal zero at infinite velocity, storage signal zero
+# with no floods, production in transit raises Be-10.
+add_executable(lsdtt-test-cosmo-storage-active-layer cpp/test_cosmo_storage_active_layer.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-active-layer PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_active_layer
+         COMMAND lsdtt-test-cosmo-storage-active-layer
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_active_layer PROPERTIES
+    LABELS "cosmo")
+
 # Stage 11: four-cardinal centred-difference gradient shared by the
 # vertical-units check and the LEM timestep diagnosis (C18).
 add_executable(lsdtt-test-raster-central-difference cpp/test_raster_central_difference.cpp)

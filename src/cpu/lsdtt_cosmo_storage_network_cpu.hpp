@@ -100,16 +100,47 @@ NetworkSources build_network_sources(const MultiNuclideRasters& conc,
                                      WeightKind kind,
                                      const lsdtt_raster_cpu& bulk_eff_erate);
 
-// A storage model exchanges material with the flux leaving a link.
+// A storage model exchanges material with the flux at channel pixels (if
+// acts_on_pixels()) and with the flux leaving each link.
 class StorageModel
 {
 public:
     virtual ~StorageModel() = default;
     virtual void begin_year(double /*t*/) {}
+    // f is the flux leaving the channel pixel `flat` (of link `link`) this
+    // year, before any link exchange. Called only if acts_on_pixels().
+    virtual bool acts_on_pixels() const { return false; }
+    virtual void exchange_pixel(std::int64_t /*flat*/, std::int32_t /*link*/, Flux& /*f*/,
+                                double /*t*/) {}
     // f is the flux leaving the link's downstream-most pixel this year; the
     // model may take material out of it (deposition) or add to it (release).
-    virtual void exchange(std::int32_t link, Flux& f, double t) = 0;
+    virtual void exchange(std::int32_t /*link*/, Flux& /*f*/, double /*t*/) {}
     virtual void end_year(double /*t*/) {}
+};
+
+// Several models acting together, in order (for example the active layer,
+// then valley-floor storage).
+class CompositeStorageModel : public StorageModel
+{
+public:
+    explicit CompositeStorageModel(std::vector<StorageModel*> models) : models_(std::move(models)) {}
+    void begin_year(double t) override { for (auto* m : models_) m->begin_year(t); }
+    bool acts_on_pixels() const override
+    {
+        for (auto* m : models_) if (m->acts_on_pixels()) return true;
+        return false;
+    }
+    void exchange_pixel(std::int64_t flat, std::int32_t link, Flux& f, double t) override
+    {
+        for (auto* m : models_) if (m->acts_on_pixels()) m->exchange_pixel(flat, link, f, t);
+    }
+    void exchange(std::int32_t link, Flux& f, double t) override
+    {
+        for (auto* m : models_) m->exchange(link, f, t);
+    }
+    void end_year(double t) override { for (auto* m : models_) m->end_year(t); }
+private:
+    std::vector<StorageModel*> models_;
 };
 
 class StorageNetwork
@@ -141,6 +172,8 @@ public:
     const std::vector<std::int64_t>& channel_order() const { return channel_order_; }
     std::int32_t link_of(std::int64_t flat) const { return link_of_[flat]; }
     bool is_link_outlet(std::int64_t flat) const { return link_outlet_[flat] != 0; }
+    // Channel receiver of a channel pixel, -1 at a network outlet.
+    std::int64_t receiver(std::int64_t flat) const { return receiver_[flat]; }
     const std::vector<std::int32_t>& links() const { return links_; }
     // Channel pixels of a link, upstream first.
     const std::vector<std::int64_t>& link_pixels(std::int32_t link) const;

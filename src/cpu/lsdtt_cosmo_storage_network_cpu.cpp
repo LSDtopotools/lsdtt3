@@ -148,10 +148,12 @@ const std::vector<std::int64_t>& StorageNetwork::link_pixels(std::int32_t link) 
 void StorageNetwork::run_year(double t, StorageModel* model)
 {
     if (model) model->begin_year(t);
+    const bool pixels = model && model->acts_on_pixels();
     for (std::int64_t k : channel_order_) work_[k] = lateral_[k];
     for (std::int64_t k : channel_order_)
     {
         Flux f = work_[k];
+        if (pixels) model->exchange_pixel(k, link_of_[k], f, t);
         if (model && link_outlet_[k]) model->exchange(link_of_[k], f, t);
         last_[k] = f;
         sum_[k] += f;
