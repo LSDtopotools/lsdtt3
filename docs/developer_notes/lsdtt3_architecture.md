@@ -327,6 +327,7 @@ lsdtt3/
 │   │   ├── lsdtt_cosmo_storage_scenario_cpu.hpp/.cpp         — storage-tracer three runs, signals, sample inversion, profiles
 │   │   ├── lsdtt_cosmo_storage_well_mixed_cpu.hpp/.cpp       — storage-tracer well_mixed model (Yanites bucket, Lauer & Willenbring)
 │   │   ├── lsdtt_cosmo_storage_hollow_cpu.hpp/.cpp           — storage-tracer hollows: one per first-order channel head, prescribed or steep-patch capacity
+│   │   ├── lsdtt_cosmo_storage_benda_dunne_cpu.hpp/.cpp      — storage-tracer oregon_coast_range supply: Benda & Dunne (1997a) hollows, fire, storms, debris flows
 │   │   ├── lsdtt_crn_parameters.hpp/.cpp                     — Stone 2000 scaling, muon schemes, ERA40/palaeomagnetic correction
 │   │   ├── lsdtt_crn_column.hpp/.cpp                         — 1-D transient CRN column simulation
 │   │   ├── lsdtt_crn_particle.hpp                            — header-only: SS and transient nuclide concentration particle
@@ -470,7 +471,7 @@ raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 *Lithology and erodibility*: `lsdtt_lithology_channel_stats_cpu`, `lsdtt_lithology_relative_erodibility_cpu`, `lsdtt_erodibility_calibration_cpu` (the lithology-map reader, `lsdtt_lithology_map_cpu`, is listed under landscape evolution)
 
 
-*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_cosmo_storage_detectability_cpu`, `lsdtt_cosmo_storage_stratigraphy_cpu`, `lsdtt_cosmo_storage_network_cpu`, `lsdtt_cosmo_storage_reach_capacity_cpu`, `lsdtt_cosmo_storage_active_layer_cpu`, `lsdtt_cosmo_storage_scenario_cpu`, `lsdtt_cosmo_storage_well_mixed_cpu`, `lsdtt_cosmo_storage_hollow_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
+*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_cosmo_storage_detectability_cpu`, `lsdtt_cosmo_storage_stratigraphy_cpu`, `lsdtt_cosmo_storage_network_cpu`, `lsdtt_cosmo_storage_reach_capacity_cpu`, `lsdtt_cosmo_storage_active_layer_cpu`, `lsdtt_cosmo_storage_scenario_cpu`, `lsdtt_cosmo_storage_well_mixed_cpu`, `lsdtt_cosmo_storage_hollow_cpu`, `lsdtt_cosmo_storage_benda_dunne_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
 
 
 *Landslides*: `lsdtt_landslide_crn_cpu`, `lsdtt_landslide_event_cpu`, `lsdtt_landslide_placement_cpu`, `lsdtt_landslide_size_cpu`
@@ -1252,11 +1253,13 @@ Current CLI programs are:
   (`lsdtt_cosmo_storage_detectability_cpu`). `network`: reads the per-pixel
   concentration and quartz-weight rasters `lsdtt-cosmo-prediction` writes,
   routes them on the same DEM with the same routing options, and runs the
-  instantaneous, active-bed reference and full (active bed + `reach_capacity`
-  or `well_mixed`) runs; writes per-run concentration, storage/transit signal
-  and stored-fraction rasters, a trunk profile, sample inversions and a summary
+  instantaneous, active-bed reference and full (optional hollows at every
+  first-order channel head + active bed + `reach_capacity`, `well_mixed` or no
+  channel storage) runs; writes per-run concentration, storage/transit signal
+  and stored-fraction rasters, a trunk profile, sample inversions, a summary,
+  and with hollows a per-hollow CSV and patch raster
   (`lsdtt_cosmo_storage_network_cpu`, `_reach_capacity_cpu`,
-  `_active_layer_cpu`, `_well_mixed_cpu`, `_scenario_cpu`). Its instantaneous
+  `_active_layer_cpu`, `_well_mixed_cpu`, `_hollow_cpu`, `_scenario_cpu`). Its instantaneous
   rasters equal `lsdtt-cosmo-prediction`'s `_crn_acc` rasters bit for bit
   (`unit_cosmo_storage_coupling`).
 

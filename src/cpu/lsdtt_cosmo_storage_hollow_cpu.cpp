@@ -210,11 +210,15 @@ void HollowModel::exchange_head(std::int32_t link, Flux& head_lateral, double t)
     if (i < 0) return;
     State& h = hollows_[static_cast<std::size_t>(i)];
     const std::int64_t year = std::llround(t);
+    // A failure empties the hollow first; the wedge joins what passes on
+    // AFTER this year's trapping, which acts on the upslope supply only.
+    Flux released;
+    bool failed = false;
     if (fails(static_cast<std::size_t>(i), year))
     {
-        const Flux r = evacuate(static_cast<std::size_t>(i), t);
-        if (failure_log_) failure_log_->push_back({year, i, r.bulk});
-        head_lateral += r;
+        released = evacuate(static_cast<std::size_t>(i), t);
+        failed = true;
+        if (failure_log_) failure_log_->push_back({year, i, released.bulk});
     }
     const double Q = head_lateral.bulk;
     totals_.supplied_g += Q;
@@ -232,6 +236,7 @@ void HollowModel::exchange_head(std::int32_t link, Flux& head_lateral, double t)
             totals_.trapped_g += trapped.bulk;
         }
     }
+    if (failed) head_lateral += released;
     if (++h.packet_years >= params_.packet_interval_yr) lay_packet(h, t);
 }
 

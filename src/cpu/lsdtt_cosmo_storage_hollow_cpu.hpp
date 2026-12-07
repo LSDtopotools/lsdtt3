@@ -53,8 +53,9 @@
 // counter-based hash keyed by (year, -2 - head pixel); so every hollow fails
 // on average once in R years, failures cluster in storm years, and the
 // failures never depend on model state, capacity or which run asks. A failing
-// hollow releases its wedge into its head pixel's input that year (before
-// that year's trapping, so it then starts to refill). R = 0: no failures.
+// hollow is emptied first, then traps from that year's upslope supply (so it
+// starts to refill at once), and its whole wedge joins what passes on to the
+// channel head that year. R = 0: no failures.
 // T_s and R are placeholders to be set per system (Benda & Dunne 1997a: hollow
 // failure intervals 500-4000 yr, mean about 2500).
 // -----------------------------------------------------------------------------

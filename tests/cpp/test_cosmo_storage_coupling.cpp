@@ -14,7 +14,8 @@
 //                          synthetic georeference), two sample points, and
 //                          the parameter files of both CLIs (and a second
 //                          storage run: well_mixed_lauer_willenbring, no
-//                          sample points)
+//                          sample points; and a third: geometric hollows with
+//                          no channel storage, failing often)
 //   (lsdtt-cosmo-prediction, then lsdtt-cosmo-storage, run on them)
 //   --compare <dir>        T-V4: the storage run's instantaneous rasters equal
 //                          lsdtt-cosmo-prediction's accumulated rasters
@@ -23,6 +24,10 @@
 //                          mask; plus the outputs are present and sane
 //                          (stored fraction in [0, 1], profile rows, both
 //                          samples snapped and inverted)        (metamorphic)
+//                          The hollow run: hollows placed, fill fractions in
+//                          [0, 1], failures recorded, failure counts in the CSV
+//                          equal to the summary, the patch raster written, and
+//                          stored fraction > 0 at the outlet       (property)
 // -----------------------------------------------------------------------------
 
 #include <cmath>
@@ -113,6 +118,23 @@ int write_fixture(const std::string& dir)
           "spin_up_yr: 300\n"
           "report_window_yr: 200\n"
           "write_output_format: gtiff\n";
+    std::ofstream s3(dir + "/cstore_hollow.param");
+    s3 << "read_path: " << dir << "/\nread_fname: cstore_dem.tif\nwrite_path: " << dir
+       << "/\nwrite_fname: cstore_hollow\n"
+          "analysis_mode: network\n"
+          "storage_model: none\n"
+          "hollow_model: geometric\n"
+          "hollow_critical_gradient: 0.05\n"
+          "hollow_trigger_return_period_yr: 5\n"
+          "hollow_mean_recurrence_yr: 50\n"
+          "be10_concentration_raster_prefix: cpred_Be10_step_crn_conc\n"
+          "c14_concentration_raster_prefix: cpred_C14_step_crn_conc\n"
+          "quartz_weight_raster_prefix: cpred_QUARTZ_WEIGHT\n"
+          "effective_erosion_rate: 0.01\n"
+          "threshold_contributing_pixels: 20\n"
+          "spin_up_yr: 300\n"
+          "report_window_yr: 200\n"
+          "write_output_format: gtiff\n";
     std::cout << "wrote the coupling fixture in " << dir << "\n";
     return 0;
 }
@@ -186,6 +208,47 @@ int compare(const std::string& dir)
                 finite = finite && std::isfinite(std::stod(cell)) && std::stod(cell) > 0.0;
     }
     check(finite, "apparent erosion rates finite and positive in every run");
+
+    // Hollow run.
+    {
+        std::ifstream hf(dir + "/cstore_hollow_storage_hollows.csv");
+        std::string hl, hh;
+        std::getline(hf, hh);
+        long rows = 0, fails = 0;
+        bool fill_ok = true;
+        while (std::getline(hf, hl))
+        {
+            std::stringstream ss(hl), hs(hh);
+            std::string cell, name;
+            while (std::getline(ss, cell, ',') && std::getline(hs, name, ','))
+            {
+                if (name == "final_fill_fraction")
+                    fill_ok = fill_ok && std::stod(cell) >= 0.0 && std::stod(cell) <= 1.0;
+                if (name == "n_failures") fails += std::stol(cell);
+            }
+            ++rows;
+        }
+        std::ifstream sm(dir + "/cstore_hollow_storage_summary.csv");
+        long summary_fails = -1, summary_hollows = -1;
+        double outlet_fs = -1.0;
+        while (std::getline(sm, hl))
+        {
+            const auto c = hl.find(',');
+            const std::string k = hl.substr(0, c), v = hl.substr(c + 1);
+            if (k == "hollow_failures") summary_fails = std::stol(v);
+            if (k == "hollows") summary_hollows = std::stol(v);
+            if (k == "outlet_stored_fraction") outlet_fs = std::stod(v);
+        }
+        const lsdtt_raster_cpu patch = read(dir + "/cstore_hollow_storage_hollow_patch.tif");
+        long patch_px = 0;
+        for (int r = 0; r < patch.get_meta().n_rows; ++r)
+            for (int c = 0; c < patch.get_meta().n_cols; ++c) patch_px += patch.get_mask_array()(r, c) != 0;
+        std::cout << "hollows: " << rows << " (summary " << summary_hollows << "), " << fails << " failures (summary "
+                  << summary_fails << "), " << patch_px << " patch pixels, outlet stored fraction " << outlet_fs << "\n";
+        check(rows > 0 && rows == summary_hollows && fill_ok, "hollows placed, fill fractions in [0, 1]");
+        check(fails > 0 && fails == summary_fails, "hollow failures recorded, CSV = summary");
+        check(patch_px >= rows && outlet_fs > 0.0 && outlet_fs < 1.0, "patch raster written; outlet stored fraction in (0, 1)");
+    }
     std::cout << g_checks << " checks, " << g_failures << " failures\n";
     return g_failures == 0 ? 0 : 1;
 }

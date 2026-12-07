@@ -33,8 +33,10 @@
 //   lsdtt-cosmo-prediction writes, and routed on the same DEM with the same
 //   routing options, so the instantaneous run equals its accumulated rasters.
 //   Three runs share one flood stream: instantaneous (no transit, no
-//   storage), reference (active bed only) and full (active bed + the chosen
-//   storage model). Outputs:
+//   storage), reference (active bed only) and full (hollows, if any, + active
+//   bed + the chosen storage model, which may be none). Hollows sit at every
+//   first-order channel head (hollow_model prescribed or geometric), fill
+//   from their upslope supply and fail in storms of the flood stream. Outputs:
 //     _storage_<inst|ref|full>_<Be10|Al26|C14>_conc.tif, _storage_<run>_R1410.tif
 //     _storage_signal_<Be10|C14|R1410>.tif  (full / reference - 1)
 //     _transit_signal_<Be10|C14|R1410>.tif  (reference / instantaneous - 1)
@@ -42,6 +44,7 @@
 //     _storage_profile.csv   trunk and confluences
 //     _storage_samples.csv   sample points with apparent erosion rates
 //     _storage_summary.csv
+//     _storage_hollows.csv, _storage_hollow_patch.tif  (with hollows)
 //
 // Usage:
 //   lsdtt-cosmo-storage <path> <parameter_file>
@@ -73,6 +76,7 @@
 #include "../src/cpu/lsdtt_cosmo_site_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_active_layer_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_detectability_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_hollow_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_network_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_reach_capacity_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_scenario_cpu.hpp"
@@ -83,6 +87,7 @@
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_flow_preprocessing_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_nodata_filling_cpu.hpp"
+#include "../src/cpu/lsdtt_raster_surface_metrics_cpu.hpp"
 
 static const std::string k_status    = "experimental";
 static const std::string k_citation  = lsdtt::lsdtt3_citation_url();
@@ -117,6 +122,7 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
     const std::string src = "Network: sources", rt = "Network: routing",
                       al = "Network: active layer", st = "Network: storage model",
                       rc = "Network: reach_capacity", wm = "Network: well_mixed",
+                      ho = "Network: hollows",
                       run = "Network: run", out = "Network: outputs";
 
     // Sources (read from lsdtt-cosmo-prediction outputs)
@@ -228,7 +234,8 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
         "reach_capacity = deposits in links filled and emptied by Gumbel floods "
         "with exact stratigraphy. well_mixed_yanites = one well-mixed bucket per "
         "link (Yanites et al. 2009). well_mixed_lauer_willenbring = a floodplain "
-        "exchanging with the channel at every pixel (Lauer & Willenbring 2010).",
+        "exchanging with the channel at every pixel (Lauer & Willenbring 2010). "
+        "none = no channel storage (the full run is the active bed plus any hollows).",
         st, "param", ""};
     f["channel_width_coefficient"] = 1.1265e-3f;
     h["channel_width_coefficient"] = {"float", "0.0011265",
@@ -285,8 +292,51 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
     h["controller_window_yr"] = {"float", "200",
         "Years between adjustments of the equilibrium controller.", "", rc, "param", ""};
     i["random_seed"] = 33;
-    h["random_seed"] = {"int", "33", "Seed of the flood stream and the erode-or-deposit draws.", "",
+    h["random_seed"] = {"int", "33", "Seed of the flood stream and the erode-or-deposit draws.",
+        "Hollows fail in the storms of the same stream (and follow flood_extent).",
         rc, "param", ""};
+
+    // Hollows
+    s["hollow_model"] = "none";
+    h["hollow_model"] = {"string", "none",
+        "none, prescribed or geometric: hollows at the head of every first-order channel.",
+        "One hollow per channel head, so the channel-initiation threshold sets how many. "
+        "Each traps (1 - V/V_max) of the sediment its head receives from upslope, so it "
+        "fills fast at first and slower as it fills, and keeps it as dated layers with "
+        "production at depth. prescribed: every hollow holds hollow_capacity_m3. "
+        "geometric: the hollow is the patch of pixels above the head steeper than "
+        "hollow_critical_gradient (3x3 gradient) and connected to it along D8 flow paths; "
+        "capacity = patch area x hollow_colluvium_depth_metres; a head with no steep patch "
+        "has no hollow. Hollows are in the full run only.",
+        ho, "param", ""};
+    f["hollow_capacity_m3"] = 500.0f;
+    h["hollow_capacity_m3"] = {"float", "500", "Capacity of every hollow (m^3), prescribed hollows.",
+        "A placeholder to set per landscape.", ho, "param", ""};
+    f["hollow_critical_gradient"] = 0.4f;
+    h["hollow_critical_gradient"] = {"float", "0.4",
+        "Gradient (m/m) above which a pixel above a channel head is part of its hollow (geometric).",
+        "", ho, "param", ""};
+    f["hollow_colluvium_depth_metres"] = 1.0f;
+    h["hollow_colluvium_depth_metres"] = {"float", "1",
+        "Depth (m) of a full hollow.",
+        "Geometric: capacity = patch area x depth. Prescribed: hollow area = capacity / depth "
+        "(production at depth needs a thickness). Benda & Dunne (1997a) report scar depths of "
+        "0.4-2.0 m.", ho, "param", ""};
+    i["hollow_packet_interval_yr"] = 10;
+    h["hollow_packet_interval_yr"] = {"int", "10",
+        "Years of trapped sediment laid as one hollow layer.",
+        "Bounds the number of layers; sediment waiting in a packet does not yet produce at depth.",
+        ho, "param", ""};
+    f["hollow_trigger_return_period_yr"] = 20.0f;
+    h["hollow_trigger_return_period_yr"] = {"float", "20",
+        "Return period (yr) of the smallest storm that can make hollows fail.",
+        "In a storm year each hollow fails with probability trigger / mean recurrence. A "
+        "placeholder.", ho, "param", ""};
+    f["hollow_mean_recurrence_yr"] = 2500.0f;
+    h["hollow_mean_recurrence_yr"] = {"float", "2500",
+        "Mean interval (yr) between failures of one hollow; 0 = hollows never fail.",
+        "Benda & Dunne (1997a): 500-4000 yr, mean about 2500, in the Oregon Coast Range.",
+        ho, "param", ""};
 
     // well_mixed
     f["storage_depth_coefficient"] = 2.0f;
@@ -342,6 +392,10 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
     b["write_stored_fraction_raster"] = true;
     h["write_stored_fraction_raster"] = {"bool", "true",
         "Write the share of the flux that has been stored.", "", out, "switch", ""};
+    b["write_hollow_patch_raster"] = true;
+    h["write_hollow_patch_raster"] = {"bool", "true",
+        "Write the hollows: hollow id on each patch pixel (geometric) or head pixel (prescribed).",
+        "Ids match the hollow_id column of _storage_hollows.csv.", out, "switch", ""};
 }
 
 template <class Map>
@@ -362,9 +416,12 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
                                     "c14_concentration_raster_prefix");
     const std::string model_name = sf["storage_model"];
     if (model_name != "reach_capacity" && model_name != "well_mixed_yanites"
-        && model_name != "well_mixed_lauer_willenbring")
-        throw std::invalid_argument("storage_model must be reach_capacity, well_mixed_yanites or "
-                                    "well_mixed_lauer_willenbring");
+        && model_name != "well_mixed_lauer_willenbring" && model_name != "none")
+        throw std::invalid_argument("storage_model must be reach_capacity, well_mixed_yanites, "
+                                    "well_mixed_lauer_willenbring or none");
+    const std::string hollow_name = sf["hollow_model"];
+    if (hollow_name != "none" && hollow_name != "prescribed" && hollow_name != "geometric")
+        throw std::invalid_argument("hollow_model must be none, prescribed or geometric");
     if (sf["flood_extent"] != "basin" && sf["flood_extent"] != "link")
         throw std::invalid_argument("flood_extent must be basin or link");
     if (sf["flood_response"] != "erode_or_deposit" && sf["flood_response"] != "erode_then_deposit")
@@ -522,7 +579,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         rcm = std::make_unique<ReachCapacityModel>(full_net, sources, area, length, link_prod, rp);
         store = rcm.get();
     }
-    else
+    else if (model_name != "none")
     {
         WellMixedParams wp;
         wp.form = model_name == "well_mixed_yanites" ? WellMixedForm::yanites_bucket
@@ -541,13 +598,51 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         wmm->initialise_at_instantaneous(full_net);
         store = wmm.get();
     }
-    CompositeStorageModel full({&al_full, store});
+    // Hollows (full run only), first in the chain: they act on the head input
+    // before the active bed sees it.
+    HollowSet hollows;
+    std::unique_ptr<HollowModel> hm;
+    std::vector<HollowModel::FailureRecord> failure_log;
+    std::vector<std::array<PathwayProduction, kNuclides>> hollow_prod;
+    if (hollow_name != "none")
+    {
+        HollowPlacementParams hp;
+        hp.geometry = hollow_name == "geometric" ? HollowGeometry::geometric : HollowGeometry::prescribed;
+        hp.capacity_m3 = num(ff, "hollow_capacity_m3");
+        hp.critical_gradient = num(ff, "hollow_critical_gradient");
+        hp.colluvium_depth_m = num(ff, "hollow_colluvium_depth_metres");
+        std::unique_ptr<lsdtt_raster_cpu> grad;
+        if (hp.geometry == HollowGeometry::geometric)
+            grad = std::make_unique<lsdtt_raster_cpu>(compute_gradient_magnitude_3x3_square(dem));
+        hollows = place_hollows(flow, full_net, grad.get(), hp);
+        hollow_prod = build_hollow_production(hollows, dem, &site_be.topographic_shielding(), choice,
+                                              site_be.crn_nc());
+        HollowStoreParams hs;
+        hs.fill_density_kg_m3 = num(ff, "fill_density_kg_m3");
+        hs.packet_interval_yr = ifs["hollow_packet_interval_yr"];
+        hs.trigger_return_period_yr = num(ff, "hollow_trigger_return_period_yr");
+        hs.mean_recurrence_yr = num(ff, "hollow_mean_recurrence_yr");
+        hs.seed = static_cast<std::uint64_t>(ifs["random_seed"]);
+        hs.basin_wide_storms = sf["flood_extent"] == "basin";
+        hm = std::make_unique<HollowModel>(full_net, sources, hollows, hollow_prod, hs);
+        hm->set_failure_log(&failure_log);
+        double cap = 0.0;
+        for (const Hollow& h : hollows.hollows) cap += h.capacity_m3;
+        std::cout << "Hollows (" << hollow_name << "): " << hollows.hollows.size() << " of "
+                  << hollows.n_first_order_heads << " channel heads, total capacity " << cap << " m^3\n";
+    }
+    std::vector<StorageModel*> chain;
+    if (hm) chain.push_back(hm.get());
+    chain.push_back(&al_full);
+    if (store) chain.push_back(store);
+    CompositeStorageModel full(chain);
 
     ThreeRunParams tp;
     tp.spin_up_yr = ifs["spin_up_yr"];
     tp.report_yr = ifs["report_window_yr"];
     std::cout << "Running " << tp.spin_up_yr << " spin-up + " << tp.report_yr
-              << " reported years (instantaneous, reference, full: " << model_name << ")...\n";
+              << " reported years (instantaneous, reference, full: " << model_name
+              << (hm ? " + hollows" : "") << ")...\n";
     const ThreeRunResult r = run_three(inst_net, ref_net, al_ref, full_net, full, tp);
     const Signals sig = compute_signals(r);
 
@@ -594,6 +689,50 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         write(sig.transit_c14_be10, "_transit_signal_R1410");
     }
     if (bf["write_stored_fraction_raster"]) write(r.stored_fraction, "_storage_stored_fraction");
+
+    // ---- hollows ----------------------------------------------------------------
+    if (hm)
+    {
+        if (bf["write_hollow_patch_raster"])
+        {
+            std::vector<double> id(static_cast<std::size_t>(n), std::numeric_limits<double>::quiet_NaN());
+            for (std::size_t i = 0; i < hollows.hollows.size(); ++i)
+            {
+                const Hollow& h = hollows.hollows[i];
+                if (h.patch.empty()) id[h.head] = static_cast<double>(i);
+                for (std::int64_t k : h.patch) id[k] = static_cast<double>(i);
+            }
+            write(id, "_storage_hollow_patch");
+        }
+        // Failures over the whole run, and over the reported window.
+        std::vector<long> n_fail(hollows.hollows.size(), 0), n_fail_rep(hollows.hollows.size(), 0);
+        std::vector<double> rel_t(hollows.hollows.size(), 0.0);
+        for (const auto& f : failure_log)
+        {
+            ++n_fail[f.hollow];
+            rel_t[f.hollow] += f.released_g * 1.0e-6;
+            if (f.year >= tp.t_start + tp.spin_up_yr) ++n_fail_rep[f.hollow];
+        }
+        const double rho_g_m3 = num(ff, "fill_density_kg_m3") * 1.0e3;
+        const std::string path = pp.make_output_path("_storage_hollows", ".csv");
+        std::ofstream o(path);
+        o << std::setprecision(10)
+          << "hollow_id,row,col,n_upslope_pixels,patch_pixels,area_m2,capacity_m3,supply_m3_yr,"
+             "fill_timescale_yr,final_fill_fraction,Be10_surface_production,n_failures,"
+             "n_failures_reported_window,released_t\n";
+        for (std::size_t i = 0; i < hollows.hollows.size(); ++i)
+        {
+            const Hollow& h = hollows.hollows[i];
+            const double Q = full_net.lateral(h.head).bulk / rho_g_m3;
+            o << i << "," << h.head / meta.n_cols << "," << h.head % meta.n_cols << "," << h.n_upslope << ","
+              << h.patch.size() << "," << h.area_m2 << "," << h.capacity_m3 << "," << Q << ","
+              << (Q > 0.0 ? h.capacity_m3 / Q : std::numeric_limits<double>::infinity()) << ","
+              << hm->stored_g(i) / hm->capacity_g(i) << "," << hollow_prod[i][0].total() << "," << n_fail[i]
+              << "," << n_fail_rep[i] << "," << rel_t[i] << "\n";
+        }
+        std::cout << "Wrote " << path << " (" << hollows.hollows.size() << " hollows, " << failure_log.size()
+                  << " failures)\n";
+    }
 
     // ---- profile ----------------------------------------------------------------
     DetectionLimits lim;
@@ -694,6 +833,17 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
               << t.borrowed_g << "\nwithheld_g," << t.withheld_g << "\nn_deposits," << t.n_deposits
               << "\nn_removals," << t.n_removals << "\nfinal_fill_fraction," << rcm->total_stored_g() / rcm->total_capacity_g()
               << "\n";
+        }
+        if (hm)
+        {
+            const auto& t = hm->totals();
+            s << "hollow_model," << hollow_name << "\nhollows," << hollows.hollows.size()
+              << "\nchannel_heads," << hollows.n_first_order_heads
+              << "\nchannel_heads_without_hollow," << hollows.n_heads_without_hollow
+              << "\nhollow_capacity_m3," << hm->total_capacity_g() / (num(ff, "fill_density_kg_m3") * 1.0e3)
+              << "\nhollow_final_fill_fraction," << hm->total_stored_g() / hm->total_capacity_g()
+              << "\nhollow_supplied_g," << t.supplied_g << "\nhollow_trapped_g," << t.trapped_g
+              << "\nhollow_released_g," << t.released_g << "\nhollow_failures," << t.n_failures << "\n";
         }
         if (wmm)
         {

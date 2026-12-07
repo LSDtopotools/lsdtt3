@@ -58,7 +58,9 @@
 //       failures is computed exactly); every failure falls in a year whose
 //       basin Gumbel variate (the GumbelFloodForcing stream, same seed)
 //       reaches that of T_s; the released mass equals the failure log; mass
-//       balance at the outlets with failures (1e-11: 20 kyr of sums) (property)
+//       balance at the outlets with failures (1e-11: 20 kyr of sums); in a
+//       failure year the flux leaving the head = supply - trapped + the whole
+//       wedge, marked stored (1e-12)                               (property)
 //   H12 The same failures (year, hollow) at 500 and 2000 m^3, with 1- and
 //       10-year packets, and with the hollows inside a composite after the
 //       reach active bed (stateless forcing)                    (metamorphic)
@@ -605,6 +607,42 @@ void failures(const char* nc_path)
               << " t; mass balance " << bal << "\n";
     check(std::fabs(a.log.size() - mean) < 4.0 * sd, "H11 failure count matches a mean recurrence of R");
     check(in_storms, "H11 every failure in a storm year of the flood stream");
+
+    // The wedge leaves: one hollow, driven year by year through exchange_head.
+    {
+        HollowStoreParams p;
+        p.trigger_return_period_yr = Ts;
+        p.mean_recurrence_yr = R;
+        p.seed = 7;
+        p.packet_interval_yr = 1;
+        const HollowSet s1 = place_hollows(*g.flow, *g.net, nullptr, HollowPlacementParams{});
+        StorageNetwork nw = *g.net;
+        HollowModel m(nw, src, s1, std::vector<std::array<PathwayProduction, kNuclides>>(s1.hollows.size(), hollow_production()), p);
+        std::vector<HollowModel::FailureRecord> log;
+        m.set_failure_log(&log);
+        const std::int32_t l0 = s1.hollows[0].link;
+        double worst = 0.0;
+        int seen = 0;
+        for (int y = 0; y < 3000 && seen < 5; ++y)
+        {
+            const std::size_t before = log.size();
+            const double held = m.stored_g(0);
+            Flux f = g.net->lateral(s1.hollows[0].head);
+            const double Q = f.bulk;
+            m.exchange_head(l0, f, y);
+            if (log.size() > before)
+            {
+                ++seen;
+                // emptied, then took Q (1 - 0) capped by capacity; passed = Q - taken + wedge
+                const double taken = std::min(Q, m.capacity_g(0));
+                worst = std::max(worst, rel(f.bulk, Q - taken + held));
+                worst = std::max(worst, rel(f.stored, held));
+            }
+        }
+        std::cout << "H11: " << seen << " failures of one hollow: flux leaving the head = supply - trapped + wedge, "
+                  << "worst rel " << worst << "\n";
+        check(seen > 0 && worst < 1e-12, "H11 a failure's wedge leaves at the head (it is not re-trapped)");
+    }
     check(rel(logged, a.released) < 1e-12 && bal < 1e-11, "H11 released = failure log; mass balance (20 kyr of sums)");
 
     // ---- H12 ----

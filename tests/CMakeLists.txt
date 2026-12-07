@@ -7258,6 +7258,15 @@ add_test(NAME unit_cosmo_storage_well_mixed COMMAND lsdtt-test-cosmo-storage-wel
 lsdtt_set_tests_properties(unit_cosmo_storage_well_mixed PROPERTIES
     LABELS "cosmo")
 
+# Cosmogenic sand-storage tracer, Phase 2: the Benda & Dunne (1997a)
+# stochastic supply model (oregon_coast_range preset): equations, Table 1,
+# store balance and fire recurrence asserted; their published results printed.
+add_executable(lsdtt-test-cosmo-storage-benda-dunne cpp/test_cosmo_storage_benda_dunne.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-benda-dunne PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_benda_dunne COMMAND lsdtt-test-cosmo-storage-benda-dunne)
+lsdtt_set_tests_properties(unit_cosmo_storage_benda_dunne PROPERTIES
+    LABELS "cosmo")
+
 # Cosmogenic sand-storage tracer, Phase 2: hollows (one per first-order
 # channel head; prescribed or steep-patch capacity; supply-limited filling;
 # storm-driven failure on the flood stream).
@@ -7303,11 +7312,18 @@ lsdtt_set_tests_properties(smoke_cosmo_storage_network_no_samples PROPERTIES
     LABELS "cli;cosmo"
     FIXTURES_REQUIRED cosmo_storage_coupling_prediction
     PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_hollows
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_hollow.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_hollows PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_hollows
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
 add_test(NAME unit_cosmo_storage_coupling
          COMMAND lsdtt-test-cosmo-storage-coupling --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
 lsdtt_set_tests_properties(unit_cosmo_storage_coupling PROPERTIES
     LABELS "cosmo"
-    FIXTURES_REQUIRED cosmo_storage_coupling_network)
+    FIXTURES_REQUIRED "cosmo_storage_coupling_network;cosmo_storage_coupling_hollows")
 
 # Stage 11: four-cardinal centred-difference gradient shared by the
 # vertical-units check and the LEM timestep diagnosis (C18).
