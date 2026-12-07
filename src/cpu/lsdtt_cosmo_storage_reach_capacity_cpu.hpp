@@ -38,9 +38,11 @@
 // peak magnitude, so L(y) is a parameter to test.
 //
 // flood_extent "basin" (default): one draw per year for the whole network,
-// as in a regional storm. "link": each link draws its own flood from its own
-// random stream (patchy, convective events). Draws never depend on the
-// order links are visited.
+// as in a regional storm. "link": each link draws its own flood (patchy,
+// convective events). The draws come from GumbelFloodForcing, a stateless
+// counter-based stream: the flood of (seed, year, link) is a hash of those
+// three numbers, so it never depends on model state, on the order links are
+// visited, or on which run (instantaneous, reference, full) asks for it.
 //
 // A flood of package mass M = L(y) * mean load at a link, by default, EITHER
 // removes M from the top (most recent first, possibly through several
@@ -116,6 +118,26 @@ struct ReachCapacityTotals
     long n_flood_years = 0;          // years with a flood big enough to move sediment
 };
 
+// Stateless Gumbel flood forcing (see above).
+class GumbelFloodForcing
+{
+public:
+    GumbelFloodForcing(std::uint64_t seed, bool basin_wide) : seed_(seed), basin_wide_(basin_wide) {}
+    // U(0,1), open at both ends, for (year, key).
+    double uniform(std::int64_t year, std::int64_t key) const;
+    // Gumbel reduced variate of the flood at a link in a year (the same for
+    // every link when basin-wide).
+    double variate(std::int64_t year, std::int32_t link) const
+    {
+        const double U = uniform(year, basin_wide_ ? -1 : link);
+        return -std::log(-std::log(U));
+    }
+    bool basin_wide() const { return basin_wide_; }
+private:
+    std::uint64_t seed_;
+    bool basin_wide_;
+};
+
 class ReachCapacityModel : public StorageModel
 {
 public:
@@ -142,8 +164,9 @@ public:
     static double gumbel_reduced_variate(double return_period_yr);
     double flood_load_years(double y) const;
     double mean_load_g(std::int32_t link) const { return mean_load_g_[link]; }
-    // The basin-wide draw of the current year (NaN in per-link mode).
-    double basin_flood_variate() const { return basin_y_; }
+    const GumbelFloodForcing& forcing() const { return forcing_; }
+    // If set, every flood variate used at a link is appended (in visit order).
+    void set_flood_log(std::vector<double>* log) { flood_log_ = log; }
     double floor_area_m2(std::int32_t link) const { return floor_area_[link]; }
     double capacity_g(std::int32_t link) const;
     double stored_g(std::int32_t link) const;
@@ -166,8 +189,10 @@ private:
     std::vector<double> floor_area_;                       // m^2, by link id
     std::vector<std::unique_ptr<StratigraphicStack>> stacks_;
     std::vector<std::mt19937_64> rng_;
-    std::mt19937_64 basin_rng_;
+    GumbelFloodForcing forcing_;
+    std::int64_t year_ = 0;
     double basin_y_ = 0.0;
+    std::vector<double>* flood_log_ = nullptr;
     double flood_a_ = 0.0, flood_b_ = 0.0;
     std::vector<double> debt_g_;
     std::vector<double> mean_load_g_;    // long-term mean bulk load leaving each link, g/yr

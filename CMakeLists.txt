@@ -531,6 +531,8 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_cosmo_storage_network_cpu.cpp
     src/cpu/lsdtt_cosmo_storage_reach_capacity_cpu.cpp
     src/cpu/lsdtt_cosmo_storage_active_layer_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_scenario_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_well_mixed_cpu.cpp
     src/cpu/lsdtt_cronus_v3_input.cpp
     src/cpu/lsdtt_landslide_size_cpu.cpp
     src/cpu/lsdtt_landslide_placement_cpu.cpp

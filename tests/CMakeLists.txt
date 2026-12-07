@@ -7238,6 +7238,26 @@ add_test(NAME unit_cosmo_storage_active_layer
 lsdtt_set_tests_properties(unit_cosmo_storage_active_layer PROPERTIES
     LABELS "cosmo")
 
+# Cosmogenic sand-storage tracer, Phase 1: the three runs (instantaneous,
+# active-bed reference, full) on one forcing stream, transit and storage
+# signals, basinwide inversion at sample points, network profiles.
+add_executable(lsdtt-test-cosmo-storage-scenario cpp/test_cosmo_storage_scenario.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-scenario PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_scenario
+         COMMAND lsdtt-test-cosmo-storage-scenario
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_scenario PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the well_mixed storage model
+# against Lauer & Willenbring (2010) eqs. 17 and 20 (Neuse case 2),
+# Pizzuto & Huffman (2025) eqs. 36-38, and the Yanites (2009) bucket.
+add_executable(lsdtt-test-cosmo-storage-well-mixed cpp/test_cosmo_storage_well_mixed.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-well-mixed PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_well_mixed COMMAND lsdtt-test-cosmo-storage-well-mixed)
+lsdtt_set_tests_properties(unit_cosmo_storage_well_mixed PROPERTIES
+    LABELS "cosmo")
+
 # Stage 11: four-cardinal centred-difference gradient shared by the
 # vertical-units check and the LEM timestep diagnosis (C18).
 add_executable(lsdtt-test-raster-central-difference cpp/test_raster_central_difference.cpp)

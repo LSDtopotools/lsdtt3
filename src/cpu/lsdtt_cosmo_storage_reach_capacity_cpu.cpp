@@ -28,7 +28,8 @@ ReachCapacityModel::ReachCapacityModel(
     const std::vector<double>& flow_length_m,
     const std::vector<std::array<PathwayProduction, kNuclides>>& link_production,
     const ReachCapacityParams& params)
-    : params_(params), weight_to_grams_(sources.weight_to_grams)
+    : params_(params), weight_to_grams_(sources.weight_to_grams),
+      forcing_(params.seed ^ 0xf100d5ull, params.basin_wide_floods)
 {
     if (!(params.max_storage_thickness_m > 0.0) || !(params.fill_density_kg_m3 > 0.0)
         || !(params.flood_anchor_return_period_1_yr > 1.0)
@@ -45,9 +46,7 @@ ReachCapacityModel::ReachCapacityModel(
         const double y2 = gumbel_reduced_variate(params.flood_anchor_return_period_2_yr);
         flood_b_ = (params.flood_anchor_load_years_2 - params.flood_anchor_load_years_1) / (y2 - y1);
         flood_a_ = params.flood_anchor_load_years_1 - flood_b_ * y1;
-        std::seed_seq seq{static_cast<std::uint32_t>(params.seed),
-                          static_cast<std::uint32_t>(params.seed >> 32), 0xb451u, 0x5eedu};
-        basin_rng_.seed(seq);
+
     }
     if (static_cast<std::int64_t>(drainage_area_m2.size()) != net.n_pixels()
         || static_cast<std::int64_t>(flow_length_m.size()) != net.n_pixels())
@@ -119,15 +118,28 @@ double ReachCapacityModel::target_fill_fraction(double t) const
     return std::clamp(f, 0.0, 1.0);
 }
 
-void ReachCapacityModel::begin_year(double)
+double GumbelFloodForcing::uniform(std::int64_t year, std::int64_t key) const
 {
+    // splitmix64 over (seed, year, key): a counter-based generator.
+    auto mix = [](std::uint64_t z) {
+        z += 0x9e3779b97f4a7c15ull;
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        return z ^ (z >> 31);
+    };
+    std::uint64_t h = mix(seed_ ^ 0x6a09e667f3bcc909ull);
+    h = mix(h ^ static_cast<std::uint64_t>(year));
+    h = mix(h ^ static_cast<std::uint64_t>(key));
+    return (static_cast<double>(h >> 11) + 0.5) * 0x1.0p-53;
+}
+
+void ReachCapacityModel::begin_year(double t)
+{
+    year_ = std::llround(t);
     if (params_.basin_wide_floods)
     {
-        std::uniform_real_distribution<double> u(0.0, 1.0);
-        double U = u(basin_rng_);
-        while (U <= 0.0) U = u(basin_rng_);
-        basin_y_ = -std::log(-std::log(U));
-            if (flood_load_years(basin_y_) > 0.0) ++totals_.n_flood_years;
+        basin_y_ = forcing_.variate(year_, -1);
+        if (flood_load_years(basin_y_) > 0.0) ++totals_.n_flood_years;
     }
     else
         basin_y_ = std::numeric_limits<double>::quiet_NaN();
@@ -151,13 +163,8 @@ void ReachCapacityModel::exchange(std::int32_t link, Flux& f, double t)
     }
 
     // 2. This year's flood at this link.
-    double y = basin_y_;
-    if (!params_.basin_wide_floods)
-    {
-        double U = u(rng);
-        while (U <= 0.0) U = u(rng);
-        y = -std::log(-std::log(U));
-    }
+    const double y = params_.basin_wide_floods ? basin_y_ : forcing_.variate(year_, link);
+    if (flood_log_) flood_log_->push_back(y);
     const double hmax = g_cm2_from_m(params_.max_storage_thickness_m);
     // Package thickness (g cm^-2) from years of mean load, capped.
     const double h = std::min(flood_load_years(y) * mean_load_g_[link] / area_cm2, hmax);
