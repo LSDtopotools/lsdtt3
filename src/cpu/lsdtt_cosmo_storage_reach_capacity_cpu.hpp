@@ -15,19 +15,43 @@
 // sum over its pixels of that width times the pixel's flow length (cell size,
 // or its diagonal). Capacity = floor area * max_storage_thickness.
 //
-// EVENTS, per link and per year, from the link's own random stream (so the
-// events do not depend on the order links are visited):
-//   * deposition, Poisson with mean interval mean_deposition_interval_yr: a
-//     deposit of thickness d ~ U(0, max_storage_thickness), capped at the free
-//     space, laid over the whole floor. Its mass M = floor area * d *
-//     fill_density is taken from the flux leaving the link. When M exceeds
+// FLOODS. Each year brings one flood, drawn from the Gumbel (extreme value
+// type I) distribution of annual maxima. Gumbel (1941) introduced this
+// distribution for the frequency analysis of annual flood peaks:
+//   Gumbel, E. J. (1941). The return period of flood flows. Annals of
+//   Mathematical Statistics 12(2), 163-190. doi:10.1214/aoms/1177731747
+// A flood with return period T (annual exceedance probability 1/T) has the
+// Gumbel reduced variate y = -ln(-ln(1 - 1/T)); the annual draw is
+// y = -ln(-ln U) with U ~ U(0, 1).
+//
+// ASSUMPTION, not from the literature: the package a flood moves is linear
+// in its Gumbel magnitude, L(y) = a + b y YEARS OF THE LINK'S MEAN SEDIMENT
+// LOAD, fixed by two anchors (return period, years of load) set per system.
+// Packages are in years of load, not metres, so that flood volumes track the
+// sediment supply in any basin (a fixed thickness over a wide valley floor
+// can demand more sediment than a slowly eroding basin supplies). The
+// thickness, mass / (floor area * fill density), is capped at
+// max_storage_thickness. With the defaults (10 yr, 0.5 yr of load) and
+// (100 yr, 5 yr of load), floods below about the 7.8-yr flood move nothing.
+// No study in hand gives deposit size as a function of return period, and
+// studies of large lowland floodplains find flood duration matters more than
+// peak magnitude, so L(y) is a parameter to test.
+//
+// flood_extent "basin" (default): one draw per year for the whole network,
+// as in a regional storm. "link": each link draws its own flood from its own
+// random stream (patchy, convective events). Draws never depend on the
+// order links are visited.
+//
+// A flood of package mass M = L(y) * mean load at a link, by default, EITHER
+// removes M from the top (most recent first, possibly through several
+// deposits, at most the whole stack) OR deposits M over the whole floor
+// (capped at the free space); the share of floods that erode is what the
+// equilibrium controller adjusts. Alternatively every flood removes
+// (removal_multiplier * M) and then deposits M. The deposited mass M = floor area * thickness * fill_density is taken from the flux leaving the link. When M exceeds
 //     that year's flux the rest is EXTRA EVENT SUPPLY: it is created with the
 //     flux's composition and recorded as a debt, repaid by withholding
 //     withhold_fraction of the link's outflow in later years. The long-term
 //     supply therefore still equals the erosion budget.
-//   * removal, Poisson with mean interval mean_deposition_interval_yr /
-//     removal_multiplier: a depth ~ U(0, stack thickness) taken from the top,
-//     most recent first, possibly through several deposits.
 //
 // EQUILIBRIUM. Every controller_window_yr the removal multiplier is adjusted
 // so that the network's total stored mass moves towards target_fill_fraction
@@ -44,6 +68,7 @@
 #define LSDTT_COSMO_STORAGE_REACH_CAPACITY_CPU_HPP
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <random>
@@ -64,7 +89,18 @@ struct ReachCapacityParams
     double valley_to_channel_width_ratio = 10.0;
     double max_storage_thickness_m = 2.0;
     double fill_density_kg_m3 = 1800.0;
-    double mean_deposition_interval_yr = 500.0;
+    // Flood package L(y) = a + b y years of the link's mean load, through two
+    // anchors (return period yr, years of load). Placeholders until set for a
+    // system.
+    double flood_anchor_return_period_1_yr = 10.0;
+    double flood_anchor_load_years_1 = 0.5;
+    double flood_anchor_return_period_2_yr = 100.0;
+    double flood_anchor_load_years_2 = 5.0;
+    bool basin_wide_floods = true;               // false: each link draws its own
+    // false: every flood erodes (removal_multiplier * h) then deposits h.
+    // true: at each link a flood EITHER erodes h OR deposits h; the share that
+    // erode is what the equilibrium controller adjusts.
+    bool flood_erodes_or_deposits = true;
     double target_fill_fraction = 0.5;
     double target_fill_drift_per_kyr = 0.0;      // relaxed mode (after spin-up)
     double withhold_fraction = 0.5;
@@ -77,6 +113,7 @@ struct ReachCapacityTotals
     double deposited_g = 0.0, released_g = 0.0;
     double borrowed_g = 0.0, withheld_g = 0.0;
     long n_deposits = 0, n_removals = 0;
+    long n_flood_years = 0;          // years with a flood big enough to move sediment
 };
 
 class ReachCapacityModel : public StorageModel
@@ -100,12 +137,20 @@ public:
     void start_relaxed(double t) { relaxed_start_ = t; }
 
     double channel_width_m(double area_m2) const;
+    // Gumbel reduced variate of a return period, and the package (years of
+    // mean load) a flood of reduced variate y moves (0 below the threshold).
+    static double gumbel_reduced_variate(double return_period_yr);
+    double flood_load_years(double y) const;
+    double mean_load_g(std::int32_t link) const { return mean_load_g_[link]; }
+    // The basin-wide draw of the current year (NaN in per-link mode).
+    double basin_flood_variate() const { return basin_y_; }
     double floor_area_m2(std::int32_t link) const { return floor_area_[link]; }
     double capacity_g(std::int32_t link) const;
     double stored_g(std::int32_t link) const;
     double total_capacity_g() const { return total_capacity_g_; }
     double total_stored_g() const;
     double removal_multiplier() const { return removal_multiplier_; }
+    double erosion_share() const { return 1.0 / (1.0 + std::exp(-erode_logit_)); }
     double target_fill_fraction(double t) const;
     const ReachCapacityTotals& totals() const { return totals_; }
     void reset_totals() { totals_ = {}; residence_.clear(); }
@@ -121,10 +166,15 @@ private:
     std::vector<double> floor_area_;                       // m^2, by link id
     std::vector<std::unique_ptr<StratigraphicStack>> stacks_;
     std::vector<std::mt19937_64> rng_;
+    std::mt19937_64 basin_rng_;
+    double basin_y_ = 0.0;
+    double flood_a_ = 0.0, flood_b_ = 0.0;
     std::vector<double> debt_g_;
+    std::vector<double> mean_load_g_;    // long-term mean bulk load leaving each link, g/yr
     std::vector<std::int32_t> links_;
     double total_capacity_g_ = 0.0;
     double removal_multiplier_ = 1.0;
+    double erode_logit_ = 0.0;       // erode-or-deposit mode: logit of the erosion share
     double window_start_ = 0.0;
     double relaxed_start_ = -1.0;
     ReachCapacityTotals totals_;

@@ -24,6 +24,14 @@
 //   F   stored fraction is in [0, 1] everywhere and non-zero at the outlet;
 //       every residence time is >= 0 and the residence record covers the
 //       released mass                                           (property)
+//   L   flood law: the Gumbel reduced variate of a return period T is
+//       -ln(-ln(1 - 1/T)); the package (years of mean load) passes through
+//       both anchors and is zero below the threshold flood (about 7.8 yr by
+//       default); with packages in years of load the long-term supply equals
+//       the erosion budget (outflow / supply within 2 %); in
+//       basin-wide mode the share of years with a flood above the threshold
+//       matches the Gumbel exceedance probability; per-link floods give a
+//       different history                        (exact_solution, property)
 //   N   out-of-range parameters are refused                     (negative)
 //
 // Usage: lsdtt-test-cosmo-storage-reach-capacity <crn_parameters.nc>
@@ -174,11 +182,39 @@ int main(int argc, char* argv[])
             check(area_ok, "G link floor area = sum of 10 W_c(A) x flow length");
         }
 
+        // ---- L: flood law -----------------------------------------------------
+        {
+            StorageNetwork net(*tc.flow, *tc.junctions, tc.sources);
+            ReachCapacityParams p;
+            ReachCapacityModel m(net, tc.sources, tc.drainage_area_m2, tc.flow_length_m, prod, p);
+            const double y10 = ReachCapacityModel::gumbel_reduced_variate(10.0);
+            const double y100 = ReachCapacityModel::gumbel_reduced_variate(100.0);
+            check(close_rel(y10, -std::log(-std::log(0.9)), 1e-14)
+                  && close_rel(y100, -std::log(-std::log(0.99)), 1e-14), "L Gumbel reduced variate");
+            check(close_rel(m.flood_load_years(y10), 0.5, 1e-12)
+                  && close_rel(m.flood_load_years(y100), 5.0, 1e-12), "L package passes the anchors");
+            // Threshold: L(y0) = 0.
+            const double b = 4.5 / (y100 - y10), y0 = y10 - 0.5 / b;
+            const double T0 = 1.0 / (1.0 - std::exp(-std::exp(-y0)));
+            std::cout << "  threshold flood: " << T0 << " yr\n";
+            check(m.flood_load_years(y0 - 1e-6) == 0.0 && m.flood_load_years(y0 + 1e-3) > 0.0,
+                  "L no package below the threshold flood");
+            const int years = 20000;
+            for (int y = 0; y < years; ++y) net.run_year(y, &m);
+            const double share = double(m.totals().n_flood_years) / years;
+            const double expect = 1.0 / T0;
+            const double sd = std::sqrt(expect * (1.0 - expect) / years);
+            std::cout << "  share of years with a flood above the threshold: " << share
+                      << " (Gumbel " << expect << ")\n";
+            check(std::fabs(share - expect) < 4.0 * sd, "L basin-wide flood frequency matches Gumbel (4 sd)");
+        }
+
         // ---- Z ---------------------------------------------------------------
         {
             StorageNetwork net(*tc.flow, *tc.junctions, tc.sources);
             ReachCapacityParams p;
-            p.mean_deposition_interval_yr = 1.0e15;
+            p.flood_anchor_return_period_1_yr = 1.0e12;   // threshold far beyond any draw
+            p.flood_anchor_return_period_2_yr = 2.0e12;
             ReachCapacityModel m(net, tc.sources, tc.drainage_area_m2, tc.flow_length_m, prod, p);
             for (int y = 0; y < 50; ++y) net.run_year(y, &m);
             bool z_ok = m.totals().n_deposits == 0;
@@ -203,6 +239,8 @@ int main(int argc, char* argv[])
                   << ", withheld " << a.totals.withheld_g / a.supply_g << " of supply; deposits "
                   << a.totals.n_deposits << ", removals " << a.totals.n_removals << "\n";
         check(close_rel(a.outflow_g, rhs, 1e-9), "B outflow = supply + borrowed - withheld - d(storage)");
+        check(std::fabs(a.outflow_g / a.supply_g - 1.0) < 0.02, "L long-term outflow = supply within 2 %");
+
         double fmin = 1.0, fmax = 0.0;
         for (double f : a.fill_samples) { fmin = std::min(fmin, f); fmax = std::max(fmax, f); }
         std::cout << "  network fill " << fmin << " .. " << fmax << " (target 0.5); links gained "
@@ -221,6 +259,14 @@ int main(int argc, char* argv[])
         p3.seed = 99;
         const RunResult a3 = run(tc, prod, p3, 3000, 5000);
         check(a3.outflow_g != a.outflow_g, "S another seed gives a different outflow");
+
+        ReachCapacityParams pl = p;
+        pl.basin_wide_floods = false;
+        std::cout << "per-link floods:\n";
+        const RunResult al = run(tc, prod, pl, 3000, 5000);
+        std::cout << "  outflow / supply " << al.outflow_g / al.supply_g << "; borrowed "
+                  << al.totals.borrowed_g / al.supply_g << " of supply\n";
+        check(al.outflow_g != a.outflow_g, "L per-link floods give a different history");
 
         // ---- X: relaxed mode ---------------------------------------------------
         ReachCapacityParams pr = p;
@@ -245,6 +291,10 @@ int main(int argc, char* argv[])
             check(refused(q), "N zero withhold fraction refused");
             q = p; q.target_fill_fraction = 1.5;
             check(refused(q), "N target fill above 1 refused");
+            q = p; q.flood_anchor_return_period_2_yr = 5.0;
+            check(refused(q), "N flood anchors out of order refused");
+            q = p; q.flood_anchor_load_years_2 = 0.1;
+            check(refused(q), "N flood thickness not increasing refused");
         }
     }
     catch (const std::exception& e)
