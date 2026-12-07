@@ -31,11 +31,25 @@
 //   Y   Yanites bucket: link store mass = sum w h l rho (1e-12); with uniform
 //       production and no decay the network transit gain = P x stored
 //       quartz (Little's law, their eq. 29), to 1e-9           (exact_solution)
+//   Y2  Yanites et al. (2009) scenario 2 (production in transit, no
+//       dilution) with their Table 1 storage geometry (w = 0.02 A^0.5,
+//       h = 0.0002 A^0.5, A in m^2; A_c = 1e4 m^2; z* = 80 cm; rho = 2 g/cm3;
+//       P_o undecayed through the store, their [37]) on a synthetic
+//       network (105 km^2 at 40 m): at every link outlet
+//       C_M / C_H = 1 + V / (A_b z*), V the store volume upstream, which is
+//       their eq. 33 with this network's own area distribution and drainage
+//       density (1e-9); the ratio does not depend on erosion rate (1e-9).
+//       The curve to 943 km^2 (513 x 513 at 60 m, geometry only) is printed
+//       against their eq. 33 with the
+//       Table 1 p(A) (k_p from 12.2 at 1 km^2 to 10.3 at 100 km^2,
+//       log-interpolated, extrapolated beyond), and with depth decay of
+//       production in the store                               (exact_solution)
 //   N   out-of-range parameters are refused                      (negative)
 //
 // Usage: lsdtt-test-cosmo-storage-well-mixed
 // -----------------------------------------------------------------------------
 
+#include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
@@ -170,6 +184,15 @@ double ph_int_g(double x, double t, bool weighted)
 }
 double ph_cdf(double x, double t) { return std::exp(-x) * (1.0 + ph_int_g(x, t, true)); }
 double ph_storage(double x, double t) { return std::exp(-x) * std::exp(-t) * (1.0 + ph_int_g(x, t, false)); }
+
+// Yanites scenario 2 sources: uniform erosion (g cm^-2 yr^-1) and the
+// hillslope concentration C_H = P_o z* rho / E (P_o 6, z* rho = 160 g cm^-2).
+// Exactly representable in the float32 rasters (1.25 and 2.5 mm/yr at 2 g/cm3).
+constexpr double kY2E1 = 0.25, kY2E2 = 0.5;
+double y2_e1(int, int, double) { return kY2E1; }
+double y2_e2(int, int, double) { return kY2E2; }
+double y2_c1(int, int, double) { return 6.0 * 160.0 / kY2E1; }
+double y2_c2(int, int, double) { return 6.0 * 160.0 / kY2E2; }
 
 std::array<PathwayProduction, kNuclides> flat_production(int slot, double P, double lambda)
 {
@@ -370,6 +393,149 @@ int main()
             for (std::int32_t li : net.links()) stored_q += m.store(li).weight * m.store_production(li, 0);
             std::cout << "Y: network transit gain " << gained << ", sum P x stored quartz " << stored_q << "\n";
             check(close_rel(gained, stored_q, 1e-9), "Y Yanites eq. 29 (Little's law) on the network");
+        }
+
+        // ======================= Y2: Yanites scenario 2 curve =======================
+        {
+            const double zstar_m = 0.8;
+            struct Net
+            {
+                lsdtt_raster_cpu dem;
+                std::unique_ptr<lsdtt_flowinfo> flow;
+                std::unique_ptr<lsdtt_junction_network_cpu> jn;
+                std::vector<double> area, len;
+                std::int64_t n = 0;
+            };
+            auto make = [](int nr, double dx, int threshold) {
+                Net g;
+                lsdtt_raster_cpu ds = generate_diamond_square_surface(nr, nr, dx, 21, 0.55, 1.0, 0.0, 40.0);
+                auto& z = ds.get_data_array();
+                for (int r = 0; r < nr; ++r)
+                    for (int c = 0; c < nr; ++c)
+                        z(r, c) += static_cast<float>(0.02 * dx * (nr - r) + 0.05 * dx * std::abs(c - nr / 2));
+                g.dem = fill_pits(ds, 0.0001f);
+                lsdtt_flowinfo_options fo;
+                fo.boundary_conditions = "bbbb";
+                fo.build_topological_order = true;
+                fo.build_s_vector = true;
+                g.flow = std::make_unique<lsdtt_flowinfo>(g.dem.get_data_array(), g.dem.get_mask_array(),
+                                                          g.dem.get_meta(), fo);
+                g.jn = std::make_unique<lsdtt_junction_network_cpu>(*g.flow, g.flow->get_sources_index_threshold(threshold));
+                g.area = g.flow->accumulate();
+                g.n = static_cast<std::int64_t>(nr) * nr;
+                g.len.assign(static_cast<std::size_t>(g.n), dx);
+                for (std::int64_t k = 0; k < g.n; ++k)
+                {
+                    const std::int64_t r = g.flow->is_valid_cell(k) ? g.flow->receiver_of_unchecked(k) : -1;
+                    if (r >= 0 && (r / nr) != (k / nr) && (r % nr) != (k % nr)) g.len[k] = dx * std::sqrt(2.0);
+                }
+                return g;
+            };
+            auto sources = [](const Net& g, double (*e)(int, int, double), double (*cH)(int, int, double)) {
+                const lsdtt_raster_cpu E = cosmo_storage_test::field(g.dem, e);
+                const lsdtt_raster_cpu C = cosmo_storage_test::field(g.dem, cH);
+                return build_network_sources(MultiNuclideRasters{C, C, C}, E, WeightKind::erosion_eff, E);
+            };
+            // Store volume (m^3) upstream of, and including, each link.
+            auto volumes = [&](const Net& g, const StorageNetwork& net) {
+                std::vector<double> v(net.links().empty() ? 0 : net.links().back() + 1, 0.0);
+                for (std::int32_t l : net.links_in_order())
+                {
+                    for (std::int64_t k : net.link_pixels(l))
+                        v[l] += 0.02 * std::sqrt(g.area[k]) * 2.0e-4 * std::sqrt(g.area[k]) * g.len[k];
+                    if (net.link_receiver(l) >= 0) v[net.link_receiver(l)] += v[l];
+                }
+                return v;
+            };
+            auto largest_outlet = [](const Net& g, const StorageNetwork& net) {
+                std::int64_t o = -1;
+                for (std::int64_t k : net.channel_order())
+                    if (net.receiver(k) < 0 && (o < 0 || g.area[k] > g.area[o])) o = k;
+                return o;
+            };
+            WellMixedParams wp;
+            wp.form = WellMixedForm::yanites_bucket;
+            wp.width_coefficient = 0.02; wp.width_exponent = 0.5; wp.valley_to_channel_width_ratio = 1.0;
+            wp.storage_depth_coefficient = 2.0e-4; wp.storage_depth_exponent = 0.5;
+            wp.fill_density_kg_m3 = 2000.0;
+
+            // ---- simulated: 105 km2 at 40 m, A_c = 6 pixels (0.96 ha) ----
+            const Net g = make(257, 40.0, 6);
+            const NetworkSources s1 = sources(g, y2_e1, y2_c1), s2 = sources(g, y2_e2, y2_c2);
+            const StorageNetwork probe(*g.flow, *g.jn, s1);
+            const std::vector<double> vs = volumes(g, probe);
+            const std::int64_t out = largest_outlet(g, probe);
+            const double mt_yr = vs[probe.link_of(out)] * 2.0e6 / (kY2E1 * g.area[out] * 1.0e4);
+            const int years = static_cast<int>(std::ceil(30.0 * mt_yr)) + 100;
+            std::cout << "Y2: " << probe.links().size() << " links, outlet " << g.area[out] / 1e6
+                      << " km2, outlet residence at 1.25 mm/yr " << mt_yr << " yr; " << years << " yr runs\n";
+            auto run = [&](const NetworkSources& src, double cH, double gamma) {
+                StorageNetwork net(*g.flow, *g.jn, src);
+                auto prod = flat_production(0, 6.0, 0.0);
+                prod[0].Gamma[0] = gamma;
+                WellMixedModel m(net, src, g.area, g.len, {prod}, wp);
+                m.initialise_at_instantaneous(net);
+                for (int y = 0; y < years; ++y) net.run_year(y, &m);
+                std::vector<double> ratio(static_cast<std::size_t>(g.n), 0.0);
+                for (std::int32_t l : net.links())
+                {
+                    const std::int64_t o = net.link_pixels(l).back();
+                    ratio[o] = net.last_flux(o).concentration(0) / cH;
+                }
+                return ratio;
+            };
+            const std::vector<double> r1 = run(s1, y2_c1(0, 0, 0.0), 1.0e30);
+            const std::vector<double> r2 = run(s2, y2_c2(0, 0, 0.0), 1.0e30);
+            const std::vector<double> rd = run(s1, y2_c1(0, 0, 0.0), 160.0);
+            double worst = 0.0, worst_e = 0.0;
+            for (std::int32_t l : probe.links())
+            {
+                const std::int64_t o = probe.link_pixels(l).back();
+                const double expect = 1.0 + vs[l] / (zstar_m * g.area[o]);
+                worst = std::max(worst, std::fabs(r1[o] / expect - 1.0));
+                worst_e = std::max(worst_e, std::fabs(r2[o] / r1[o] - 1.0));
+            }
+            std::cout << "Y2: worst rel error vs 1 + V/(A_b z*) " << worst << "; 1.25 vs 2.5 mm/yr " << worst_e
+                      << "; outlet C_M/C_H " << r1[out] << " (with depth decay in the store " << rd[out] << ")\n";
+            check(worst < 1e-9, "Y2 Yanites scenario 2: C_M/C_H = 1 + V/(A_b z*) at every link outlet");
+            check(worst_e < 1e-9, "Y2 ratio independent of erosion rate");
+
+            // ---- the curve to 943 km2 (geometry only): 513 x 513 at 60 m, A_c = 3 pixels ----
+            auto eq33 = [&](double Ab) {
+                const double kp = 12.2 + (10.3 - 12.2) * std::log10(Ab / 1.0e6) / 2.0;
+                const double nn = 1.4, Ac = 1.0e4;
+                return 1.0 + 0.02 * 2.0e-4 * kp / (2.0 - nn) * (std::pow(Ab, 2.0 - nn) - std::pow(Ac, 2.0 - nn))
+                                 / (zstar_m * std::sqrt(Ac));
+            };
+            auto print_trunk = [&](const Net& gg, const StorageNetwork& net, const std::vector<double>& v,
+                                   const std::vector<double>* model, const char* tag) {
+                std::vector<std::vector<std::int32_t>> donors(v.size());
+                for (std::int32_t li : net.links())
+                    if (net.link_receiver(li) >= 0) donors[net.link_receiver(li)].push_back(li);
+                std::vector<std::int32_t> trunk;
+                for (std::int32_t l = net.link_of(largest_outlet(gg, net)); l >= 0;)
+                {
+                    trunk.push_back(l);
+                    std::int32_t next = -1;
+                    for (std::int32_t d : donors[l])
+                        if (next < 0 || gg.area[net.link_pixels(d).back()] > gg.area[net.link_pixels(next).back()]) next = d;
+                    l = next;
+                }
+                for (auto it = trunk.rbegin(); it != trunk.rend(); ++it)
+                {
+                    const std::int64_t o = net.link_pixels(*it).back();
+                    if (gg.area[o] < 1.0e6) continue;
+                    std::cout << tag << "," << gg.area[o] / 1e6 << "," << 1.0 + v[*it] / (zstar_m * gg.area[o]) << ","
+                              << eq33(gg.area[o]) << "," << (model ? (*model)[o] : 0.0) << "\n";
+                }
+            };
+            std::cout << std::setprecision(6)
+                      << "Y2 rows (tag, A_b km2, 1 + V/(A_b z*) on the network, eq. 33 Table 1, model with depth decay):\n";
+            print_trunk(g, probe, vs, &rd, "Y2small");
+            const Net big = make(513, 60.0, 3);
+            const NetworkSources sb = sources(big, y2_e1, y2_c1);
+            const StorageNetwork bn(*big.flow, *big.jn, sb);
+            print_trunk(big, bn, volumes(big, bn), nullptr, "Y2big");
         }
 
         // ======================= N =================================================
