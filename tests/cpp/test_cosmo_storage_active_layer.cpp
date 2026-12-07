@@ -31,13 +31,21 @@
 //       after spin-up                                         (exact_solution)
 //   V   production in transit raises the outlet Be-10 above the instantaneous
 //       value, by less at a higher virtual velocity            (property)
+//   Z1, Z2, Y and V run at both resolutions (reach and pixel).
+//   L   reach vs pixel resolution: with no decay, the reach form (a head and a
+//       lateral reservoir per link) gives the pixel chain's concentration at
+//       every link outlet to 1e-9 after spin-up (same stored quartz, Little's
+//       law); with decay the difference is printed (C-14)   (metamorphic)
+//   G   a reach active layer with a per-pixel model is refused  (negative)
 //   N   out-of-range parameters are refused                    (negative)
 //
 // Usage: lsdtt-test-cosmo-storage-active-layer <crn_parameters.nc>
 // -----------------------------------------------------------------------------
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -175,83 +183,138 @@ int main(int argc, char* argv[])
         const auto tc = cosmo_storage_test::build(false);
         const std::vector<std::array<PathwayProduction, kNuclides>> prod{site(nc, 46.5, 8.0, 1500.0)};
 
-        // Z1: infinite velocity = instantaneous.
+        using Res = ActiveLayerParams::Resolution;
+        for (Res res : {Res::reach, Res::pixel})
         {
-            StorageNetwork a(*tc.flow, *tc.junctions, tc.sources), b(*tc.flow, *tc.junctions, tc.sources);
-            ActiveLayerParams ap; ap.virtual_velocity_m_yr = INFINITY;
-            ActiveLayerModel al(a, tc.flow_length_m, prod, ap);
-            bool ok = true;
-            for (int y = 0; y < 5; ++y)
+        const std::string rn = res == Res::reach ? "[reach] " : "[pixel] ";
+            // Z1: infinite velocity = instantaneous.
             {
-                a.run_year(y, &al); b.run_year(y, nullptr);
-                for (std::int64_t k : a.channel_order()) ok = ok && same_flux(a.last_flux(k), b.last_flux(k));
-            }
-            check(ok, "Z1 infinite virtual velocity: reference = instantaneous exactly");
-        }
-        // Z2: active layer + reach_capacity with no floods = active layer alone.
-        {
-            StorageNetwork a(*tc.flow, *tc.junctions, tc.sources), b(*tc.flow, *tc.junctions, tc.sources);
-            ActiveLayerParams ap;
-            ActiveLayerModel al_a(a, tc.flow_length_m, prod, ap), al_b(b, tc.flow_length_m, prod, ap);
-            ReachCapacityParams rp;
-            rp.flood_anchor_return_period_1_yr = 1.0e12;
-            rp.flood_anchor_return_period_2_yr = 2.0e12;
-            ReachCapacityModel rc(a, tc.sources, tc.drainage_area_m2, tc.flow_length_m, prod, rp);
-            CompositeStorageModel full({&al_a, &rc});
-            bool ok = true;
-            for (int y = 0; y < 100; ++y)
-            {
-                a.run_year(y, &full); b.run_year(y, &al_b);
-                for (std::int64_t k : a.channel_order()) ok = ok && same_flux(a.last_flux(k), b.last_flux(k));
-            }
-            check(ok, "Z2 no floods: full run = active-bed reference exactly");
-        }
-        // Y: Yanites eq. 29 at network scale.
-        {
-            auto p = prod;
-            for (int n = 0; n < kNuclides; ++n) p[0][n].lambda = 0.0;
-            StorageNetwork net(*tc.flow, *tc.junctions, tc.sources);
-            ActiveLayerParams ap;
-            ActiveLayerModel al(net, tc.flow_length_m, p, ap);
-            al.initialise_at_instantaneous(net);
-            for (int y = 0; y < 6000; ++y) net.run_year(y, &al);
-            double gained = 0.0, stored_w = 0.0, out_bulk = 0.0, stored_bulk = 0.0;
-            for (std::int64_t k : net.channel_order())
-            {
-                stored_w += al.stock(k).weight;
-                stored_bulk += al.stock(k).bulk;
-                if (net.receiver(k) < 0)
+                StorageNetwork a(*tc.flow, *tc.junctions, tc.sources), b(*tc.flow, *tc.junctions, tc.sources);
+                ActiveLayerParams ap; ap.resolution = res; ap.virtual_velocity_m_yr = INFINITY;
+                ActiveLayerModel al(a, tc.flow_length_m, prod, ap);
+                if (res == Res::pixel) b.use_pixel_stepping();
+                bool ok = true;
+                for (int y = 0; y < 5; ++y)
                 {
-                    gained += net.last_flux(k).atoms[0] - net.instantaneous()[k].atoms[0];
-                    out_bulk += net.last_flux(k).bulk;
+                    a.run_year(y, &al); b.run_year(y, nullptr);
+                    for (std::int64_t k : a.channel_order()) ok = ok && same_flux(a.last_flux(k), b.last_flux(k));
                 }
+                check(ok, rn + "Z1 infinite virtual velocity: reference = instantaneous exactly");
             }
-            const double Pa = al.production(net.links().front(), 0);
-            std::cout << "Y: network transit gain " << gained << " atoms/yr-units, P_a x stored quartz "
-                      << Pa * stored_w << "; m_t = storage / throughput = " << stored_bulk / out_bulk << " yr\n";
-            check(close_rel(gained, Pa * stored_w, 1e-9), "Y Yanites eq. 29: C_T = P_o m_t (Little's law)");
+            // Z2: active layer + reach_capacity with no floods = active layer alone.
+            {
+                StorageNetwork a(*tc.flow, *tc.junctions, tc.sources), b(*tc.flow, *tc.junctions, tc.sources);
+                ActiveLayerParams ap; ap.resolution = res;
+                ActiveLayerModel al_a(a, tc.flow_length_m, prod, ap), al_b(b, tc.flow_length_m, prod, ap);
+                ReachCapacityParams rp;
+                rp.flood_anchor_return_period_1_yr = 1.0e12;
+                rp.flood_anchor_return_period_2_yr = 2.0e12;
+                ReachCapacityModel rc(a, tc.sources, tc.drainage_area_m2, tc.flow_length_m, prod, rp);
+                CompositeStorageModel full({&al_a, &rc});
+                bool ok = true;
+                for (int y = 0; y < 100; ++y)
+                {
+                    a.run_year(y, &full); b.run_year(y, &al_b);
+                    for (std::int64_t k : a.channel_order()) ok = ok && same_flux(a.last_flux(k), b.last_flux(k));
+                }
+                check(ok, rn + "Z2 no floods: full run = active-bed reference exactly");
+            }
+            // Y: Yanites eq. 29 at network scale.
+            {
+                auto p = prod;
+                for (int n = 0; n < kNuclides; ++n) p[0][n].lambda = 0.0;
+                StorageNetwork net(*tc.flow, *tc.junctions, tc.sources);
+                ActiveLayerParams ap; ap.resolution = res;
+                ActiveLayerModel al(net, tc.flow_length_m, p, ap);
+                al.initialise_at_instantaneous(net);
+                for (int y = 0; y < 6000; ++y) net.run_year(y, &al);
+                double gained = 0.0, stored_w = 0.0, out_bulk = 0.0, stored_bulk = 0.0;
+                for (std::int64_t k : net.channel_order())
+                {
+                    if (net.receiver(k) < 0)
+                    {
+                        gained += net.last_flux(k).atoms[0] - net.instantaneous()[k].atoms[0];
+                        out_bulk += net.last_flux(k).bulk;
+                    }
+                }
+                stored_w = al.total_stock().weight;
+                stored_bulk = al.total_stock().bulk;
+                const double Pa = al.production(net.links().front(), 0);
+                std::cout << rn << "Y: network transit gain " << gained << " atoms/yr-units, P_a x stored quartz "
+                          << Pa * stored_w << "; m_t = storage / throughput = " << stored_bulk / out_bulk << " yr\n";
+                check(close_rel(gained, Pa * stored_w, 1e-9), rn + "Y Yanites eq. 29: C_T = P_o m_t (Little's law)");
+            }
+
+            // V: transit signal sign and velocity dependence.
+            {
+                std::int64_t outlet = -1;
+                StorageNetwork probe(*tc.flow, *tc.junctions, tc.sources);
+                for (std::int64_t k : probe.channel_order())
+                    if (outlet < 0 || probe.instantaneous()[k].bulk > probe.instantaneous()[outlet].bulk) outlet = k;
+                auto gain = [&](double v) {
+                    StorageNetwork net(*tc.flow, *tc.junctions, tc.sources);
+                    ActiveLayerParams ap; ap.resolution = res; ap.virtual_velocity_m_yr = v;
+                    ActiveLayerModel al(net, tc.flow_length_m, prod, ap);
+                    al.initialise_at_instantaneous(net);
+                    for (int y = 0; y < 400; ++y) net.run_year(y, &al);
+                    net.reset_report();
+                    for (int y = 400; y < 500; ++y) net.run_year(y, &al);
+                    return net.reported_concentration(0)[outlet] / net.instantaneous()[outlet].concentration(0) - 1.0;
+                };
+                const double g130 = gain(130.0), g1300 = gain(1300.0);
+                std::cout << rn << "V: outlet Be-10 transit gain: " << 100 * g130 << " % at 130 m/yr, "
+                          << 100 * g1300 << " % at 1300 m/yr\n";
+                check(g130 > 0.0 && g1300 > 0.0 && g1300 < g130, rn + "V transit gain positive, smaller at higher velocity");
+            }
         }
 
-        // V: transit signal sign and velocity dependence.
+        // L: reach vs pixel resolution.
         {
-            std::int64_t outlet = -1;
-            StorageNetwork probe(*tc.flow, *tc.junctions, tc.sources);
-            for (std::int64_t k : probe.channel_order())
-                if (outlet < 0 || probe.instantaneous()[k].bulk > probe.instantaneous()[outlet].bulk) outlet = k;
-            auto gain = [&](double v) {
-                StorageNetwork net(*tc.flow, *tc.junctions, tc.sources);
-                ActiveLayerParams ap; ap.virtual_velocity_m_yr = v;
-                ActiveLayerModel al(net, tc.flow_length_m, prod, ap);
-                al.initialise_at_instantaneous(net);
-                for (int y = 0; y < 400; ++y) net.run_year(y, &al);
-                net.reset_report();
-                for (int y = 400; y < 500; ++y) net.run_year(y, &al);
-                return net.reported_concentration(0)[outlet] / net.instantaneous()[outlet].concentration(0) - 1.0;
+            auto run = [&](Res res, const std::vector<std::array<PathwayProduction, kNuclides>>& p) {
+                auto net = std::make_unique<StorageNetwork>(*tc.flow, *tc.junctions, tc.sources);
+                ActiveLayerParams ap; ap.resolution = res;
+                ActiveLayerModel al(*net, tc.flow_length_m, p, ap);
+                al.initialise_at_instantaneous(*net);
+                for (int y = 0; y < 3000; ++y) net->run_year(y, &al);
+                net->reset_report();
+                for (int y = 3000; y < 3100; ++y) net->run_year(y, &al);
+                return std::array<std::vector<double>, 2>{net->reported_concentration(0), net->reported_concentration(2)};
             };
-            const double g130 = gain(130.0), g1300 = gain(1300.0);
-            std::cout << "V: outlet Be-10 transit gain: " << 100 * g130 << " % at 130 m/yr, "
-                      << 100 * g1300 << " % at 1300 m/yr\n";
-            check(g130 > 0.0 && g1300 > 0.0 && g1300 < g130, "V transit gain positive, smaller at higher velocity");
+            auto p0 = prod;
+            for (int n = 0; n < kNuclides; ++n) p0[0][n].lambda = 0.0;
+            const auto a0 = run(Res::reach, p0), b0 = run(Res::pixel, p0);
+            const auto a = run(Res::reach, prod), b = run(Res::pixel, prod);
+            StorageNetwork net(*tc.flow, *tc.junctions, tc.sources);
+            double worst0 = 0.0, worst_be = 0.0, worst_c = 0.0, worst_interior = 0.0;
+            int n_out = 0;
+            for (std::int64_t k : net.channel_order())
+            {
+                const double inst = net.instantaneous()[k].concentration(0);
+                if (net.is_link_outlet(k))
+                {
+                    ++n_out;
+                    worst0 = std::max({worst0, std::fabs(a0[0][k] / b0[0][k] - 1.0), std::fabs(a0[1][k] / b0[1][k] - 1.0)});
+                    worst_be = std::max(worst_be, std::fabs(a[0][k] / b[0][k] - 1.0));
+                    worst_c = std::max(worst_c, std::fabs(a[1][k] / b[1][k] - 1.0));
+                }
+                else
+                    worst_interior = std::max(worst_interior, std::fabs((a[0][k] - b[0][k]) / inst));
+            }
+            std::cout << "L: " << n_out << " link outlets; no decay worst rel diff " << worst0
+                      << "; with decay Be-10 " << worst_be << ", C-14 " << worst_c
+                      << "; interior pixels Be-10 diff / instantaneous up to " << worst_interior << "\n";
+            check(n_out > 50 && worst0 < 1e-9, "L reach = pixel at every link outlet with no decay");
+        }
+        // G: reach active layer with a per-pixel model is refused.
+        {
+            struct PerPixel : StorageModel { bool acts_on_pixels() const override { return true; } } pp;
+            StorageNetwork net(*tc.flow, *tc.junctions, tc.sources);
+            ActiveLayerParams ap;
+            ActiveLayerModel al(net, tc.flow_length_m, prod, ap);
+            CompositeStorageModel both({&al, &pp});
+            bool refused = false;
+            try { net.run_year(0.0, &both); } catch (const std::invalid_argument&) { refused = true; }
+            check(refused, "G reach active layer with a per-pixel model refused");
         }
         // N
         {

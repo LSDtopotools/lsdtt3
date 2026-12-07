@@ -321,9 +321,9 @@ lsdtt3/
 │   │   ├── lsdtt_cosmo_site_cpu.hpp/.cpp                     — single-site CRN calculations
 │   │   ├── lsdtt_cosmo_storage_detectability_cpu.hpp/.cpp    — storage-tracer Stage 0 detectability
 │   │   ├── lsdtt_cosmo_storage_stratigraphy_cpu.hpp/.cpp     — storage-tracer exact deposit stack
-│   │   ├── lsdtt_cosmo_storage_network_cpu.hpp/.cpp          — storage-tracer annual network routing engine
+│   │   ├── lsdtt_cosmo_storage_network_cpu.hpp/.cpp          — storage-tracer annual network routing engine (steps links, or pixels for per-pixel models)
 │   │   ├── lsdtt_cosmo_storage_reach_capacity_cpu.hpp/.cpp   — storage-tracer reach-capacity valley fills (Gumbel floods)
-│   │   ├── lsdtt_cosmo_storage_active_layer_cpu.hpp/.cpp     — storage-tracer active layer (reference run)
+│   │   ├── lsdtt_cosmo_storage_active_layer_cpu.hpp/.cpp     — storage-tracer active layer (reference run; per reach or per pixel)
 │   │   ├── lsdtt_cosmo_storage_scenario_cpu.hpp/.cpp         — storage-tracer three runs, signals, sample inversion, profiles
 │   │   ├── lsdtt_cosmo_storage_well_mixed_cpu.hpp/.cpp       — storage-tracer well_mixed model (Yanites bucket, Lauer & Willenbring)
 │   │   ├── lsdtt_crn_parameters.hpp/.cpp                     — Stone 2000 scaling, muon schemes, ERA40/palaeomagnetic correction

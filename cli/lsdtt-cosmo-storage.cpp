@@ -204,6 +204,17 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
     h["active_layer_thickness_metres"] = {"float", "0.5",
         "Active-layer thickness (m) over which production is averaged.", "",
         al, "param", ""};
+    s["active_layer_resolution"] = "auto";
+    h["active_layer_resolution"] = {"string", "auto",
+        "auto, reach or pixel: one active-bed reservoir pair per reach, or one per channel pixel.",
+        "reach: per link (reach between junctions), a reservoir for material from upstream "
+        "(residence = reach length / v) and one for the reach's lateral inputs (their "
+        "quartz-weighted mean remaining length / v). It stores the same quartz as the pixel "
+        "chain, so the mean transit gain is the same; only the transit-time distribution "
+        "differs, and the reach's own gain appears at its outlet pixel. Runs step reaches, "
+        "not pixels, which is much faster. pixel: a chain of per-pixel reservoirs. auto: "
+        "pixel for well_mixed_lauer_willenbring (which traces every pixel), reach otherwise.",
+        al, "param", ""};
     f["water_depth_metres"] = 0.0f;
     h["water_depth_metres"] = {"float", "0",
         "Water depth shielding the bed (m).",
@@ -298,10 +309,12 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
         wm, "param", ""};
 
     // Run
-    i["spin_up_yr"] = 3000;
-    h["spin_up_yr"] = {"int", "3000", "Years run before reporting.",
-        "Long enough for every store to reach its own steady state; for C-14 "
-        "in floodplains that can be ~30 kyr.", run, "param", ""};
+    i["spin_up_yr"] = 30000;
+    h["spin_up_yr"] = {"int", "30000", "Years run before reporting.",
+        "Long enough for every store to reach its own steady state. The slowest "
+        "mode of a well-mixed store is C-14 decay (1/lambda = 8.3 kyr); 20 kyr "
+        "left errors of 1-4 % against the analytical solutions, 30 kyr does not.",
+        run, "param", ""};
     i["report_window_yr"] = 5000;
     h["report_window_yr"] = {"int", "5000",
         "Years over which reported values are flux-weighted means.", "", run, "param", ""};
@@ -388,7 +401,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     lsdtt_flowinfo_options fo;
     fo.boundary_conditions = sf["boundary_conditions"];
     fo.build_topological_order = true;
-    fo.build_s_vector = sf["sample_points_fname"] != "NULL";
+    fo.build_s_vector = true;   // the channel sources need it, samples or not
     std::unique_ptr<lsdtt_flow_base> flow_ptr =
         make_flow_base(dem_for_flow.get_data_array(), dem_for_flow.get_mask_array(), dem_for_flow.get_meta(), fo);
     const auto& flow = dynamic_cast<const lsdtt_flowinfo&>(*flow_ptr);
@@ -430,11 +443,12 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     site_cfg.nuclide = "C14";
     const CosmoSite site_c = build_cosmo_site(dem, site_cfg, caps);
 
-    // Network and per-pixel geometry.
-    StorageNetwork probe(flow, junctions, sources);
-    const std::int64_t n = probe.n_pixels();
-    std::cout << "Channel network: " << probe.channel_order().size() << " channel pixels, "
-              << probe.links().size() << " links\n";
+    // Network and per-pixel geometry. The reference and full runs are copies
+    // of the instantaneous network: they share its description.
+    StorageNetwork inst_net(flow, junctions, sources);
+    const std::int64_t n = inst_net.n_pixels();
+    std::cout << "Channel network: " << inst_net.channel_order().size() << " channel pixels, "
+              << inst_net.links().size() << " links\n";
     const std::vector<double> area = flow.accumulate();
     std::vector<double> length(static_cast<std::size_t>(n), meta.cell_size);
     for (std::int64_t k = 0; k < n; ++k)
@@ -446,7 +460,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     }
     const ProductionChoice choice{sf["scaling_scheme"], sf["muon_scheme"], sf["atmosphere"]};
     std::vector<double> p_store;
-    const auto link_prod = build_link_production(probe, dem, &site_be.topographic_shielding(), choice,
+    const auto link_prod = build_link_production(inst_net, dem, &site_be.topographic_shielding(), choice,
                                                  site_be.crn_nc(), &p_store);
     // Quartz-weighted mean source scaling (x shielding) upstream of every pixel.
     std::vector<double> p_source(static_cast<std::size_t>(n), 0.0);
@@ -462,9 +476,19 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     }
 
     // Models.
-    StorageNetwork inst_net(flow, junctions, sources), ref_net(flow, junctions, sources),
-        full_net(flow, junctions, sources);
+    StorageNetwork ref_net = inst_net, full_net = inst_net;
+    const bool lw = model_name == "well_mixed_lauer_willenbring";
+    const std::string res = sf["active_layer_resolution"];
+    if (res != "auto" && res != "reach" && res != "pixel")
+        throw std::invalid_argument("active_layer_resolution must be auto, reach or pixel");
+    if (res == "reach" && lw)
+        throw std::invalid_argument("active_layer_resolution reach cannot run with "
+                                    "well_mixed_lauer_willenbring, which traces every pixel; use auto or pixel");
     ActiveLayerParams ap;
+    ap.resolution = (res == "pixel" || (res == "auto" && lw)) ? ActiveLayerParams::Resolution::pixel
+                                                               : ActiveLayerParams::Resolution::reach;
+    std::cout << "Active bed per " << (ap.resolution == ActiveLayerParams::Resolution::reach ? "reach" : "pixel")
+              << "\n";
     ap.virtual_velocity_m_yr = num(ff, "virtual_velocity_m_yr");
     ap.thickness_m = num(ff, "active_layer_thickness_metres");
     ap.fill_density_kg_m3 = num(ff, "fill_density_kg_m3");

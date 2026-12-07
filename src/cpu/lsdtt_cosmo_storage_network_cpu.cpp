@@ -11,6 +11,7 @@
 
 #include "lsdtt_cosmo_storage_network_cpu.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -96,97 +97,239 @@ StorageNetwork::StorageNetwork(const lsdtt_flowinfo& flow,
     if (n != static_cast<std::int64_t>(flow.n_rows()) * flow.n_cols())
         throw std::invalid_argument("StorageNetwork: sources and flow routing differ in size");
 
-    receiver_.assign(static_cast<std::size_t>(n), -1);
-    is_channel_.assign(static_cast<std::size_t>(n), 0);
-    for (std::int64_t k = 0; k < n; ++k)
-    {
-        if (!flow.is_valid_cell(k)) continue;
-        const std::int64_t r = flow.receiver_of_unchecked(k);
-        receiver_[k] = r >= 0 ? r : -1;
-        is_channel_[k] = junctions.is_channel(k) ? 1 : 0;
-    }
-
+    auto d = std::make_shared<Description>();
     const std::vector<std::int64_t>& topo = flow.topological_order();
+    auto rec = [&](std::int64_t k) -> std::int64_t {
+        if (!flow.is_valid_cell(k)) return -1;
+        const std::int64_t r = flow.receiver_of_unchecked(k);
+        return r >= 0 && r != k ? r : -1;
+    };
+    auto is_ch = [&](std::int64_t k) { return k >= 0 && flow.is_valid_cell(k) && junctions.is_channel(k); };
 
     // Instantaneous accumulation: the kernel's forward push, same order.
-    instantaneous_ = sources.pixel;
+    d->instantaneous = sources.pixel;
     for (std::int64_t k : topo)
-        if (receiver_[k] >= 0) instantaneous_[receiver_[k]] += instantaneous_[k];
+    {
+        const std::int64_t r = rec(k);
+        if (r >= 0) d->instantaneous[r] += d->instantaneous[k];
+    }
 
-    // Lateral inputs: hillslope pixels summed into the channel pixel they reach.
-    lateral_ = sources.pixel;
+    // Channel pixels in topological order.
+    d->chan_index.assign(static_cast<std::size_t>(n), -1);
     for (std::int64_t k : topo)
-        if (!is_channel_[k] && receiver_[k] >= 0) lateral_[receiver_[k]] += lateral_[k];
+        if (is_ch(k))
+        {
+            d->chan_index[k] = static_cast<std::int32_t>(d->channel_order.size());
+            d->channel_order.push_back(k);
+        }
+    const std::size_t nc = d->channel_order.size();
 
-    // Channel pixels in topological order and their links.
+    // Lateral inputs: hillslope pixels summed into the channel pixel they
+    // reach (the same push as before, kept in a temporary grid).
+    {
+        std::vector<Flux> lat = sources.pixel;
+        for (std::int64_t k : topo)
+        {
+            const std::int64_t r = rec(k);
+            if (!is_ch(k) && r >= 0) lat[r] += lat[k];
+        }
+        d->chan_lateral.resize(nc);
+        for (std::size_t c = 0; c < nc; ++c) d->chan_lateral[c] = lat[d->channel_order[c]];
+    }
+
+    // Links.
     const auto& jid = junctions.junction_id_of_flat_array();
-    link_of_.assign(static_cast<std::size_t>(n), -1);
-    for (std::int64_t k : topo)
+    d->chan_receiver.assign(nc, -1);
+    d->chan_link.assign(nc, -1);
+    for (std::size_t c = 0; c < nc; ++c)
     {
-        if (!is_channel_[k]) continue;
-        channel_order_.push_back(k);
+        const std::int64_t k = d->channel_order[c];
         const std::int32_t j = jid.data()[k];
-        if (j >= 0) link_of_[k] = j;
-        if (link_of_[k] < 0)
+        if (j >= 0) d->chan_link[c] = j;
+        if (d->chan_link[c] < 0)
             throw std::runtime_error("StorageNetwork: channel pixel with no upstream junction");
-        const std::int64_t r = receiver_[k];
-        if (r >= 0 && is_channel_[r] && jid.data()[r] < 0) link_of_[r] = link_of_[k];
+        const std::int64_t r = rec(k);
+        if (r >= 0 && is_ch(r))
+        {
+            d->chan_receiver[c] = r;
+            if (jid.data()[r] < 0) d->chan_link[d->chan_index[r]] = d->chan_link[c];
+        }
     }
-    link_outlet_.assign(static_cast<std::size_t>(n), 0);
+    d->chan_is_outlet.assign(nc, 0);
     std::int32_t max_link = -1;
-    for (std::int64_t k : channel_order_)
+    for (std::size_t c = 0; c < nc; ++c)
     {
-        const std::int64_t r = receiver_[k];
-        link_outlet_[k] = (r < 0 || !is_channel_[r] || link_of_[r] != link_of_[k]) ? 1 : 0;
-        max_link = std::max(max_link, link_of_[k]);
+        const std::int64_t r = d->chan_receiver[c];
+        d->chan_is_outlet[c] = (r < 0 || d->chan_link[d->chan_index[r]] != d->chan_link[c]) ? 1 : 0;
+        max_link = std::max(max_link, d->chan_link[c]);
     }
-    link_pixels_.assign(static_cast<std::size_t>(max_link + 1), {});
-    for (std::int64_t k : channel_order_) link_pixels_[link_of_[k]].push_back(k);
+    const std::size_t nl = static_cast<std::size_t>(max_link + 1);
+    d->link_pixels.assign(nl, {});
+    for (std::size_t c = 0; c < nc; ++c) d->link_pixels[d->chan_link[c]].push_back(d->channel_order[c]);
+    d->link_receiver.assign(nl, -1);
+    d->link_lateral.assign(nl, Flux{});
+    d->chan_prefix_lateral.resize(nc);
     for (std::int32_t l = 0; l <= max_link; ++l)
-        if (!link_pixels_[l].empty()) links_.push_back(l);
+    {
+        const auto& px = d->link_pixels[l];
+        if (px.empty()) continue;
+        d->links.push_back(l);
+        Flux run;
+        for (std::int64_t k : px)
+        {
+            run += d->chan_lateral[d->chan_index[k]];
+            d->chan_prefix_lateral[d->chan_index[k]] = run;
+        }
+        d->link_lateral[l] = run;
+        const std::int64_t r = d->chan_receiver[d->chan_index[px.back()]];
+        if (r >= 0)
+        {
+            d->link_receiver[l] = d->chan_link[d->chan_index[r]];
+            // Link stepping assumes channel inflow enters a link only at its head.
+            if (d->link_pixels[d->link_receiver[l]].front() != r)
+                throw std::runtime_error("StorageNetwork: a link joins another below its head pixel");
+        }
+    }
+    // Links in order of their outlet pixel in the topological order, so every
+    // link comes after the links that feed it.
+    for (std::size_t c = 0; c < nc; ++c)
+        if (d->chan_is_outlet[c]) d->link_order.push_back(d->chan_link[c]);
 
-    last_ = instantaneous_;
-    work_.assign(static_cast<std::size_t>(n), Flux{});
-    sum_.assign(static_cast<std::size_t>(n), Flux{});
+    d_ = std::move(d);
 }
 
 const std::vector<std::int64_t>& StorageNetwork::link_pixels(std::int32_t link) const
 {
-    return link_pixels_.at(static_cast<std::size_t>(link));
+    return d_->link_pixels.at(static_cast<std::size_t>(link));
+}
+
+const Flux& StorageNetwork::lateral(std::int64_t flat) const
+{
+    static const Flux zero{};
+    const std::int32_t c = d_->chan_index[flat];
+    return c < 0 ? zero : d_->chan_lateral[c];
+}
+
+void StorageNetwork::start(Mode m)
+{
+    if (mode_ == m) return;
+    if (mode_ != Mode::unset)
+        throw std::logic_error("StorageNetwork: a network steps pixels or links, not both");
+    mode_ = m;
+    if (m == Mode::pixels)
+    {
+        const std::size_t nc = d_->channel_order.size();
+        last_.resize(nc);
+        for (std::size_t c = 0; c < nc; ++c) last_[c] = d_->instantaneous[d_->channel_order[c]];
+        work_.assign(nc, Flux{});
+        sum_.assign(nc, Flux{});
+    }
+    else
+    {
+        const std::size_t nl = d_->link_pixels.size();
+        in_.assign(nl, Flux{});
+        out_.assign(nl, Flux{});
+        sum_in_.assign(nl, Flux{});
+        sum_out_.assign(nl, Flux{});
+    }
 }
 
 void StorageNetwork::run_year(double t, StorageModel* model)
 {
+    const bool wants_pixels = model && model->acts_on_pixels();
+    if (mode_ == Mode::unset) start(wants_pixels ? Mode::pixels : Mode::links);
+    else if (wants_pixels && mode_ == Mode::links)
+        throw std::logic_error("StorageNetwork: a network steps pixels or links, not both");
+    const bool pixels = mode_ == Mode::pixels;
+    if (pixels && model && model->needs_link_stepping())
+        throw std::invalid_argument("StorageNetwork: a per-reach model cannot run with pixel stepping "
+                                    "(use the per-pixel active layer)");
     if (model) model->begin_year(t);
-    const bool pixels = model && model->acts_on_pixels();
-    for (std::int64_t k : channel_order_) work_[k] = lateral_[k];
-    for (std::int64_t k : channel_order_)
+    const Description& d = *d_;
+    if (pixels)
     {
-        Flux f = work_[k];
-        if (pixels) model->exchange_pixel(k, link_of_[k], f, t);
-        if (model && link_outlet_[k]) model->exchange(link_of_[k], f, t);
-        last_[k] = f;
-        sum_[k] += f;
-        const std::int64_t r = receiver_[k];
-        if (r >= 0 && is_channel_[r]) work_[r] += f;
+        const std::size_t nc = d.channel_order.size();
+        for (std::size_t c = 0; c < nc; ++c) work_[c] = d.chan_lateral[c];
+        for (std::size_t c = 0; c < nc; ++c)
+        {
+            const std::int64_t k = d.channel_order[c];
+            Flux f = work_[c];
+            if (wants_pixels) model->exchange_pixel(k, d.chan_link[c], f, t);
+            if (model && d.chan_is_outlet[c]) model->exchange(d.chan_link[c], f, t);
+            last_[c] = f;
+            sum_[c] += f;
+            const std::int64_t r = d.chan_receiver[c];
+            if (r >= 0) work_[d.chan_index[r]] += f;
+        }
+    }
+    else
+    {
+        for (std::int32_t l : d.links) in_[l] = Flux{};
+        for (std::int32_t l : d.link_order)
+        {
+            Flux in = in_[l];
+            Flux lat = d.link_lateral[l];
+            if (model) model->enter_link(l, in, lat, t);
+            Flux f = in;
+            f += lat;
+            if (model) model->exchange(l, f, t);
+            out_[l] = f;
+            sum_in_[l] += in_[l];
+            sum_out_[l] += f;
+            const std::int32_t r = d.link_receiver[l];
+            if (r >= 0) in_[r] += f;
+        }
     }
     ++report_years_;
     if (model) model->end_year(t);
 }
 
+void StorageNetwork::use_pixel_stepping()
+{
+    start(Mode::pixels);
+}
+
 void StorageNetwork::reset_report()
 {
-    for (std::int64_t k : channel_order_) sum_[k] = Flux{};
+    for (auto& f : sum_) f = Flux{};
+    for (auto& f : sum_in_) f = Flux{};
+    for (auto& f : sum_out_) f = Flux{};
     report_years_ = 0;
+}
+
+Flux StorageNetwork::last_flux(std::int64_t flat) const
+{
+    const std::int32_t c = d_->chan_index[flat];
+    if (c < 0 || mode_ == Mode::unset) return d_->instantaneous[flat];
+    if (mode_ == Mode::pixels) return last_[c];
+    const std::int32_t l = d_->chan_link[c];
+    if (d_->chan_is_outlet[c]) return out_[l];
+    Flux f = in_[l];
+    f += d_->chan_prefix_lateral[c];
+    return f;
+}
+
+Flux StorageNetwork::reported_sum(std::int32_t c) const
+{
+    if (mode_ == Mode::pixels) return sum_[c];
+    const std::int32_t l = d_->chan_link[c];
+    if (d_->chan_is_outlet[c]) return sum_out_[l];
+    Flux f = d_->chan_prefix_lateral[c];
+    f.scale(static_cast<double>(report_years_));
+    f += sum_in_[l];
+    return f;
 }
 
 std::vector<double> StorageNetwork::reported_concentration(int nuclide) const
 {
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    std::vector<double> out(last_.size(), nan);
-    for (std::size_t k = 0; k < out.size(); ++k)
+    const std::int64_t n = n_pixels();
+    std::vector<double> out(static_cast<std::size_t>(n), nan);
+    const bool rep = mode_ != Mode::unset && report_years_ > 0;
+    for (std::int64_t k = 0; k < n; ++k)
     {
-        const Flux& f = (is_channel_[k] && report_years_ > 0) ? sum_[k] : instantaneous_[k];
+        const std::int32_t c = d_->chan_index[k];
+        const Flux f = (c >= 0 && rep) ? reported_sum(c) : d_->instantaneous[k];
         if (f.weight > 0.0) out[k] = f.atoms[nuclide] / f.weight;
     }
     return out;
@@ -194,19 +337,27 @@ std::vector<double> StorageNetwork::reported_concentration(int nuclide) const
 
 std::vector<double> StorageNetwork::reported_bulk_per_year() const
 {
-    std::vector<double> out(last_.size(), 0.0);
-    for (std::size_t k = 0; k < out.size(); ++k)
-        out[k] = (is_channel_[k] && report_years_ > 0) ? sum_[k].bulk / report_years_
-                                                       : instantaneous_[k].bulk;
+    const std::int64_t n = n_pixels();
+    std::vector<double> out(static_cast<std::size_t>(n), 0.0);
+    const bool rep = mode_ != Mode::unset && report_years_ > 0;
+    for (std::int64_t k = 0; k < n; ++k)
+    {
+        const std::int32_t c = d_->chan_index[k];
+        out[k] = (c >= 0 && rep) ? reported_sum(c).bulk / report_years_ : d_->instantaneous[k].bulk;
+    }
     return out;
 }
 
 std::vector<double> StorageNetwork::reported_stored_fraction() const
 {
-    std::vector<double> out(last_.size(), 0.0);
-    for (std::size_t k = 0; k < out.size(); ++k)
-        if (is_channel_[k] && report_years_ > 0 && sum_[k].bulk > 0.0)
-            out[k] = sum_[k].stored / sum_[k].bulk;
+    const std::int64_t n = n_pixels();
+    std::vector<double> out(static_cast<std::size_t>(n), 0.0);
+    if (mode_ == Mode::unset || report_years_ == 0) return out;
+    for (std::size_t c = 0; c < d_->channel_order.size(); ++c)
+    {
+        const Flux f = reported_sum(static_cast<std::int32_t>(c));
+        if (f.bulk > 0.0) out[d_->channel_order[c]] = f.stored / f.bulk;
+    }
     return out;
 }
 

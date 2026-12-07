@@ -112,18 +112,21 @@ public:
     // Yanites: store mass of a link (g). Lauer & Willenbring: floodplain mass,
     // exchange and aggradation rates at a pixel (g, g/yr).
     double bucket_mass_g(std::int32_t link) const { return bucket_mass_g_[link]; }
-    double floodplain_mass_g(std::int64_t flat) const { return fp_mass_g_[flat]; }
-    double exchange_g_yr(std::int64_t flat) const { return fp_exchange_g_[flat]; }
-    double aggradation_g_yr(std::int64_t flat) const { return fp_aggradation_g_[flat]; }
-    // Depth-averaged production in a store (atoms g^-1 yr^-1).
+    double floodplain_mass_g(std::int64_t flat) const { return fp_mass_g_[ci(flat)]; }
+    double exchange_g_yr(std::int64_t flat) const { return fp_exchange_g_[ci(flat)]; }
+    double aggradation_g_yr(std::int64_t flat) const { return fp_aggradation_g_[ci(flat)]; }
+    // Depth-averaged production in a store (atoms g^-1 yr^-1); key is a link
+    // (Yanites) or a pixel's flat index (Lauer & Willenbring).
     double store_production(std::int64_t key, int n) const;
     const Flux& store(std::int64_t key) const
     {
-        return params_.form == WellMixedForm::lauer_willenbring ? stock_[key] : bucket_[key];
+        return params_.form == WellMixedForm::lauer_willenbring ? stock_[ci(key)] : bucket_[key];
     }
     const WellMixedTotals& totals() const { return totals_; }
 
 private:
+    std::int32_t ci(std::int64_t flat) const { return net_->channel_index(flat); }
+    const StorageNetwork* net_;
     WellMixedParams params_;
     double weight_to_grams_;
     std::array<double, kNuclides> lambda_{};
@@ -131,7 +134,7 @@ private:
     std::vector<double> bucket_mass_g_, bucket_tau_;
     std::vector<Flux> bucket_;
     std::vector<std::array<double, kNuclides>> bucket_p_;
-    // Lauer & Willenbring, by pixel.
+    // Lauer & Willenbring, by channel index.
     std::vector<double> fp_mass_g_, fp_exchange_g_, fp_aggradation_g_;
     std::vector<Flux> stock_;
     std::vector<std::array<double, kNuclides>> fp_p_;

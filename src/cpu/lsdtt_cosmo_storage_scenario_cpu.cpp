@@ -44,6 +44,13 @@ ThreeRunResult run_three(StorageNetwork& inst_net,
         || ref_net.channel_order() != full_net.channel_order()
         || inst_net.channel_order() != full_net.channel_order())
         throw std::invalid_argument("run_three: the two networks differ");
+    // Same stepping in all three runs, so equal runs are equal bit for bit.
+    if (ref_model.acts_on_pixels() || full_model.acts_on_pixels())
+    {
+        inst_net.use_pixel_stepping();
+        ref_net.use_pixel_stepping();
+        full_net.use_pixel_stepping();
+    }
 
     for (int y = 0; y < p.spin_up_yr; ++y)
     {

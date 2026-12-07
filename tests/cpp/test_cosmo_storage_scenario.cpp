@@ -271,7 +271,7 @@ int main(int argc, char* argv[])
             check(ok, "P trunk ordered from the outlet, flags agree with the limits");
             check(bad_conf == 0, "P confluence rows have two or more channel donors");
 
-            // C
+            // C (printed, with the per-pixel active bed for comparison)
             const std::int64_t o = prof.front().node;
             std::cout << std::setprecision(4)
                       << "C: outlet (" << tc.drainage_area_m2[o] / 1e6 << " km2), 0.1 mm/yr:\n"
@@ -282,6 +282,23 @@ int main(int argc, char* argv[])
                       << " %, C-14/Be-10 " << 100 * s.storage_c14_be10[o] << " %\n"
                       << "   trunk rows " << n_trunk << ", below both limits " << trunk_below
                       << "; P_store/P_source on the trunk " << pr_min << " .. " << pr_max << "\n";
+            {
+                // The same scenario with the per-pixel active bed (printed).
+                StorageNetwork in2(*tc.flow, *tc.junctions, tc.sources), rn2 = in2, fn2 = in2;
+                ActiveLayerParams ap2; ap2.resolution = ActiveLayerParams::Resolution::pixel;
+                ActiveLayerModel ar2(rn2, tc.flow_length_m, link_prod, ap2), af2(fn2, tc.flow_length_m, link_prod, ap2);
+                ar2.initialise_at_instantaneous(rn2);
+                af2.initialise_at_instantaneous(fn2);
+                ReachCapacityModel rc2(fn2, tc.sources, tc.drainage_area_m2, tc.flow_length_m, link_prod, rp);
+                CompositeStorageModel full2({&af2, &rc2});
+                const ThreeRunResult r2 = run_three(in2, rn2, ar2, fn2, full2, tp);
+                const Signals s2 = compute_signals(r2);
+                std::cout << "   (per-pixel active bed: stored fraction " << r2.stored_fraction[o]
+                          << "; transit Be-10 " << 100 * s2.transit[0][o] << " %, C-14/Be-10 "
+                          << 100 * s2.transit_c14_be10[o] << " %; storage Be-10 " << 100 * s2.storage[0][o]
+                          << " %, C-14 " << 100 * s2.storage[2][o] << " %, C-14/Be-10 "
+                          << 100 * s2.storage_c14_be10[o] << " %)\n";
+            }
             const auto res = invert_at_samples(r, samples, inv);
             std::cout << "   apparent erosion rate / true at samples (Be-10: inst, ref, full | C-14: inst, ref, full):\n";
             for (const auto& x : res)

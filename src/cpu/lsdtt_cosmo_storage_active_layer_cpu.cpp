@@ -84,7 +84,7 @@ ActiveLayerModel::ActiveLayerModel(
     const std::vector<double>& flow_length_m,
     const std::vector<std::array<PathwayProduction, kNuclides>>& link_production,
     const ActiveLayerParams& params)
-    : params_(params)
+    : params_(params), net_(&net), reach_(params.resolution == ActiveLayerParams::Resolution::reach)
 {
     if (!(params.virtual_velocity_m_yr > 0.0) || params.thickness_m < 0.0
         || !(params.fill_density_kg_m3 > 0.0) || params.water_depth_m < 0.0)
@@ -93,16 +93,46 @@ ActiveLayerModel::ActiveLayerModel(
         throw std::invalid_argument("ActiveLayerModel: flow lengths differ in size from the grid");
     if (link_production.empty())
         throw std::invalid_argument("ActiveLayerModel: no production given");
+    const double v = params.virtual_velocity_m_yr;
+    const std::int32_t max_link = net.links().empty() ? -1 : net.links().back();
+    const std::size_t nl = static_cast<std::size_t>(max_link + 1);
 
-    tau_.assign(flow_length_m.size(), 0.0);
-    for (std::int64_t k : net.channel_order())
-        tau_[k] = flow_length_m[k] / params.virtual_velocity_m_yr;
-    stock_.assign(flow_length_m.size(), Flux{});
+    if (reach_)
+    {
+        tau_head_.assign(nl, 0.0);
+        tau_lat_.assign(nl, 0.0);
+        stock_head_.assign(nl, Flux{});
+        stock_lat_.assign(nl, Flux{});
+        for (std::int32_t l : net.links())
+        {
+            const auto& px = net.link_pixels(l);
+            // Remaining length from each pixel (inclusive) to the link outlet.
+            double remaining = 0.0, wsum = 0.0, wl = 0.0, bsum = 0.0, bl = 0.0;
+            for (auto it = px.rbegin(); it != px.rend(); ++it)
+            {
+                remaining += flow_length_m[*it];
+                const Flux& lat = net.lateral(*it);
+                wsum += lat.weight;
+                wl += lat.weight * remaining;
+                bsum += lat.bulk;
+                bl += lat.bulk * remaining;
+            }
+            tau_head_[l] = remaining / v;
+            // Quartz-weighted (bulk-weighted where a link has no quartz supply).
+            tau_lat_[l] = wsum > 0.0 ? wl / wsum / v : (bsum > 0.0 ? bl / bsum / v : 0.0);
+        }
+    }
+    else
+    {
+        tau_.assign(static_cast<std::size_t>(net.n_channel_pixels()), 0.0);
+        for (std::int64_t k : net.channel_order())
+            tau_[net.channel_index(k)] = flow_length_m[k] / v;
+        stock_.assign(tau_.size(), Flux{});
+    }
 
     const double h = params.thickness_m * params.fill_density_kg_m3 / 10.0;   // g cm^-2
     const double d = params.water_depth_m * 100.0;                             // water, 1 g cm^-3
-    const std::int32_t max_link = net.links().empty() ? -1 : net.links().back();
-    pa_.assign(static_cast<std::size_t>(max_link + 1), {0.0, 0.0, 0.0});
+    pa_.assign(nl, {0.0, 0.0, 0.0});
     for (std::int32_t l : net.links())
     {
         const auto& prod = link_production.size() == 1 ? link_production[0]
@@ -115,17 +145,55 @@ ActiveLayerModel::ActiveLayerModel(
 
 void ActiveLayerModel::initialise_at_instantaneous(const StorageNetwork& net)
 {
+    if (reach_)
+    {
+        std::vector<Flux> inflow(tau_head_.size());
+        for (std::int32_t l : net.links_in_order())
+        {
+            const std::int32_t r = net.link_receiver(l);
+            if (r >= 0) inflow[r] += net.instantaneous()[net.link_pixels(l).back()];
+        }
+        for (std::int32_t l : net.links())
+        {
+            Flux h = inflow[l];
+            h.scale(tau_head_[l]);
+            stock_head_[l] = h;
+            Flux s = net.link_lateral(l);
+            s.scale(tau_lat_[l]);
+            stock_lat_[l] = s;
+        }
+        return;
+    }
     for (std::int64_t k : net.channel_order())
     {
+        const std::int32_t c = net.channel_index(k);
         Flux s = net.instantaneous()[k];
-        s.scale(tau_[k]);
-        stock_[k] = s;
+        s.scale(tau_[c]);
+        stock_[c] = s;
     }
 }
 
 void ActiveLayerModel::exchange_pixel(std::int64_t flat, std::int32_t link, Flux& f, double)
 {
-    f = linear_reservoir_year(stock_[flat], f, tau_[flat], lambda_, pa_[link]);
+    if (reach_) return;
+    const std::int32_t c = net_->channel_index(flat);
+    f = linear_reservoir_year(stock_[c], f, tau_[c], lambda_, pa_[link]);
+}
+
+void ActiveLayerModel::enter_link(std::int32_t l, Flux& inflow, Flux& lateral, double)
+{
+    if (!reach_) return;
+    inflow = linear_reservoir_year(stock_head_[l], inflow, tau_head_[l], lambda_, pa_[l]);
+    lateral = linear_reservoir_year(stock_lat_[l], lateral, tau_lat_[l], lambda_, pa_[l]);
+}
+
+Flux ActiveLayerModel::total_stock() const
+{
+    Flux t;
+    for (const Flux& f : stock_) t += f;
+    for (const Flux& f : stock_head_) t += f;
+    for (const Flux& f : stock_lat_) t += f;
+    return t;
 }
 
 }  // namespace cosmo_storage

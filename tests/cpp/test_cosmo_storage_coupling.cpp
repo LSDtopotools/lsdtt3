@@ -12,7 +12,9 @@
 //
 //   --write-fixture <dir>  a projected 65 x 65 diamond-square DEM (30 m,
 //                          synthetic georeference), two sample points, and
-//                          the parameter files of both CLIs
+//                          the parameter files of both CLIs (and a second
+//                          storage run: well_mixed_lauer_willenbring, no
+//                          sample points)
 //   (lsdtt-cosmo-prediction, then lsdtt-cosmo-storage, run on them)
 //   --compare <dir>        T-V4: the storage run's instantaneous rasters equal
 //                          lsdtt-cosmo-prediction's accumulated rasters
@@ -98,6 +100,19 @@ int write_fixture(const std::string& dir)
          "sample_points_fname: cstore_points.csv\n"
          "sample_snap_max_search_radius_pixels: 10\n"
          "write_output_format: gtiff\n";
+    std::ofstream s2(dir + "/cstore_lw.param");
+    s2 << "read_path: " << dir << "/\nread_fname: cstore_dem.tif\nwrite_path: " << dir
+       << "/\nwrite_fname: cstore_lw\n"
+          "analysis_mode: network\n"
+          "storage_model: well_mixed_lauer_willenbring\n"
+          "be10_concentration_raster_prefix: cpred_Be10_step_crn_conc\n"
+          "c14_concentration_raster_prefix: cpred_C14_step_crn_conc\n"
+          "quartz_weight_raster_prefix: cpred_QUARTZ_WEIGHT\n"
+          "effective_erosion_rate: 0.01\n"
+          "threshold_contributing_pixels: 20\n"
+          "spin_up_yr: 300\n"
+          "report_window_yr: 200\n"
+          "write_output_format: gtiff\n";
     std::cout << "wrote the coupling fixture in " << dir << "\n";
     return 0;
 }

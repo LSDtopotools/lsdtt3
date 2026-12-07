@@ -62,7 +62,7 @@ enum Run { kInstantaneous = 0, kReference = 1, kFull = 2, kRuns = 3 };
 
 struct ThreeRunParams
 {
-    int spin_up_yr = 3000;
+    int spin_up_yr = 30000;   // C-14 in well-mixed stores needs ~30 kyr (1/lambda = 8.3 kyr)
     int report_yr = 5000;
     double t_start = 0.0;
 };

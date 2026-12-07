@@ -42,6 +42,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "lsdtt_cosmo_raster_cpu.hpp"
@@ -109,14 +110,29 @@ NetworkSources build_network_sources(const MultiNuclideRasters& conc,
 
 // A storage model exchanges material with the flux at channel pixels (if
 // acts_on_pixels()) and with the flux leaving each link.
+//
+// STEPPING. If no model in the chain acts on pixels, the network steps LINKS,
+// not pixels: between junctions nothing but the (constant) lateral inputs
+// joins the flux, so a link's outflow is its inflow plus the sum of its
+// lateral inputs, and its interior pixels are rebuilt when reported as the
+// inflow plus the running sum of lateral inputs. enter_link() is then called
+// once per link with the two parts separately, before they are combined and
+// exchange() acts. With a per-pixel model in the chain every channel pixel is
+// stepped and enter_link() is not called.
 class StorageModel
 {
 public:
     virtual ~StorageModel() = default;
     virtual void begin_year(double /*t*/) {}
+    // Link stepping only: inflow is the flux entering the link's head pixel
+    // from upstream links, lateral the link's summed lateral inputs.
+    virtual void enter_link(std::int32_t /*link*/, Flux& /*inflow*/, Flux& /*lateral*/, double /*t*/) {}
     // f is the flux leaving the channel pixel `flat` (of link `link`) this
     // year, before any link exchange. Called only if acts_on_pixels().
     virtual bool acts_on_pixels() const { return false; }
+    // True if the model works only through enter_link(); the network refuses
+    // to step pixels with it (it would never be called).
+    virtual bool needs_link_stepping() const { return false; }
     virtual void exchange_pixel(std::int64_t /*flat*/, std::int32_t /*link*/, Flux& /*f*/,
                                 double /*t*/) {}
     // f is the flux leaving the link's downstream-most pixel this year; the
@@ -132,9 +148,18 @@ class CompositeStorageModel : public StorageModel
 public:
     explicit CompositeStorageModel(std::vector<StorageModel*> models) : models_(std::move(models)) {}
     void begin_year(double t) override { for (auto* m : models_) m->begin_year(t); }
+    void enter_link(std::int32_t link, Flux& inflow, Flux& lateral, double t) override
+    {
+        for (auto* m : models_) m->enter_link(link, inflow, lateral, t);
+    }
     bool acts_on_pixels() const override
     {
         for (auto* m : models_) if (m->acts_on_pixels()) return true;
+        return false;
+    }
+    bool needs_link_stepping() const override
+    {
+        for (auto* m : models_) if (m->needs_link_stepping()) return true;
         return false;
     }
     void exchange_pixel(std::int64_t flat, std::int32_t link, Flux& f, double t) override
@@ -150,6 +175,14 @@ private:
     std::vector<StorageModel*> models_;
 };
 
+// The channel network and the flux through it.
+//
+// MEMORY. The static description (channel pixels, links, lateral inputs, the
+// instantaneous flux at every pixel) is built once and SHARED by copies, so
+// the three runs of a scenario cost one description plus three sets of state.
+// Copy a network before running it to get another run on the same network.
+// State is held per channel pixel (pixel stepping) or per link (link
+// stepping), never per grid cell.
 class StorageNetwork
 {
 public:
@@ -157,16 +190,25 @@ public:
                    const lsdtt_junction_network_cpu& junctions,
                    const NetworkSources& sources);
 
-    // One model year. model may be null (instantaneous routing).
+    // One model year. model may be null (instantaneous routing). A network
+    // keeps the stepping (pixels or links) of its first year; a model whose
+    // acts_on_pixels() differs later is refused.
     void run_year(double t, StorageModel* model);
+    bool steps_links() const { return mode_ == Mode::links; }
+    // Step pixels even with no per-pixel model (call before the first year).
+    // Runs to be compared bit for bit must use the same stepping, since the
+    // two add the same fluxes in a different order; run_three does this.
+    void use_pixel_stepping();
 
     // Start / stop adding annual fluxes into the reported mean.
     void reset_report();
     int report_years() const { return report_years_; }
 
-    // Flux leaving pixel `flat` in the last year (channel pixels), or the
-    // static accumulated flux (hillslope pixels).
-    const Flux& last_flux(std::int64_t flat) const { return last_[flat]; }
+    // Flux leaving pixel `flat` in the last year (channel pixels; before the
+    // first year, and at hillslope pixels, the instantaneous flux). Under link
+    // stepping an interior pixel carries its link's inflow plus the lateral
+    // inputs down to it; exchanges act at the link outlet.
+    Flux last_flux(std::int64_t flat) const;
 
     // Mean concentration over the reported years at every pixel: atoms / weight
     // of the summed fluxes. NaN where the pixel carries no weight.
@@ -176,36 +218,71 @@ public:
     std::vector<double> reported_stored_fraction() const;
 
     // Network description.
-    const std::vector<std::int64_t>& channel_order() const { return channel_order_; }
-    std::int32_t link_of(std::int64_t flat) const { return link_of_[flat]; }
-    bool is_link_outlet(std::int64_t flat) const { return link_outlet_[flat] != 0; }
-    // Channel receiver of a channel pixel, -1 at a network outlet.
-    std::int64_t receiver(std::int64_t flat) const { return receiver_[flat]; }
-    const std::vector<std::int32_t>& links() const { return links_; }
+    const std::vector<std::int64_t>& channel_order() const { return d_->channel_order; }
+    std::int64_t n_channel_pixels() const { return static_cast<std::int64_t>(d_->channel_order.size()); }
+    // Index of a channel pixel in channel_order(), -1 off the channel.
+    std::int32_t channel_index(std::int64_t flat) const { return d_->chan_index[flat]; }
+    std::int32_t link_of(std::int64_t flat) const
+    {
+        const std::int32_t c = d_->chan_index[flat];
+        return c < 0 ? -1 : d_->chan_link[c];
+    }
+    bool is_link_outlet(std::int64_t flat) const
+    {
+        const std::int32_t c = d_->chan_index[flat];
+        return c >= 0 && d_->chan_is_outlet[c] != 0;
+    }
+    // Channel receiver of a channel pixel, -1 at a network outlet and off the channel.
+    std::int64_t receiver(std::int64_t flat) const
+    {
+        const std::int32_t c = d_->chan_index[flat];
+        return c < 0 ? -1 : d_->chan_receiver[c];
+    }
+    const std::vector<std::int32_t>& links() const { return d_->links; }
+    // Links upstream first (every link after all links that feed it).
+    const std::vector<std::int32_t>& links_in_order() const { return d_->link_order; }
     // Channel pixels of a link, upstream first.
     const std::vector<std::int64_t>& link_pixels(std::int32_t link) const;
+    // Link fed by a link's outflow, -1 at a network outlet.
+    std::int32_t link_receiver(std::int32_t link) const { return d_->link_receiver[link]; }
     // Long-term mean flux entering the network at a channel pixel from its
-    // hillslopes and itself (no channel inflow).
-    const Flux& lateral(std::int64_t flat) const { return lateral_[flat]; }
+    // hillslopes and itself (no channel inflow); zero off the channel.
+    const Flux& lateral(std::int64_t flat) const;
+    // Sum of lateral(k) over a link's pixels.
+    const Flux& link_lateral(std::int32_t link) const { return d_->link_lateral[link]; }
 
     // Instantaneous accumulated flux at every pixel (the no-storage answer).
-    const std::vector<Flux>& instantaneous() const { return instantaneous_; }
+    const std::vector<Flux>& instantaneous() const { return d_->instantaneous; }
 
-    std::int64_t n_pixels() const { return static_cast<std::int64_t>(last_.size()); }
+    std::int64_t n_pixels() const { return static_cast<std::int64_t>(d_->instantaneous.size()); }
 
 private:
-    std::vector<std::int64_t> channel_order_;
-    std::vector<std::int64_t> receiver_;       // -1 if none
-    std::vector<std::uint8_t> is_channel_;
-    std::vector<std::int32_t> link_of_;
-    std::vector<std::uint8_t> link_outlet_;
-    std::vector<std::int32_t> links_;
-    std::vector<std::vector<std::int64_t>> link_pixels_;   // indexed by link id
-    std::vector<Flux> lateral_;
-    std::vector<Flux> instantaneous_;
-    std::vector<Flux> last_;
-    std::vector<Flux> work_;
-    std::vector<Flux> sum_;
+    struct Description
+    {
+        std::vector<std::int64_t> channel_order;   // flat, topological
+        std::vector<std::int32_t> chan_index;      // per grid cell, -1 off channel
+        std::vector<std::int64_t> chan_receiver;   // per channel pixel, flat, -1 if none
+        std::vector<std::int32_t> chan_link;
+        std::vector<std::uint8_t> chan_is_outlet;
+        std::vector<Flux> chan_lateral;
+        std::vector<Flux> chan_prefix_lateral;     // lateral summed from the link head, inclusive
+        std::vector<std::int32_t> links, link_order, link_receiver;
+        std::vector<std::vector<std::int64_t>> link_pixels;   // indexed by link id
+        std::vector<Flux> link_lateral;
+        std::vector<Flux> instantaneous;           // per grid cell
+    };
+    enum class Mode { unset, pixels, links };
+
+    // Sum over the reported years at channel index c.
+    Flux reported_sum(std::int32_t c) const;
+    void start(Mode m);
+
+    std::shared_ptr<const Description> d_;
+    Mode mode_ = Mode::unset;
+    // Pixel stepping, per channel index.
+    std::vector<Flux> last_, work_, sum_;
+    // Link stepping, per link id.
+    std::vector<Flux> in_, out_, sum_in_, sum_out_;
     int report_years_ = 0;
 };
 

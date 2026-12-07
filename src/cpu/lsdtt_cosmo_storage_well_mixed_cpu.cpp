@@ -28,7 +28,7 @@ WellMixedModel::WellMixedModel(
     const std::vector<double>& flow_length_m,
     const std::vector<std::array<PathwayProduction, kNuclides>>& link_production,
     const WellMixedParams& p)
-    : params_(p), weight_to_grams_(sources.weight_to_grams)
+    : net_(&net), params_(p), weight_to_grams_(sources.weight_to_grams)
 {
     if (!(p.width_coefficient >= 0.0) || !(p.valley_to_channel_width_ratio >= 0.0)
         || !(p.storage_depth_coefficient >= 0.0) || !(p.fill_density_kg_m3 > 0.0)
@@ -81,27 +81,29 @@ WellMixedModel::WellMixedModel(
     }
     else
     {
-        fp_mass_g_.assign(static_cast<std::size_t>(n), 0.0);
-        fp_exchange_g_.assign(static_cast<std::size_t>(n), 0.0);
-        fp_aggradation_g_.assign(static_cast<std::size_t>(n), 0.0);
-        stock_.assign(static_cast<std::size_t>(n), Flux{});
-        fp_p_.assign(static_cast<std::size_t>(n), {0.0, 0.0, 0.0});
+        const std::size_t nc = static_cast<std::size_t>(net.n_channel_pixels());
+        fp_mass_g_.assign(nc, 0.0);
+        fp_exchange_g_.assign(nc, 0.0);
+        fp_aggradation_g_.assign(nc, 0.0);
+        stock_.assign(nc, Flux{});
+        fp_p_.assign(nc, {0.0, 0.0, 0.0});
         const double fs = p.floodplain_class_fraction;
         for (std::int64_t k : net.channel_order())
         {
+            const std::int32_t i = net.channel_index(k);
             const double Bf = width(area[k]), H = depth(area[k]), l = flow_length_m[k];
-            fp_mass_g_[k] = Bf * H * fs * rho * l;
-            fp_exchange_g_[k] = p.migration_rate_m_yr * H * fs * rho * l * p.sinuosity;
-            fp_aggradation_g_[k] = p.aggradation_rate_m_yr * Bf * fs * rho * l;
+            fp_mass_g_[i] = Bf * H * fs * rho * l;
+            fp_exchange_g_[i] = p.migration_rate_m_yr * H * fs * rho * l * p.sinuosity;
+            fp_aggradation_g_[i] = p.aggradation_rate_m_yr * Bf * fs * rho * l;
             const auto& prod = prod_of(net.link_of(k));
-            for (int c = 0; c < kNuclides; ++c) fp_p_[k][c] = layer_average_production(prod[c], 0.0, gcm2(H));
+            for (int c = 0; c < kNuclides; ++c) fp_p_[i][c] = layer_average_production(prod[c], 0.0, gcm2(H));
         }
     }
 }
 
 double WellMixedModel::store_production(std::int64_t key, int c) const
 {
-    return params_.form == WellMixedForm::lauer_willenbring ? fp_p_[key][c] : bucket_p_[key][c];
+    return params_.form == WellMixedForm::lauer_willenbring ? fp_p_[ci(key)][c] : bucket_p_[key][c];
 }
 
 void WellMixedModel::initialise_at_instantaneous(const StorageNetwork& net)
@@ -118,15 +120,17 @@ void WellMixedModel::initialise_at_instantaneous(const StorageNetwork& net)
     }
     for (std::int64_t k : net.channel_order())
     {
+        const std::int32_t i = net.channel_index(k);
         Flux s = net.instantaneous()[k];
         const double wg = s.weight * weight_to_grams_;
-        s.scale(wg > 0.0 ? fp_mass_g_[k] / wg : 0.0);
-        stock_[k] = s;
+        s.scale(wg > 0.0 ? fp_mass_g_[i] / wg : 0.0);
+        stock_[i] = s;
     }
 }
 
-void WellMixedModel::exchange_pixel(std::int64_t k, std::int32_t, Flux& f, double)
+void WellMixedModel::exchange_pixel(std::int64_t flat, std::int32_t, Flux& f, double)
 {
+    const std::int32_t k = ci(flat);
     const double e = fp_exchange_g_[k], a = fp_aggradation_g_[k], r = e + a;
     if (!(r > 0.0) || !(fp_mass_g_[k] > 0.0) || !(f.weight > 0.0)) return;
     double frac = r / (f.weight * weight_to_grams_);

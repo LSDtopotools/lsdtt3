@@ -7286,6 +7286,12 @@ lsdtt_set_tests_properties(smoke_cosmo_storage_network PROPERTIES
     FIXTURES_REQUIRED cosmo_storage_coupling_prediction
     FIXTURES_SETUP cosmo_storage_coupling_network
     PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_no_samples
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_lw.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_no_samples PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
 add_test(NAME unit_cosmo_storage_coupling
          COMMAND lsdtt-test-cosmo-storage-coupling --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
 lsdtt_set_tests_properties(unit_cosmo_storage_coupling PROPERTIES
