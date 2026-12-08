@@ -199,6 +199,20 @@ StorageNetwork::StorageNetwork(const lsdtt_flowinfo& flow,
     for (std::int32_t l : d->links)
         if (d->link_receiver[l] >= 0) d->link_first_order[d->link_receiver[l]] = 0;
 
+    // Drainage link of every pixel: downstream first, so a hillslope pixel
+    // takes its receiver's.
+    d->drainage_link.assign(static_cast<std::size_t>(n), -1);
+    for (auto it = topo.rbegin(); it != topo.rend(); ++it)
+    {
+        const std::int64_t k = *it;
+        if (is_ch(k)) d->drainage_link[k] = d->chan_link[d->chan_index[k]];
+        else
+        {
+            const std::int64_t r = rec(k);
+            if (r >= 0) d->drainage_link[k] = d->drainage_link[r];
+        }
+    }
+
     d_ = std::move(d);
 }
 

@@ -191,6 +191,11 @@ public:
     double forest_age(int cell) const { return cells_[cell].age; }
     double hollow_depth_m(int cell, int slot) const;
     HollowPathway pathway(int slot) const { return slot_path_[slot]; }
+    // First-order channel (0..9) of a slot, or its second-order channel (0..2)
+    // for landslide_to_second; -1 for landslide_to_third.
+    int slot_channel(int slot) const { return slot_channel_[slot]; }
+    double hollow_area_m2(int cell, int slot) const { return cells_[cell].area[slot]; }
+    const BendaDunneSupplyParams& params() const { return p_; }
     double first_order_store_m3(int cell, int ch) const { return cells_[cell].first[ch]; }
     double second_order_store_m3(int cell, int ch) const { return cells_[cell].second[ch]; }
     double ignition_rate_per_yr() const { return ignition_rate_; }

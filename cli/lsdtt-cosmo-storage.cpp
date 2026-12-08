@@ -45,6 +45,11 @@
 //     _storage_samples.csv   sample points with apparent erosion rates
 //     _storage_summary.csv
 //     _storage_hollows.csv, _storage_hollow_patch.tif  (with hollows)
+//   storage_model hollow_network: the oregon_coast_range preset, Benda &
+//   Dunne's statistical hollows, fires and debris flows (1997a) in 1 km^2
+//   cells timing the erosion budget, and their segment routing (1997b) in
+//   place of the active bed and storage model of the full run. Also writes
+//     _storage_segments.csv, _storage_segment_depth_series.csv
 //
 // Usage:
 //   lsdtt-cosmo-storage <path> <parameter_file>
@@ -52,6 +57,7 @@
 //   lsdtt-cosmo-storage -h
 // -----------------------------------------------------------------------------
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -75,6 +81,7 @@
 #include "../src/cpu/lsdtt_cosmo_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_site_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_active_layer_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_benda_dunne_routing_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_detectability_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_hollow_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_network_cpu.hpp"
@@ -122,7 +129,7 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
     const std::string src = "Network: sources", rt = "Network: routing",
                       al = "Network: active layer", st = "Network: storage model",
                       rc = "Network: reach_capacity", wm = "Network: well_mixed",
-                      ho = "Network: hollows",
+                      ho = "Network: hollows", hn = "Network: hollow_network",
                       run = "Network: run", out = "Network: outputs";
 
     // Sources (read from lsdtt-cosmo-prediction outputs)
@@ -235,12 +242,20 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
         "with exact stratigraphy. well_mixed_yanites = one well-mixed bucket per "
         "link (Yanites et al. 2009). well_mixed_lauer_willenbring = a floodplain "
         "exchanging with the channel at every pixel (Lauer & Willenbring 2010). "
-        "none = no channel storage (the full run is the active bed plus any hollows).",
+        "none = no channel storage (the full run is the active bed plus any hollows). "
+        "hollow_network = Benda & Dunne (1997a, b), preset oregon_coast_range: statistical "
+        "hollows, fire and debris flows in hollow_network_cell_size_metres cells set when the "
+        "erosion budget reaches the network (mass is conserved against the erosion rates), and "
+        "their segment routing replaces the active bed of the full run. Set "
+        "threshold_contributing_pixels to about a third-order basin (their first- and "
+        "second-order channels are inside the cells).",
         st, "param", ""};
     f["channel_width_coefficient"] = 1.1265e-3f;
     h["channel_width_coefficient"] = {"float", "0.0011265",
         "k in channel width W = k A^b (A in m^2, W in m).",
-        "Default fitted to ~1 m at 4 km^2 and ~10 m at 694 km^2.",
+        "Default fitted to ~1 m at 4 km^2 and ~10 m at 694 km^2. With storage_model "
+        "hollow_network, if this is not given the routing channels are 3 m wide at 3 km^2 "
+        "(k = 3 / (3e6)^b, b = channel_width_exponent).",
         st, "param", ""};
     f["channel_width_exponent"] = 0.4466f;
     h["channel_width_exponent"] = {"float", "0.4466", "b in W = k A^b.", "", st, "param", ""};
@@ -338,6 +353,71 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
         "Benda & Dunne (1997a): 500-4000 yr, mean about 2500, in the Oregon Coast Range.",
         ho, "param", ""};
 
+    // hollow_network (Benda & Dunne)
+    s["hollow_network_preset"] = "oregon_coast_range";
+    h["hollow_network_preset"] = {"string", "oregon_coast_range",
+        "Parameter set of hollow_network.",
+        "oregon_coast_range: Benda & Dunne's values for the North Fork Smith River (1997a, b).",
+        hn, "param", ""};
+    f["hollow_network_cell_size_metres"] = 1000.0f;
+    h["hollow_network_cell_size_metres"] = {"float", "1000",
+        "Size (m) of the cells, each with 100 hollows and 13 first- and second-order channels.",
+        "Benda & Dunne's 1 km^2 cells. A cell takes part if it holds a channel pixel; its budget "
+        "is the lateral input of its channel pixels.", hn, "param", ""};
+    i["hollow_network_supply_spin_up_yr"] = 4000;
+    h["hollow_network_supply_spin_up_yr"] = {"int", "4000",
+        "Years the supply model runs before the tracer starts.",
+        "Its second half gives the hollow failure rate that sets the hollows' share of the budget.",
+        hn, "param", ""};
+    f["transport_capacity_t_km2_yr"] = 150.0f;
+    h["transport_capacity_t_km2_yr"] = {"float", "150",
+        "Mean annual transport under copious supply (t/km^2/yr), times drainage area.",
+        "Benda & Dunne (1997b): lognormal, 0.24 log10 units; one draw a year for the basin, or "
+        "per link with flood_extent link (from random_seed).", hn, "param", ""};
+    f["fan_terrace_residence_yr"] = 500.0f;
+    h["fan_terrace_residence_yr"] = {"float", "500",
+        "Median residence time (yr) of a debris-flow deposit on a fan or terrace.",
+        "Each deposit draws its residence time tau from a lognormal and drains at volume / tau, "
+        "so its release falls as it empties. A placeholder: Benda & Dunne release fans and "
+        "terraces by bank erosion at 0.06 m/yr; a deposit W wide lasts about W / 0.06 yr.",
+        hn, "param", ""};
+    f["fan_terrace_residence_log10_sd"] = 0.3f;
+    h["fan_terrace_residence_log10_sd"] = {"float", "0.3",
+        "Spread (log10 units) of the lognormal fan and terrace residence time. A placeholder.",
+        "", hn, "param", ""};
+    f["low_order_channel_residence_yr"] = 1000.0f;
+    h["low_order_channel_residence_yr"] = {"float", "1000",
+        "Median residence time (yr) of a deposit in a first- or second-order channel store.",
+        "As for fans: lognormal per deposit (each year's creep, each landslide or debris flow), "
+        "draining at volume / tau into the network; debris flows still scour the stores "
+        "completely. A placeholder.", hn, "param", ""};
+    f["low_order_channel_residence_log10_sd"] = 0.3f;
+    h["low_order_channel_residence_log10_sd"] = {"float", "0.3",
+        "Spread (log10 units) of the lognormal low-order channel residence time. A placeholder.",
+        "", hn, "param", ""};
+    f["fan_terrace_thickness_metres"] = 2.0f;
+    h["fan_terrace_thickness_metres"] = {"float", "2",
+        "Thickness (m) over which production in fans and terraces is averaged. A placeholder.",
+        "", hn, "param", ""};
+    f["hollow_length_metres"] = 20.0f;
+    h["hollow_length_metres"] = {"float", "20",
+        "Length (m) of each Benda & Dunne hollow: it holds its eq. 2 cross-section times this.",
+        "A placeholder. A large debris-flow source is about 4 m wide, 20 m long and 2 m deep "
+        "(about 160 m^3). The hollows' fill comes off each cell's budget first.", hn, "param", ""};
+    f["low_order_channel_width_metres"] = 2.0f;
+    h["low_order_channel_width_metres"] = {"float", "2",
+        "Width (m) of the cells' first- and second-order channel stores. A placeholder.",
+        "Sets their thickness, over which production is averaged.", hn, "param", ""};
+    s["depth_series_drainage_areas_km2"] = "3,25,215";
+    h["depth_series_drainage_areas_km2"] = {"string", "3,25,215",
+        "Drainage areas (km^2, comma separated) of the segments whose depths are written each year.",
+        "The segment with the nearest area; Benda & Dunne's Figures 4 and 5 use 3, 25 and 215.",
+        hn, "param", ""};
+    b["write_segment_depth_series_csv"] = true;
+    h["write_segment_depth_series_csv"] = {"bool", "true",
+        "Write the yearly stored depths of the depth_series_drainage_areas_km2 segments.", "",
+        out, "switch", ""};
+
     // well_mixed
     f["storage_depth_coefficient"] = 2.0f;
     h["storage_depth_coefficient"] = {"float", "2",
@@ -416,12 +496,37 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
                                     "c14_concentration_raster_prefix");
     const std::string model_name = sf["storage_model"];
     if (model_name != "reach_capacity" && model_name != "well_mixed_yanites"
-        && model_name != "well_mixed_lauer_willenbring" && model_name != "none")
+        && model_name != "well_mixed_lauer_willenbring" && model_name != "none" && model_name != "hollow_network")
         throw std::invalid_argument("storage_model must be reach_capacity, well_mixed_yanites, "
-                                    "well_mixed_lauer_willenbring or none");
+                                    "well_mixed_lauer_willenbring, none or hollow_network");
     const std::string hollow_name = sf["hollow_model"];
     if (hollow_name != "none" && hollow_name != "prescribed" && hollow_name != "geometric")
         throw std::invalid_argument("hollow_model must be none, prescribed or geometric");
+    const bool hollow_network = model_name == "hollow_network";
+    if (hollow_network && hollow_name != "none")
+        throw std::invalid_argument("storage_model hollow_network has its own hollows: set hollow_model none");
+    if (hollow_network && sf["hollow_network_preset"] != "oregon_coast_range")
+        throw std::invalid_argument("hollow_network_preset must be oregon_coast_range");
+    std::vector<double> series_areas_km2;
+    if (hollow_network)
+    {
+        std::string list = sf["depth_series_drainage_areas_km2"];
+        std::size_t pos = 0;
+        while (pos <= list.size())
+        {
+            const std::size_t e = list.find(',', pos);
+            const std::string tok = list.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
+            if (tok.find_first_not_of(" \t") != std::string::npos)
+            {
+                std::size_t used = 0;
+                const double v = std::stod(tok, &used);
+                if (!(v > 0.0)) throw std::invalid_argument("depth_series_drainage_areas_km2 must be positive");
+                series_areas_km2.push_back(v);
+            }
+            if (e == std::string::npos) break;
+            pos = e + 1;
+        }
+    }
     if (sf["flood_extent"] != "basin" && sf["flood_extent"] != "link")
         throw std::invalid_argument("flood_extent must be basin or link");
     if (sf["flood_response"] != "erode_or_deposit" && sf["flood_response"] != "erode_then_deposit")
@@ -579,7 +684,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         rcm = std::make_unique<ReachCapacityModel>(full_net, sources, area, length, link_prod, rp);
         store = rcm.get();
     }
-    else if (model_name != "none")
+    else if (model_name != "none" && !hollow_network)
     {
         WellMixedParams wp;
         wp.form = model_name == "well_mixed_yanites" ? WellMixedForm::yanites_bucket
@@ -631,15 +736,64 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         std::cout << "Hollows (" << hollow_name << "): " << hollows.hollows.size() << " of "
                   << hollows.n_first_order_heads << " channel heads, total capacity " << cap << " m^3\n";
     }
-    std::vector<StorageModel*> chain;
-    if (hm) chain.push_back(hm.get());
-    chain.push_back(&al_full);
-    if (store) chain.push_back(store);
-    CompositeStorageModel full(chain);
-
+    // hollow_network: Benda & Dunne's upland timing the budget, then their
+    // routing in place of the active bed.
+    std::unique_ptr<BendaDunneUplandModel> bdu;
+    std::unique_ptr<BendaDunneRoutingModel> bdr;
     ThreeRunParams tp;
     tp.spin_up_yr = ifs["spin_up_yr"];
     tp.report_yr = ifs["report_window_yr"];
+    if (hollow_network)
+    {
+        BendaDunneUplandParams up;
+        up.cell_size_m = num(ff, "hollow_network_cell_size_metres");
+        up.supply_spinup_yr = ifs["hollow_network_supply_spin_up_yr"];
+        up.fan_terrace_residence_yr = num(ff, "fan_terrace_residence_yr");
+        up.fan_terrace_thickness_m = num(ff, "fan_terrace_thickness_metres");
+        up.fan_terrace_residence_log10_sd = num(ff, "fan_terrace_residence_log10_sd");
+        up.low_order_channel_residence_yr = num(ff, "low_order_channel_residence_yr");
+        up.low_order_channel_residence_log10_sd = num(ff, "low_order_channel_residence_log10_sd");
+        up.low_order_channel_width_m = num(ff, "low_order_channel_width_metres");
+        up.hollow_length_m = num(ff, "hollow_length_metres");
+        up.fill_density_kg_m3 = num(ff, "fill_density_kg_m3");
+        up.supply.seed = static_cast<std::uint64_t>(ifs["random_seed"]);
+        const auto cell_prod = build_grid_cell_production(dem, &site_be.topographic_shielding(), choice,
+                                                          site_be.crn_nc(), up.cell_size_m);
+        std::cout << "Benda & Dunne supply: spinning up " << up.supply_spinup_yr << " yr...\n";
+        bdu = std::make_unique<BendaDunneUplandModel>(full_net, sources, meta.n_rows, meta.n_cols, meta.cell_size,
+                                                      length, cell_prod, link_prod, up);
+        BendaDunneRoutingParams bp;
+        bp.transport_capacity_t_km2_yr = num(ff, "transport_capacity_t_km2_yr");
+        bp.width_exponent = num(ff, "channel_width_exponent");
+        // hollow_network: unless channel_width_coefficient is given, the
+        // routing channels are 3 m wide at 3 km^2 (with the given exponent).
+        bp.width_coefficient = pp.parameter_supplied("channel_width_coefficient")
+                                   ? num(ff, "channel_width_coefficient")
+                                   : 3.0 / std::pow(3.0e6, bp.width_exponent);
+        bp.fill_density_kg_m3 = num(ff, "fill_density_kg_m3");
+        bp.max_storage_thickness_m = num(ff, "max_storage_thickness_metres");
+        bp.seed = static_cast<std::uint64_t>(ifs["random_seed"]);
+        bp.basin_wide = sf["flood_extent"] == "basin";
+        bdr = std::make_unique<BendaDunneRoutingModel>(full_net, sources, area, length, link_prod, bp);
+        if (bf["write_segment_depth_series_csv"]) bdr->record_depths_from(tp.t_start + tp.spin_up_yr);
+        std::cout << "Benda & Dunne cells: " << bdu->supply().n_cells() << " (" << bdu->grid_rows() << " x "
+                  << bdu->grid_cols() << " grid), failures per hollow-year " << bdu->failures_per_hollow_year()
+                  << "; routing segments: " << bdr->segments().size() << "\n";
+    }
+    std::vector<StorageModel*> chain;
+    if (hollow_network)
+    {
+        chain.push_back(bdu.get());
+        chain.push_back(bdr.get());
+    }
+    else
+    {
+        if (hm) chain.push_back(hm.get());
+        chain.push_back(&al_full);
+        if (store) chain.push_back(store);
+    }
+    CompositeStorageModel full(chain);
+
     std::cout << "Running " << tp.spin_up_yr << " spin-up + " << tp.report_yr
               << " reported years (instantaneous, reference, full: " << model_name
               << (hm ? " + hollows" : "") << ")...\n";
@@ -732,6 +886,83 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         }
         std::cout << "Wrote " << path << " (" << hollows.hollows.size() << " hollows, " << failure_log.size()
                   << " failures)\n";
+    }
+
+    // ---- hollow_network segments ---------------------------------------------------
+    if (bdr)
+    {
+        const auto& segs = bdr->segments();
+        const auto& rd = bdr->depth_record();
+        const auto& ra = bdr->alluvial_record();
+        auto quant = [](std::vector<float> v, double q) {
+            if (v.empty()) return std::numeric_limits<double>::quiet_NaN();
+            const std::size_t k = static_cast<std::size_t>(q * (v.size() - 1));
+            std::nth_element(v.begin(), v.begin() + k, v.end());
+            return static_cast<double>(v[k]);
+        };
+        const double thr = 0.3;   // Benda & Dunne's sediment-wave state
+        const std::string path = pp.make_output_path("_storage_segments", ".csv");
+        std::ofstream o(path);
+        o << std::setprecision(8)
+          << "segment_id,link,index_in_link,outlet_row,outlet_col,drainage_area_km2,length_m,width_m,"
+             "travel_distance_m_yr,final_depth_m,mean_depth_m,median_depth_m,p90_depth_m,max_depth_m,"
+             "median_alluvial_depth_m,wave_state_fraction\n";
+        for (std::size_t i = 0; i < segs.size(); ++i)
+        {
+            const auto& sg = segs[i];
+            const std::int64_t op = full_net.link_pixels(sg.link).back();
+            double mean = std::numeric_limits<double>::quiet_NaN(), med = mean, p90 = mean, mx = mean, amed = mean,
+                   wave = mean;
+            if (i < rd.size() && !rd[i].empty())
+            {
+                double sum = 0.0;
+                mx = 0.0;
+                for (float d : rd[i]) { sum += d; mx = std::max(mx, static_cast<double>(d)); }
+                mean = sum / rd[i].size();
+                med = quant(rd[i], 0.5);
+                p90 = quant(rd[i], 0.9);
+                amed = quant(ra[i], 0.5);
+                long nw = 0;
+                for (float d : ra[i]) nw += d > amed + thr;
+                wave = static_cast<double>(nw) / ra[i].size();
+            }
+            o << i << "," << sg.link << "," << sg.index << "," << op / meta.n_cols << "," << op % meta.n_cols << ","
+              << sg.area_m2 * 1e-6 << "," << sg.length_m << "," << sg.width_m << ","
+              << bdr->travel_distance_m(sg.area_m2) << "," << bdr->depth_m(i) << "," << mean << "," << med << ","
+              << p90 << "," << mx << "," << amed << "," << wave << "\n";
+        }
+        std::cout << "Wrote " << path << " (" << segs.size() << " segments)\n";
+        if (bf["write_segment_depth_series_csv"] && !series_areas_km2.empty() && !rd.empty())
+        {
+            // The segment nearest each area (log distance), the middle one of its link.
+            std::vector<std::size_t> pick;
+            for (double a : series_areas_km2)
+            {
+                std::size_t best = 0;
+                double bd = std::numeric_limits<double>::infinity();
+                for (std::size_t i = 0; i < segs.size(); ++i)
+                {
+                    if (segs[i].index != bdr->n_segments(segs[i].link) / 2) continue;
+                    const double d = std::fabs(std::log(segs[i].area_m2 * 1e-6 / a));
+                    if (d < bd) { bd = d; best = i; }
+                }
+                pick.push_back(best);
+            }
+            const std::string sp = pp.make_output_path("_storage_segment_depth_series", ".csv");
+            std::ofstream so(sp);
+            so << std::setprecision(6) << "year";
+            for (std::size_t k = 0; k < pick.size(); ++k)
+                so << ",depth_m_seg" << pick[k] << "_A" << segs[pick[k]].area_m2 * 1e-6 << "km2"
+                   << ",alluvial_depth_m_seg" << pick[k];
+            so << "\n";
+            for (std::size_t y = 0; y < rd[0].size(); ++y)
+            {
+                so << tp.t_start + tp.spin_up_yr + static_cast<double>(y);
+                for (std::size_t k : pick) so << "," << rd[k][y] << "," << ra[k][y];
+                so << "\n";
+            }
+            std::cout << "Wrote " << sp << "\n";
+        }
     }
 
     // ---- profile ----------------------------------------------------------------
@@ -844,6 +1075,27 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
               << "\nhollow_final_fill_fraction," << hm->total_stored_g() / hm->total_capacity_g()
               << "\nhollow_supplied_g," << t.supplied_g << "\nhollow_trapped_g," << t.trapped_g
               << "\nhollow_released_g," << t.released_g << "\nhollow_failures," << t.n_failures << "\n";
+        }
+        if (bdu)
+        {
+            const auto& t = bdu->totals();
+            const auto& rt = bdr->totals();
+            double hs = 0.0, ls = 0.0, ts = 0.0;
+            for (int c = 0; c < bdu->supply().n_cells(); ++c)
+            {
+                hs += bdu->hollow_share(c); ls += bdu->low_order_share(c); ts += bdu->toeslope_share(c);
+            }
+            const double nc = bdu->supply().n_cells();
+            s << "hollow_network_preset," << sf["hollow_network_preset"] << "\nhollow_network_cells," << nc
+              << "\nfailures_per_hollow_year," << bdu->failures_per_hollow_year()
+              << "\nmean_hollow_share," << hs / nc << "\nmean_low_order_channel_share," << ls / nc
+              << "\nmean_toeslope_share," << ts / nc << "\nupland_budget_g," << t.budget_g
+              << "\nupland_delivered_g," << t.delivered_g << "\nto_fans_terraces_g," << t.to_fans_g
+              << "\nfrom_fans_terraces_g," << t.from_fans_g << "\nfrom_low_order_channels_g," << t.from_low_order_g << "\nupland_initial_stock_g," << bdu->initial_stock().bulk << "\nhollow_failures," << t.n_failures
+              << "\ndebris_flows," << t.n_debris_flows << "\nupland_stock_g," << bdu->total_stock().bulk
+              << "\nrouting_segments," << bdr->segments().size() << "\nrouting_stock_g,"
+              << bdr->total_stock().bulk << "\nrouting_lateral_g," << rt.lateral_g << "\nrouting_out_g,"
+              << rt.out_g << "\nabraded_g," << rt.abraded_g << "\noverflow_g," << rt.overflow_g << "\n";
         }
         if (wmm)
         {

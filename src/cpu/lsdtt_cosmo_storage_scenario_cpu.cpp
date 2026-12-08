@@ -11,6 +11,7 @@
 
 #include "lsdtt_cosmo_storage_scenario_cpu.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -281,6 +282,57 @@ std::vector<std::array<PathwayProduction, kNuclides>> build_hollow_production(
         const SiteProduction sp = build_site_production(s, choice, nc);
         out.push_back({sp.of(Nuclide::Be10), sp.of(Nuclide::Al26), sp.of(Nuclide::C14)});
     }
+    return out;
+}
+
+std::vector<std::array<PathwayProduction, kNuclides>> build_grid_cell_production(
+    const lsdtt_raster_cpu& dem,
+    const lsdtt_raster_cpu* topo_shield,
+    const ProductionChoice& choice,
+    const CrnNcData& nc,
+    double cell)
+{
+    const lsdtt_raster_meta& m = dem.get_meta();
+    if (!(cell > 0.0)) throw std::invalid_argument("build_grid_cell_production: cell size must be positive");
+    if (topo_shield && (topo_shield->get_meta().n_rows != m.n_rows || topo_shield->get_meta().n_cols != m.n_cols))
+        throw std::invalid_argument("build_grid_cell_production: shielding raster not on the DEM grid");
+    const double dx = m.cell_size;
+    const int gr = std::max(1, static_cast<int>(std::ceil(m.n_rows * dx / cell - 1e-9)));
+    const int gc = std::max(1, static_cast<int>(std::ceil(m.n_cols * dx / cell - 1e-9)));
+    const std::size_t ng = static_cast<std::size_t>(gr) * gc;
+    std::vector<double> zs(ng, 0.0), ss(ng, 0.0);
+    std::vector<long> nz(ng, 0), ns(ng, 0);
+    double zall = 0.0;
+    long nall = 0;
+    for (int r = 0; r < m.n_rows; ++r)
+        for (int c = 0; c < m.n_cols; ++c)
+        {
+            const std::size_t g = static_cast<std::size_t>(std::min(gr - 1, static_cast<int>(r * dx / cell))) * gc
+                                  + std::min(gc - 1, static_cast<int>(c * dx / cell));
+            if (dem.get_mask_array()(r, c))
+            {
+                zs[g] += dem.get_data_array()(r, c); ++nz[g];
+                zall += dem.get_data_array()(r, c); ++nall;
+            }
+            if (topo_shield && topo_shield->get_mask_array()(r, c)) { ss[g] += topo_shield->get_data_array()(r, c); ++ns[g]; }
+        }
+    const lsdtt_coordinate_transform to_wgs84 = lsdtt_coordinate_transform::from_epsg(m.crs_wkt, 4326);
+    std::vector<std::array<PathwayProduction, kNuclides>> out(ng);
+    for (int i = 0; i < gr; ++i)
+        for (int j = 0; j < gc; ++j)
+        {
+            const std::size_t g = static_cast<std::size_t>(i) * gc + j;
+            const int row = std::min(m.n_rows - 1, static_cast<int>(((i + 0.5) * cell) / dx));
+            const int col = std::min(m.n_cols - 1, static_cast<int>(((j + 0.5) * cell) / dx));
+            const lsdtt_lonlat ll = cell_center_to_lonlat(m, row, col, to_wgs84);
+            SiteSpec s;
+            s.latitude_deg = ll.latitude;
+            s.longitude_deg = ll.longitude;
+            s.elevation_m = nz[g] > 0 ? zs[g] / nz[g] : (nall > 0 ? zall / nall : 0.0);
+            if (ns[g] > 0) s.topo_shielding = ss[g] / ns[g];
+            const SiteProduction sp = build_site_production(s, choice, nc);
+            out[g] = {sp.of(Nuclide::Be10), sp.of(Nuclide::Al26), sp.of(Nuclide::C14)};
+        }
     return out;
 }
 

@@ -15,7 +15,8 @@
 //                          the parameter files of both CLIs (and a second
 //                          storage run: well_mixed_lauer_willenbring, no
 //                          sample points; and a third: geometric hollows with
-//                          no channel storage, failing often)
+//                          no channel storage, failing often; and a fourth:
+//                          storage_model hollow_network)
 //   (lsdtt-cosmo-prediction, then lsdtt-cosmo-storage, run on them)
 //   --compare <dir>        T-V4: the storage run's instantaneous rasters equal
 //                          lsdtt-cosmo-prediction's accumulated rasters
@@ -28,11 +29,16 @@
 //                          [0, 1], failures recorded, failure counts in the CSV
 //                          equal to the summary, the patch raster written, and
 //                          stored fraction > 0 at the outlet       (property)
+//                          The hollow_network run (Benda & Dunne): segments
+//                          and yearly depths written, upland and routing mass
+//                          balances close (1e-9), the routing takes what the
+//                          upland delivers, hollows fail        (property)
 // -----------------------------------------------------------------------------
 
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -127,6 +133,21 @@ int write_fixture(const std::string& dir)
           "hollow_critical_gradient: 0.05\n"
           "hollow_trigger_return_period_yr: 5\n"
           "hollow_mean_recurrence_yr: 50\n"
+          "be10_concentration_raster_prefix: cpred_Be10_step_crn_conc\n"
+          "c14_concentration_raster_prefix: cpred_C14_step_crn_conc\n"
+          "quartz_weight_raster_prefix: cpred_QUARTZ_WEIGHT\n"
+          "effective_erosion_rate: 0.01\n"
+          "threshold_contributing_pixels: 20\n"
+          "spin_up_yr: 300\n"
+          "report_window_yr: 200\n"
+          "write_output_format: gtiff\n";
+    std::ofstream s4(dir + "/cstore_hn.param");
+    s4 << "read_path: " << dir << "/\nread_fname: cstore_dem.tif\nwrite_path: " << dir
+       << "/\nwrite_fname: cstore_hn\n"
+          "analysis_mode: network\n"
+          "storage_model: hollow_network\n"
+          "hollow_network_supply_spin_up_yr: 400\n"
+          "depth_series_drainage_areas_km2: 0.1,1\n"
           "be10_concentration_raster_prefix: cpred_Be10_step_crn_conc\n"
           "c14_concentration_raster_prefix: cpred_C14_step_crn_conc\n"
           "quartz_weight_raster_prefix: cpred_QUARTZ_WEIGHT\n"
@@ -248,6 +269,50 @@ int compare(const std::string& dir)
         check(rows > 0 && rows == summary_hollows && fill_ok, "hollows placed, fill fractions in [0, 1]");
         check(fails > 0 && fails == summary_fails, "hollow failures recorded, CSV = summary");
         check(patch_px >= rows && outlet_fs > 0.0 && outlet_fs < 1.0, "patch raster written; outlet stored fraction in (0, 1)");
+    }
+    // hollow_network run.
+    {
+        std::ifstream sm(dir + "/cstore_hn_storage_summary.csv");
+        std::map<std::string, double> v;
+        std::string l;
+        std::getline(sm, l);
+        while (std::getline(sm, l))
+        {
+            const auto c = l.find(',');
+            try { v[l.substr(0, c)] = std::stod(l.substr(c + 1)); } catch (...) {}
+        }
+        std::ifstream sg(dir + "/cstore_hn_storage_segments.csv");
+        long segs = -1;
+        bool depth_ok = true;
+        while (std::getline(sg, l))
+        {
+            if (segs >= 0)
+            {
+                std::stringstream ss(l);
+                std::string cell;
+                for (int k = 0; k < 10 && std::getline(ss, cell, ','); ++k)
+                    if (k == 9) depth_ok = depth_ok && std::stod(cell) >= 0.0;
+            }
+            ++segs;
+        }
+        std::ifstream ds(dir + "/cstore_hn_storage_segment_depth_series.csv");
+        long years = -1;
+        while (std::getline(ds, l)) ++years;
+        const double bal = std::fabs(v["upland_budget_g"] + v["upland_initial_stock_g"] - v["upland_delivered_g"]
+                                     - v["upland_stock_g"]) / v["upland_budget_g"];
+        const double rbal = std::fabs(v["routing_lateral_g"] - v["routing_out_g"] - v["routing_stock_g"])
+                            / v["routing_lateral_g"];
+        std::cout << "hollow_network: " << v["hollow_network_cells"] << " cells, " << segs << " segments (summary "
+                  << v["routing_segments"] << "), " << v["hollow_failures"] << " failures, " << years
+                  << " years of depths; upland balance " << bal << ", routing balance " << rbal
+                  << ", outlet stored fraction " << v["outlet_stored_fraction"] << "\n";
+        check(segs > 0 && segs == static_cast<long>(v["routing_segments"]) && depth_ok,
+              "hollow_network: segments written, depths >= 0");
+        check(years == 200, "hollow_network: a depth for every reported year");
+        check(bal < 1e-9 && rbal < 1e-9 && std::fabs(v["routing_lateral_g"] / v["upland_delivered_g"] - 1.0) < 1e-12,
+              "hollow_network: upland and routing mass balances; routing takes what the upland delivers");
+        check(v["hollow_failures"] > 0 && v["outlet_stored_fraction"] > 0.0 && v["outlet_stored_fraction"] <= 1.0,
+              "hollow_network: hollows fail; outlet stored fraction in (0, 1]");
     }
     std::cout << g_checks << " checks, " << g_failures << " failures\n";
     return g_failures == 0 ? 0 : 1;

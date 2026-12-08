@@ -186,6 +186,19 @@ std::vector<std::array<PathwayProduction, kNuclides>> build_hollow_production(
     const ProductionChoice& choice,
     const CrnNcData& nc);
 
+// Production in each cell of a grid of cell_size_m cells laid over the DEM
+// from its top-left corner (rows = ceil(n_rows dx / cell), likewise columns;
+// row-major): the site production at the cell's centre pixel, with the mean
+// elevation and mean topographic shielding of the cell's valid pixels. A cell
+// with no valid pixel takes the DEM's mean elevation. For the storage
+// tracer's Benda & Dunne cells.
+std::vector<std::array<PathwayProduction, kNuclides>> build_grid_cell_production(
+    const lsdtt_raster_cpu& dem,
+    const lsdtt_raster_cpu* topo_shield,
+    const ProductionChoice& choice,
+    const CrnNcData& nc,
+    double cell_size_m);
+
 }  // namespace cosmo_storage
 }  // namespace lsdtt
 

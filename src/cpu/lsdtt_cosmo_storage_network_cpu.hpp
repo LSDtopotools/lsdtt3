@@ -276,6 +276,10 @@ public:
     // Long-term mean flux entering the network at a channel pixel from its
     // hillslopes and itself (no channel inflow); zero off the channel.
     const Flux& lateral(std::int64_t flat) const;
+    // The link whose channel pixel this pixel's flow reaches first (its own
+    // link on the channel); -1 if it reaches no channel. A pixel's source
+    // flux is in that link's lateral input.
+    std::int32_t drainage_link(std::int64_t flat) const { return d_->drainage_link[flat]; }
     // Sum of lateral(k) over a link's pixels.
     const Flux& link_lateral(std::int32_t link) const { return d_->link_lateral[link]; }
 
@@ -299,6 +303,7 @@ private:
         std::vector<std::vector<std::int64_t>> link_pixels;   // indexed by link id
         std::vector<Flux> link_lateral;
         std::vector<Flux> instantaneous;           // per grid cell
+        std::vector<std::int32_t> drainage_link;   // per grid cell, -1 if it reaches no channel
     };
     enum class Mode { unset, pixels, links };
 
