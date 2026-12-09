@@ -374,12 +374,20 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
         "Mean annual transport under copious supply (t/km^2/yr), times drainage area.",
         "Benda & Dunne (1997b): lognormal, 0.24 log10 units; one draw a year for the basin, or "
         "per link with flood_extent link (from random_seed).", hn, "param", ""};
+    s["fan_terrace_release"] = "bank_erosion";
+    h["fan_terrace_release"] = {"string", "bank_erosion",
+        "How fans and terraces release debris-flow deposits: bank_erosion or residence.",
+        "bank_erosion (Benda & Dunne 1997b): each link's fan or terrace store releases a constant "
+        "amount a year equal to its long-term mean input (the running mean over the run), as their "
+        "constant bank erosion rates (0.02 m/yr fans, 0.06 m/yr terraces) were chosen to do; the "
+        "bank length these rates imply is reported. residence: each deposit drains at volume / tau "
+        "with tau lognormal (fan_terrace_residence_yr; not in the papers).",
+        hn, "param", ""};
     f["fan_terrace_residence_yr"] = 500.0f;
     h["fan_terrace_residence_yr"] = {"float", "500",
-        "Median residence time (yr) of a debris-flow deposit on a fan or terrace.",
+        "Median residence time (yr) of a fan or terrace deposit, with fan_terrace_release residence.",
         "Each deposit draws its residence time tau from a lognormal and drains at volume / tau, "
-        "so its release falls as it empties. A placeholder: Benda & Dunne release fans and "
-        "terraces by bank erosion at 0.06 m/yr; a deposit W wide lasts about W / 0.06 yr.",
+        "so its release falls as it empties. A placeholder.",
         hn, "param", ""};
     f["fan_terrace_residence_log10_sd"] = 0.3f;
     h["fan_terrace_residence_log10_sd"] = {"float", "0.3",
@@ -399,11 +407,24 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
     h["fan_terrace_thickness_metres"] = {"float", "2",
         "Thickness (m) over which production in fans and terraces is averaged. A placeholder.",
         "", hn, "param", ""};
-    f["hollow_length_metres"] = 20.0f;
-    h["hollow_length_metres"] = {"float", "20",
+    f["hollow_length_metres"] = 125.0f;
+    h["hollow_length_metres"] = {"float", "125",
         "Length (m) of each Benda & Dunne hollow: it holds its eq. 2 cross-section times this.",
-        "A placeholder. A large debris-flow source is about 4 m wide, 20 m long and 2 m deep "
-        "(about 160 m^3). The hollows' fill comes off each cell's budget first.", hn, "param", ""};
+        "Benda & Dunne (1997a section 4.7): a 125 m scar, which with a 1.5 m failure depth gives "
+        "their 1200 m^3 landslide. The hollows' fill comes off each cell's budget first.", hn, "param", ""};
+    s["segment_overflow_material"] = "alluvium";
+    h["segment_overflow_material"] = {"string", "alluvium",
+        "What a full routing segment's overflow becomes downstream: alluvium or colluvium.",
+        "alluvium: spilled colluvium joins the next segment's fluvial bed material (counted in the "
+        "wave state). colluvium: spilled colluvium stays colluvium (a deposit longer than its "
+        "segment), across link ends too. The cap (max_storage_thickness_metres) is not in Benda & Dunne.",
+        hn, "param", ""};
+    f["hollow_min_failure_depth_metres"] = 1.3f;
+    h["hollow_min_failure_depth_metres"] = {"float", "1.3",
+        "A Benda & Dunne hollow fails only when unstable and at least this deep (m); 0: no limit.",
+        "Not in the papers: they fix every landslide at 1.5 m (1200 m^3) with a ~2500 yr mean interval. "
+        "1.3 m gives about that interval on North Fork Smith (2540 yr, mean failure depth 1.42 m).",
+        hn, "param", ""};
     f["low_order_channel_width_metres"] = 2.0f;
     h["low_order_channel_width_metres"] = {"float", "2",
         "Width (m) of the cells' first- and second-order channel stores. A placeholder.",
@@ -755,8 +776,15 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         up.low_order_channel_residence_log10_sd = num(ff, "low_order_channel_residence_log10_sd");
         up.low_order_channel_width_m = num(ff, "low_order_channel_width_metres");
         up.hollow_length_m = num(ff, "hollow_length_metres");
-        up.fill_density_kg_m3 = num(ff, "fill_density_kg_m3");
+        // Benda & Dunne's units (150 t = 140 m^3) unless fill_density_kg_m3 is given.
+        const double rho_bd = pp.parameter_supplied("fill_density_kg_m3") ? num(ff, "fill_density_kg_m3") : 1070.0;
+        up.fill_density_kg_m3 = rho_bd;
+        const std::string ftr = sf["fan_terrace_release"];
+        if (ftr != "bank_erosion" && ftr != "residence")
+            throw std::invalid_argument("fan_terrace_release must be bank_erosion or residence");
+        up.fan_terrace_release = ftr == "bank_erosion" ? FanTerraceRelease::bank_erosion : FanTerraceRelease::residence;
         up.supply.seed = static_cast<std::uint64_t>(ifs["random_seed"]);
+        up.supply.min_failure_depth_m = num(ff, "hollow_min_failure_depth_metres");
         const auto cell_prod = build_grid_cell_production(dem, &site_be.topographic_shielding(), choice,
                                                           site_be.crn_nc(), up.cell_size_m);
         std::cout << "Benda & Dunne supply: spinning up " << up.supply_spinup_yr << " yr...\n";
@@ -770,8 +798,15 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         bp.width_coefficient = pp.parameter_supplied("channel_width_coefficient")
                                    ? num(ff, "channel_width_coefficient")
                                    : 3.0 / std::pow(3.0e6, bp.width_exponent);
-        bp.fill_density_kg_m3 = num(ff, "fill_density_kg_m3");
+        bp.fill_density_kg_m3 = rho_bd;
         bp.max_storage_thickness_m = num(ff, "max_storage_thickness_metres");
+        {
+            const std::string om = sf["segment_overflow_material"];
+            if (om != "alluvium" && om != "colluvium")
+                throw std::invalid_argument("segment_overflow_material must be alluvium or colluvium");
+            bp.overflow_material = om == "colluvium" ? BendaDunneRoutingParams::OverflowMaterial::colluvium
+                                                     : BendaDunneRoutingParams::OverflowMaterial::alluvium;
+        }
         bp.seed = static_cast<std::uint64_t>(ifs["random_seed"]);
         bp.basin_wide = sf["flood_extent"] == "basin";
         bdr = std::make_unique<BendaDunneRoutingModel>(full_net, sources, area, length, link_prod, bp);
@@ -906,7 +941,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         o << std::setprecision(8)
           << "segment_id,link,index_in_link,outlet_row,outlet_col,drainage_area_km2,length_m,width_m,"
              "travel_distance_m_yr,final_depth_m,mean_depth_m,median_depth_m,p90_depth_m,max_depth_m,"
-             "median_alluvial_depth_m,wave_state_fraction\n";
+             "median_alluvial_depth_m,wave_state_fraction,overflow_g\n";
         for (std::size_t i = 0; i < segs.size(); ++i)
         {
             const auto& sg = segs[i];
@@ -929,7 +964,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
             o << i << "," << sg.link << "," << sg.index << "," << op / meta.n_cols << "," << op % meta.n_cols << ","
               << sg.area_m2 * 1e-6 << "," << sg.length_m << "," << sg.width_m << ","
               << bdr->travel_distance_m(sg.area_m2) << "," << bdr->depth_m(i) << "," << mean << "," << med << ","
-              << p90 << "," << mx << "," << amed << "," << wave << "\n";
+              << p90 << "," << mx << "," << amed << "," << wave << "," << sg.overflow_g << "\n";
         }
         std::cout << "Wrote " << path << " (" << segs.size() << " segments)\n";
         if (bf["write_segment_depth_series_csv"] && !series_areas_km2.empty() && !rd.empty())
@@ -1092,10 +1127,34 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
               << "\nmean_toeslope_share," << ts / nc << "\nupland_budget_g," << t.budget_g
               << "\nupland_delivered_g," << t.delivered_g << "\nto_fans_terraces_g," << t.to_fans_g
               << "\nfrom_fans_terraces_g," << t.from_fans_g << "\nfrom_low_order_channels_g," << t.from_low_order_g << "\nupland_initial_stock_g," << bdu->initial_stock().bulk << "\nhollow_failures," << t.n_failures
+              << "\nmean_failure_depth_m," << (t.n_failures > 0 ? t.failure_depth_sum_m / t.n_failures : 0.0)
               << "\ndebris_flows," << t.n_debris_flows << "\nupland_stock_g," << bdu->total_stock().bulk
               << "\nrouting_segments," << bdr->segments().size() << "\nrouting_stock_g,"
               << bdr->total_stock().bulk << "\nrouting_lateral_g," << rt.lateral_g << "\nrouting_out_g,"
               << rt.out_g << "\nabraded_g," << rt.abraded_g << "\noverflow_g," << rt.overflow_g << "\n";
+            s << "fan_terrace_release," << sf["fan_terrace_release"] << "\n";
+            if (sf["fan_terrace_release"] == "bank_erosion")
+            {
+                // Bank length implied by each store's constant release at Benda &
+                // Dunne's rates (0.02 m/yr fans, 0.06 m/yr terraces).
+                std::vector<double> lf, lt;
+                double sf_g = 0.0, st_g = 0.0;
+                for (std::int32_t l : full_net.links())
+                {
+                    if (!(bdu->bank_release_g_yr(l) > 0.0)) continue;
+                    (bdu->is_terrace(l) ? lt : lf).push_back(bdu->bank_length_m(l));
+                    (bdu->is_terrace(l) ? st_g : sf_g) += bdu->bank_store(l).bulk;
+                }
+                auto med = [](std::vector<double> v) {
+                    if (v.empty()) return std::numeric_limits<double>::quiet_NaN();
+                    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+                    return v[v.size() / 2];
+                };
+                s << "fan_stores," << lf.size() << "\nterrace_stores," << lt.size()
+                  << "\nfan_implied_bank_length_median_m," << med(lf)
+                  << "\nterrace_implied_bank_length_median_m," << med(lt) << "\nfan_stock_g," << sf_g
+                  << "\nterrace_stock_g," << st_g << "\n";
+            }
         }
         if (wmm)
         {
@@ -1254,7 +1313,10 @@ int main(int argc, char* argv[])
 
     float_default_map["fill_density_kg_m3"] = 1800.0f;
     help_map["fill_density_kg_m3"] = {"float","1800",
-        "Bulk density of the valley fill (kg/m3), for burial depths.", "",
+        "Bulk density of the valley fill (kg/m3), for burial depths.",
+        "With storage_model hollow_network, if this is not given the Benda & Dunne upland and "
+        "routing use 1070 kg/m3: their volumes and tonnages are linked by 150 t = 140 m^3 "
+        "(1997b section 3.5). The active bed of the reference run keeps this value.",
         "Storage", "param", ""};
 
     // --- Comparison cases ----------------------------------------------------

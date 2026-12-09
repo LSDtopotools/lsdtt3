@@ -76,12 +76,28 @@
 // Debris-flow deliveries leave fan_fraction (their 60 %, fans at first- and
 // second-order mouths) or, into a link whose head is a channel head (the head
 // of a third-order channel), terrace_fraction (their 75 %) on fan and terrace
-// stores of the link. Benda & Dunne release these by bank erosion at a
-// constant rate (0.06 m/yr) "chosen to maintain the storage reservoirs in
-// long-term steady state".
+// stores of the link.
 //
-// RESIDENCE (fans, terraces and the low-order channel stores; not in the
-// papers). Every deposit draws a residence time tau from a lognormal (median
+// FAN AND TERRACE RELEASE (fan_terrace_release):
+//   bank_erosion (default; Benda & Dunne 1997b section 3.2). They release fans
+//     by streambank erosion at a constant 0.02 m/yr and terraces at 0.06 m/yr,
+//     values "chosen to maintain the storage reservoirs in long-term steady
+//     state, based on the average frequency and volume of debris flows". The
+//     papers give no bank heights or lengths, so the rates cannot be turned
+//     into volumes here. What they state is the outcome: each store releases a
+//     constant volume a year equal to its long-term mean input. Here each
+//     link's store (one, well mixed, production averaged over
+//     fan_terrace_thickness_m) releases min(content, R) a year, with R its
+//     cumulative input over the years run so far (the running long-term mean,
+//     constant once the run is long). Each year: input added, one year of
+//     production and decay, then the release. bank_length_m() gives the
+//     bank length implied by R at their rate (0.02 m/yr fans, 0.06 m/yr
+//     terraces) over fan_terrace_thickness_m.
+//   residence (not in the papers): as the low-order stores below.
+//
+// RESIDENCE (low-order channel stores, and fans and terraces under
+// fan_terrace_release residence; not in the papers). Every deposit draws a
+// residence time tau from a lognormal (median
 // *_residence_yr, spread *_residence_log10_sd) and drains at V(t) / tau, so
 // its release falls as it empties. A deposit is: each cell's fan / terrace
 // share of a year's debris flows on a link; each year's creep packet in a
@@ -99,7 +115,14 @@
 // stores start empty and fill in about a thousand years of the tracer's own
 // spin-up, during which delivery falls short of the budget.
 //
-// PLACEHOLDERS (not in the papers): hollow_length_m, fan_terrace_residence_yr,
+// HOLLOW LENGTH: 125 m, Benda & Dunne 1997a section 4.7 (their 1200 m^3
+// landslide = 1.5 m failure depth x the eq. 2 scar section x a 125 m scar).
+//
+// UNITS: Benda & Dunne route volumes and convert at 150 t = 140 m^3
+// (1997b section 3.5), about 1.07 t/m^3; the CLI uses fill_density 1070 kg/m^3
+// for hollow_network unless it is given.
+//
+// PLACEHOLDERS (not in the papers): fan_terrace_residence_yr,
 // fan_terrace_thickness_m, low_order_channel_width_m, and the supply-model
 // placeholders of BendaDunneSupplyParams.
 //
@@ -131,7 +154,13 @@
 // from upstream this year; after the year's transport, what is
 // above that passes on the same year to the next segment (into its stores,
 // before its own transport) or, from the last segment, out of the link with
-// its outflow (not in the papers). Segment stores are well mixed per class (the
+// its outflow (not in the papers). OVERFLOW MATERIAL (overflow_material):
+// alluvium (default): what spills enters the next segment's alluvium (or
+// leaves the link as bed load and wash load), so spilled colluvium becomes
+// fluvial bed material; colluvium: spilled colluvium stays colluvium in the
+// next segment, across link ends too (a deposit longer than its segment), and
+// only spilled alluvium is fluvial. Benda & Dunne have no cap; their colluvial
+// deposits are stationary until the stream erodes them. Segment stores are well mixed per class (the
 // partition takes the same fraction of every part), with production averaged
 // over z. Material from upstream (alluvium) is kept apart from local
 // colluvium so that depths of fluvial bed material alone can be reported
@@ -163,18 +192,25 @@ namespace lsdtt
 namespace cosmo_storage
 {
 
+enum class FanTerraceRelease { bank_erosion, residence };
+
+// Benda & Dunne's bank erosion rates (1997b section 3.2).
+constexpr double kFanBankErosion_m_yr = 0.02;
+constexpr double kTerraceBankErosion_m_yr = 0.06;
+
 struct BendaDunneUplandParams
 {
     double cell_size_m = 1000.0;
     double fan_fraction = 0.6;
     double terrace_fraction = 0.75;
-    double fan_terrace_residence_yr = 500.0;     // PLACEHOLDER: lognormal median
+    FanTerraceRelease fan_terrace_release = FanTerraceRelease::bank_erosion;
+    double fan_terrace_residence_yr = 500.0;     // PLACEHOLDER: lognormal median (residence release)
     double fan_terrace_residence_log10_sd = 0.3; // PLACEHOLDER
     double low_order_channel_residence_yr = 1000.0;      // PLACEHOLDER: lognormal median
     double low_order_channel_residence_log10_sd = 0.3;   // PLACEHOLDER
     double fan_terrace_thickness_m = 2.0;        // PLACEHOLDER
     double low_order_channel_width_m = 2.0;      // PLACEHOLDER
-    double hollow_length_m = 20.0;               // PLACEHOLDER (Simon: a large source 4 x 20 x 2 m)
+    double hollow_length_m = 125.0;              // Benda & Dunne 1997a section 4.7 scar length
     double fill_density_kg_m3 = 1800.0;
     int supply_spinup_yr = 4000;
     // Hollow population, fire, storms, creep: grid size and mask are set from
@@ -191,6 +227,7 @@ struct BendaDunneUplandTotals
     double to_fans_g = 0.0, from_fans_g = 0.0;
     double from_low_order_g = 0.0;   // residence release of the low-order stores
     long n_failures = 0, n_debris_flows = 0;
+    double failure_depth_sum_m = 0.0;   // mean failure depth = this / n_failures
 };
 
 class BendaDunneUplandModel : public StorageModel
@@ -237,6 +274,14 @@ public:
     // Residence time of class c (yr).
     double fan_residence_yr(int c) const { return fan_tau_[c]; }
     double low_order_residence_yr(int c) const { return low_tau_[c]; }
+    // bank_erosion release: is the link's store a terrace (its head is a
+    // channel head) rather than a fan; its constant release R (g/yr, the
+    // running mean input); its content; the bank length (m) R implies at Benda
+    // & Dunne's rate over fan_terrace_thickness_m.
+    bool is_terrace(std::int32_t link) const { return net_->is_first_order(link); }
+    double bank_release_g_yr(std::int32_t link) const;
+    const Flux& bank_store(std::int32_t link) const { return bank_[link]; }
+    double bank_length_m(std::int32_t link) const;
     const BendaDunneUplandTotals& totals() const { return totals_; }
     void reset_totals() { totals_ = {}; }
 
@@ -263,6 +308,9 @@ private:
     // Per supply cell: (10 first + 3 second stores) x residence classes.
     std::vector<std::vector<Flux>> low_;
     std::vector<std::array<Flux, kResidenceClasses>> fan_, fan_in_;   // by link id
+    std::vector<Flux> bank_;                                         // by link id (bank_erosion)
+    std::vector<double> bank_in_g_;                                  // cumulative input, by link id
+    long bank_years_ = 0;
     std::vector<Flux> delivery_;                                     // by link id
     std::array<double, kResidenceClasses> fan_tau_{}, low_tau_{};
     std::mt19937_64 res_rng_;
@@ -292,6 +340,8 @@ struct BendaDunneRoutingParams
     double fill_density_kg_m3 = 1800.0;
     double wave_threshold_m = 0.3;
     double max_storage_thickness_m = 2.0;       // segment capacity (not in the papers)
+    enum class OverflowMaterial { alluvium, colluvium };
+    OverflowMaterial overflow_material = OverflowMaterial::alluvium;
     std::uint64_t seed = 1;
     bool basin_wide = true;
 };
@@ -333,6 +383,7 @@ public:
         int index = 0;                 // in the link, upstream first
         double area_m2 = 0.0, length_m = 0.0, width_m = 0.0;
         Flux coll_wash, coll_bed, alluvium, arriving;
+        double overflow_g = 0.0;       // cumulative mass spilled out of this segment
     };
     const std::vector<Segment>& segments() const { return seg_; }
     std::size_t first_segment(std::int32_t link) const { return seg_first_[link]; }
@@ -360,7 +411,7 @@ private:
     std::vector<int> seg_n_;
     std::vector<double> link_area_km2_, seg_abrasion_;
     std::vector<std::vector<std::int32_t>> donors_;
-    std::vector<Flux> lateral_, out_wash_, out_bed_;
+    std::vector<Flux> lateral_, out_wash_, out_bed_, out_cw_, out_cb_;   // out_c*: spilled colluvium (colluvium mode)
     std::vector<std::array<PathwayProduction, kNuclides>> link_prod_;
     std::array<double, kNuclides> lambda_{};
     double travel_a_ = 0.0, travel_b_ = 0.0, sigma_ln_ = 0.0;

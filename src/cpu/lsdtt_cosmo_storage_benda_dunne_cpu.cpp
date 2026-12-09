@@ -45,7 +45,8 @@ BendaDunneSupply::BendaDunneSupply(const BendaDunneSupplyParams& p) : p_(p), rng
     if (p.hollows_per_cell != 100)
         throw std::invalid_argument("BendaDunneSupply: the hollow-channel structure needs 100 hollows per cell");
     if (!(p.fire_point_recurrence_yr > 0.0 && p.mean_fire_size_km2 > 0.0 && p.unburned_fraction >= 0.0
-          && p.unburned_fraction < 1.0 && p.storms_per_year >= 1 && p.hollow_fill_rate_m2_yr >= 0.0))
+          && p.unburned_fraction < 1.0 && p.storms_per_year >= 1 && p.hollow_fill_rate_m2_yr >= 0.0
+          && p.min_failure_depth_m >= 0.0))
         throw std::invalid_argument("BendaDunneSupply: parameter out of range");
     gamma_w_ = p.water_unit_weight_kn_m3;
     tan_psi_ = std::tan(p.scar_side_angle_deg * kDeg);
@@ -291,7 +292,7 @@ void BendaDunneSupply::step()
         {
             const HollowProps& h = props_[s];
             const double z = depth_from_area(c.area[s]);
-            if (!(z > 0.0)) continue;
+            if (!(z > 0.0) || z < p_.min_failure_depth_m) continue;
             const double M = saturated_ratio(h, z, I, T);
             if (factor_of_safety(h, z, M, root_cohesion_kpa(c.age, z)) < 1.0)
             {

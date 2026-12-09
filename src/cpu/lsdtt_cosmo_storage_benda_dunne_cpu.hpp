@@ -111,6 +111,11 @@ struct BendaDunneSupplyParams
     double moist_volumetric_water = 0.2;        // PLACEHOLDER: gamma_m = gamma_d + this x gamma_w
     double water_unit_weight_kn_m3 = 9.81;
     double tree_surcharge_kpa = 2.0;            // PLACEHOLDER: T in eq. 1, not given
+    // A hollow fails only when unstable AND at least this deep (0: no limit).
+    // Not in the papers: Benda & Dunne fix every landslide at 1.5 m (1200 m^3)
+    // and report a ~2500 yr mean interval; 1.3 m (Simon, 2026-12-09) gives a
+    // 2540 yr interval and 1.42 m mean failure depth on North Fork Smith.
+    double min_failure_depth_m = 1.3;
     int hollows_per_cell = 100;                 // fixed by the network structure
 
     // Colluvium supply (section 4.4; Reneau & Dietrich 1991).

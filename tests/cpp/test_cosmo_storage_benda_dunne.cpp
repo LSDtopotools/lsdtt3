@@ -35,6 +35,11 @@
 //       mean 600 yr) and scour (300-3000 m^3), second-order intervals (200-1600,
 //       mean 300 yr), mean debris-flow volume at first- and second-order
 //       mouths (2200 and 6000 m^3)                            (differential)
+//   B7  min_failure_depth_m (not in the papers): with 1.3 m on a 5 x 5 grid
+//       over 3000 yr, every failure is at least 1.3 m deep and some occur;
+//       with no limit, some failures are shallower (so the check
+//       discriminates); the limit lengthens the mean failure interval
+//                                                    (property, negative)
 // argv[1] (optional): years after spin-up (default 8000).
 // -----------------------------------------------------------------------------
 
@@ -249,6 +254,37 @@ int main(int argc, char* argv[])
               << "  second-order debris-flow interval yr: " << df2_int.str() << " | 200-1600, mean 300\n"
               << "  volume at first-order mouths m^3: " << mouth1.str() << " | mean 2200\n"
               << "  volume at second-order mouths m^3: " << mouth2.str() << " | mean 6000\n";
+
+    // ---- B7 ----
+    {
+        auto run = [](double dmin, double& shallowest, long& n) {
+            BendaDunneSupplyParams q;
+            q.grid_rows = q.grid_cols = 5;
+            q.seed = 11;
+            q.min_failure_depth_m = dmin;
+            BendaDunneSupply s(q);
+            shallowest = 1.0e9;
+            n = 0;
+            for (int y = 0; y < 3000; ++y)
+            {
+                s.clear_logs();
+                s.step();
+                for (const auto& f : s.failures()) { shallowest = std::min(shallowest, f.depth_m); ++n; }
+            }
+        };
+        double z0 = 0.0, z1 = 0.0;
+        long n0 = 0, n1 = 0;
+        run(0.0, z0, n0);
+        run(1.3, z1, n1);
+        std::cout << "B7: no limit " << n0 << " failures, shallowest " << z0 << " m; limit 1.3 m " << n1
+                  << " failures, shallowest " << z1 << " m\n";
+        check(n1 > 0 && z1 >= 1.3 && z0 < 1.3 && n1 < n0, "B7 minimum failure depth");
+        BendaDunneSupplyParams bad = p;
+        bad.min_failure_depth_m = -1.0;
+        bool threw = false;
+        try { BendaDunneSupply s(bad); } catch (const std::invalid_argument&) { threw = true; }
+        check(threw, "B7 negative minimum failure depth refused");
+    }
 
     std::cout << g_checks << " checks, " << g_failures << " failures\n";
     return g_failures == 0 ? 0 : 1;

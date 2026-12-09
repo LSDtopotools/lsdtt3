@@ -180,6 +180,8 @@ BendaDunneUplandModel::BendaDunneUplandModel(const StorageNetwork& net,
     fan_p_.assign(nl, {0.0, 0.0, 0.0});
     fan_.assign(nl, std::array<Flux, kResidenceClasses>{});
     fan_in_.assign(nl, std::array<Flux, kResidenceClasses>{});
+    bank_.assign(nl, Flux{});
+    bank_in_g_.assign(nl, 0.0);
     res_rng_.seed(params_.supply.seed ^ 0x9e3779b97f4a7c15ULL);
     for (int c = 0; c < kResidenceClasses; ++c)
     {
@@ -270,6 +272,7 @@ void BendaDunneUplandModel::begin_year(double)
     const double a2 = l2 * params_.low_order_channel_width_m * 1.0e4;
     const double frac = sp.fluvial_removal_fraction;
     const int N = supply_->n_cells();
+    const bool bank = params_.fan_terrace_release == FanTerraceRelease::bank_erosion;
     std::vector<Flux> direct(N), debris(N);
     for (int ci = 0; ci < N; ++ci)
     {
@@ -318,6 +321,7 @@ void BendaDunneUplandModel::begin_year(double)
         const Flux H = hollow_content(ci, supply_->area_from_depth(f.depth_m) / fill_rate_);
         auto& L = low_[ci];
         ++totals_.n_failures;
+        totals_.failure_depth_sum_m += f.depth_m;
         switch (supply_->pathway(slot))
         {
         case HollowPathway::landslide_to_first: L[ch * K + draw_class()] += H; break;
@@ -354,10 +358,32 @@ void BendaDunneUplandModel::begin_year(double)
             delivery_[cl.link] += scaled(debris[ci], cl.beta * (1.0 - f));
             // Each cell's fan / terrace deposit on a link draws its residence class.
             if (debris[ci].bulk > 0.0 && cl.beta * f > 0.0)
-                fan_in_[cl.link][draw_class()] += scaled(debris[ci], cl.beta * f);
+                fan_in_[cl.link][bank ? 0 : draw_class()] += scaled(debris[ci], cl.beta * f);
         }
+    if (bank) ++bank_years_;
     for (std::int32_t l : net_->links())
     {
+        if (bank)
+        {
+            // Constant release R = the running mean input (Benda & Dunne's
+            // steady-state bank erosion), at most the content.
+            const Flux& in = fan_in_[l][0];
+            totals_.to_fans_g += in.bulk;
+            bank_in_g_[l] += in.bulk;
+            Flux& S = bank_[l];
+            S += in;
+            age_one_year(S, lambda_, fan_p_[l]);
+            const double R = bank_in_g_[l] / static_cast<double>(bank_years_);
+            if (S.bulk > 0.0 && R > 0.0)
+            {
+                Flux out = take(S, std::min(1.0, R / S.bulk));
+                out.stored = out.bulk;
+                totals_.from_fans_g += out.bulk;
+                delivery_[l] += out;
+            }
+            totals_.delivered_g += delivery_[l].bulk;
+            continue;
+        }
         for (int c = 0; c < K; ++c)
         {
             totals_.to_fans_g += fan_in_[l][c].bulk;
@@ -383,8 +409,24 @@ Flux BendaDunneUplandModel::total_stock() const
         for (const Flux& f : low_[ci]) t += f;
     }
     for (std::int32_t l : net_->links())
+    {
         for (const Flux& f : fan_[l]) t += f;
+        t += bank_[l];
+    }
     return t;
+}
+
+double BendaDunneUplandModel::bank_release_g_yr(std::int32_t l) const
+{
+    return bank_years_ > 0 ? bank_in_g_[l] / static_cast<double>(bank_years_) : 0.0;
+}
+
+double BendaDunneUplandModel::bank_length_m(std::int32_t l) const
+{
+    const double e = is_terrace(l) ? kTerraceBankErosion_m_yr : kFanBankErosion_m_yr;
+    const double h = params_.fan_terrace_thickness_m;
+    if (!(h > 0.0)) return 0.0;
+    return bank_release_g_yr(l) / (params_.fill_density_kg_m3 * 1.0e3) / (e * h);
 }
 
 // ============================== ROUTING ======================================
@@ -421,6 +463,8 @@ BendaDunneRoutingModel::BendaDunneRoutingModel(const StorageNetwork& net,
     lateral_.assign(nl, Flux{});
     out_wash_.assign(nl, Flux{});
     out_bed_.assign(nl, Flux{});
+    out_cw_.assign(nl, Flux{});
+    out_cb_.assign(nl, Flux{});
     link_prod_.resize(nl);
     for (std::int32_t l : net.links())
     {
@@ -505,12 +549,20 @@ void BendaDunneRoutingModel::enter_link(std::int32_t link, Flux&, Flux& lateral,
 
 void BendaDunneRoutingModel::exchange(std::int32_t l, Flux& f, double)
 {
-    Flux qw, bed_in;
-    for (std::int32_t d : donors_[l]) { qw += out_wash_[d]; bed_in += out_bed_[d]; }
+    const bool keep_coll = params_.overflow_material == BendaDunneRoutingParams::OverflowMaterial::colluvium;
+    Flux qw, bed_in, cw_in, cb_in;
+    for (std::int32_t d : donors_[l])
+    {
+        qw += out_wash_[d];
+        bed_in += out_bed_[d];
+        if (keep_coll) { cw_in += out_cw_[d]; cb_in += out_cb_[d]; }
+    }
     const int n = seg_n_[l];
     const std::size_t s0 = seg_first_[l];
     bed_in.stored = bed_in.bulk;
     seg_[s0].arriving += bed_in;
+    if (keep_coll) { seg_[s0].coll_wash += cw_in; seg_[s0].coll_bed += cb_in; }
+    Flux spill_cb, out_cw, out_cb;   // colluvium mode
     totals_.lateral_g += lateral_[l].bulk;
     const Flux I = scaled(lateral_[l], 1.0 / n);
     const Flux Iw = scaled(I, params_.wash_load_fraction), Ib = scaled(I, 1.0 - params_.wash_load_fraction);
@@ -524,8 +576,10 @@ void BendaDunneRoutingModel::exchange(std::int32_t l, Flux& f, double)
         S.coll_bed += Ib;
         S.coll_wash += spill_wash;
         S.alluvium += spill_bed;
+        S.coll_bed += spill_cb;
         spill_wash = Flux{};
         spill_bed = Flux{};
+        spill_cb = Flux{};
         const double Vw = S.coll_wash.bulk, Vcb = S.coll_bed.bulk, Va = S.alluvium.bulk;
         const double Vb = Vcb + Va, Vt = Vw + Vb;
         const double eps = std::max(0.0, eta - qw.bulk);
@@ -553,15 +607,30 @@ void BendaDunneRoutingModel::exchange(std::int32_t l, Flux& f, double)
         {
             const double r = (held - cap) / held;
             spill_wash = take(S.coll_wash, r);
-            spill_bed = take(S.coll_bed, r);
-            spill_bed += take(S.alluvium, r);
+            if (keep_coll)
+            {
+                spill_cb = take(S.coll_bed, r);
+                spill_bed = take(S.alluvium, r);
+            }
+            else
+            {
+                spill_bed = take(S.coll_bed, r);
+                spill_bed += take(S.alluvium, r);
+            }
             spill_bed += take(S.arriving, r);
             spill_wash.stored = spill_wash.bulk;
             spill_bed.stored = spill_bed.bulk;
-            totals_.overflow_g += spill_wash.bulk + spill_bed.bulk;
+            spill_cb.stored = spill_cb.bulk;
+            totals_.overflow_g += spill_wash.bulk + spill_bed.bulk + spill_cb.bulk;
+            S.overflow_g += spill_wash.bulk + spill_bed.bulk + spill_cb.bulk;
             if (j + 1 == n)
             {
-                qw += spill_wash;
+                if (keep_coll)
+                {
+                    out_cw = spill_wash;
+                    out_cb = spill_cb;
+                }
+                else qw += spill_wash;
                 bed_out += spill_bed;
             }
         }
@@ -573,8 +642,11 @@ void BendaDunneRoutingModel::exchange(std::int32_t l, Flux& f, double)
     }
     out_wash_[l] = qw;
     out_bed_[l] = bed_out;
+    out_cw_[l] = out_cw;
+    out_cb_[l] = out_cb;
     f = qw;
     f += bed_out;
+    if (keep_coll) { f += out_cw; f += out_cb; }
     if (net_->link_receiver(l) < 0) totals_.out_g += f.bulk;
 }
 

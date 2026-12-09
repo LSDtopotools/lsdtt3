@@ -35,7 +35,10 @@
 //       routing stock (1e-9 bulk; atoms 1e-9 with no production or decay);
 //       path shares sum to 1; over years 1500-3000, after the low-order,
 //       fan and terrace stores (which start empty) have filled, delivery is
-//       the budget within 10 %                                   (property)
+//       the budget within 15 % (with 125 m hollows the hollows take the whole
+//       budget on this network and their failures feed low-order stores with
+//       residence up to ~3 kyr, still filling: measured 0.898 bank erosion,
+//       0.913 residence; 0.95-0.96 with 20 m hollows)            (property)
 //   R8  Refused: bad parameters; grid not matching the network      (negative)
 //   R9  Capacity: with no transport, no segment ever holds more than
 //       max_storage_thickness x w x L (1e-12); the overflow leaves the
@@ -52,6 +55,18 @@
 //       link, sum over cells of budget x beta = the link's lateral input
 //       (1e-12); a cell's links are the drainage links of its pixels
 //                                                (exact_solution, property)
+//   R12 Fan and terrace bank erosion (Benda & Dunne 1997b section 3.2, the
+//       default release): every year every link's store releases
+//       min(content, R), R = its cumulative input / years run (1e-9);
+//       cumulative release never exceeds cumulative input; the implied bank
+//       length is R / (rho e h), e = 0.02 m/yr (fans) or 0.06 m/yr (terraces)
+//       (1e-12); the residence release is a separate path (to_fans > 0 in
+//       both, and the two differ)              (exact_solution, property)
+//   R13 Overflow material colluvium: with no transport and a 0.5 m cap, no
+//       segment exceeds capacity (1e-12), mass balances (1e-9), the per-segment
+//       overflow totals sum to the total, and no alluvium ever forms (exactly
+//       0), whereas the alluvium mode turns spilled colluvium into alluvium
+//                                                (property, metamorphic)
 // -----------------------------------------------------------------------------
 
 #include <algorithm>
@@ -382,7 +397,7 @@ int main()
         }
         else check(rb < 1e-9 && ra < 1e-9, "R7 coupled mass and atom balance, no production");
         check(u.totals().from_low_order_g > 0.0, "R10 low-order stores release by residence");
-        check(std::fabs(u.totals().delivered_g / u.totals().budget_g - 1.0) < 0.1,
+        check(std::fabs(u.totals().delivered_g / u.totals().budget_g - 1.0) < 0.15,
               "R7 delivery near the budget once the stores have filled (years 1500-3000)");
     }
 
@@ -417,7 +432,7 @@ int main()
         check(worst < 1e-12 && m.totals().overflow_g > 0.0 && rel(bal.bulk, in.bulk) < 1e-9 && out.bulk > 0.0,
               "R9 segment capacity and overflow");
         BendaDunneUplandModel u(net0, g.src, kN, kN, kDx, g.flen, prod_on, prod_on, up);
-        const double geo = u.supply().params().hollow_fill_rate_m2_yr * 20.0 * 1.8e6;
+        const double geo = u.supply().params().hollow_fill_rate_m2_yr * up.hollow_length_m * 1.8e6;
         bool ok = true;
         int capped = 0;
         for (int ci = 0; ci < u.supply().n_cells(); ++ci)
@@ -504,6 +519,112 @@ int main()
         for (std::int32_t l : net0.links()) wl = std::max(wl, rel(per_link[l], net0.link_lateral(l).bulk));
         std::cout << "R11: cell budget error " << wb << ", link lateral error " << wl << "\n";
         check(wb < 1e-12 && wl < 1e-12 && links_ok, "R11 cells by hillslope location");
+    }
+
+    // ---- R12 ----
+    {
+        BendaDunneUplandParams pb = up;
+        pb.supply_spinup_yr = 400;
+        pb.fan_terrace_release = FanTerraceRelease::bank_erosion;
+        StorageNetwork net = net0;
+        BendaDunneUplandModel u(net, g.src, kN, kN, kDx, g.flen, prod_off, prod_off, pb);
+        std::size_t nl = 0;
+        for (std::int32_t l : net.links()) nl = std::max(nl, static_cast<std::size_t>(l) + 1);
+        std::vector<double> S_prev(nl, 0.0), cum_in(nl, 0.0), cum_out(nl, 0.0);
+        double worst = 0.0;
+        bool never_more = true;
+        long n_limited = 0, n_full = 0;
+        const int years = 1500;
+        for (int y = 1; y <= years; ++y)
+        {
+            net.run_year(y, &u);
+            for (std::int32_t l : net.links())
+            {
+                const double R = u.bank_release_g_yr(l);
+                const double in = R * y - cum_in[l];
+                const double S = u.bank_store(l).bulk;
+                const double out = S_prev[l] + in - S;
+                const double want = std::min(S_prev[l] + in, R);
+                const double scale = std::max({R, S_prev[l] + in, 1.0});
+                worst = std::max(worst, std::fabs(out - want) / scale);
+                if (want < R) ++n_limited; else if (R > 0.0) ++n_full;
+                cum_in[l] += in;
+                cum_out[l] += out;
+                never_more = never_more && cum_out[l] <= cum_in[l] * (1.0 + 1e-12) + 1e-6;
+                S_prev[l] = S;
+            }
+        }
+        double wlen = 0.0, tin = 0.0, tout = 0.0;
+        int nf = 0, nt = 0;
+        for (std::int32_t l : net.links())
+        {
+            tin += cum_in[l]; tout += cum_out[l];
+            if (!(u.bank_release_g_yr(l) > 0.0)) continue;
+            (u.is_terrace(l) ? nt : nf)++;
+            const double e = u.is_terrace(l) ? 0.06 : 0.02;
+            wlen = std::max(wlen, rel(u.bank_length_m(l), u.bank_release_g_yr(l) / (pb.fill_density_kg_m3 * 1.0e3) / (e * pb.fan_terrace_thickness_m)));
+        }
+        BendaDunneUplandParams pr = pb;
+        pr.fan_terrace_release = FanTerraceRelease::residence;
+        StorageNetwork net2 = net0;
+        BendaDunneUplandModel u2(net2, g.src, kN, kN, kDx, g.flen, prod_off, prod_off, pr);
+        for (int y = 1; y <= 300; ++y) net2.run_year(y, &u2);
+        std::cout << "R12: release rule error " << worst << " (" << n_full << " link-years at R, " << n_limited
+                  << " content-limited); release / input over " << years << " yr " << tout / tin << "; fans " << nf
+                  << ", terraces " << nt << "; bank length error " << wlen << "\n";
+        check(worst < 1e-9 && n_full > 0 && n_limited > 0 && never_more, "R12 bank erosion releases min(content, mean input)");
+        check(wlen < 1e-12 && nf > 0 && nt > 0, "R12 implied bank length");
+        check(u2.totals().to_fans_g > 0.0 && u2.totals().from_fans_g > 0.0 && u2.bank_release_g_yr(net2.links().front()) == 0.0,
+              "R12 residence release does not use the bank stores");
+    }
+
+    // ---- R13 ----
+    {
+        double alluv[2] = {0.0, 0.0}, worst = 0.0, bal = 0.0, sum_err = 0.0;
+        for (int mode = 0; mode < 2; ++mode)
+        {
+            StorageNetwork net = net0;
+            BendaDunneRoutingParams zp = rp;
+            zp.transport_capacity_t_km2_yr = 0.0;
+            zp.max_storage_thickness_m = 0.5;
+            zp.overflow_material = mode == 0 ? BendaDunneRoutingParams::OverflowMaterial::colluvium
+                                             : BendaDunneRoutingParams::OverflowMaterial::alluvium;
+            BendaDunneRoutingModel m(net, g.src, g.area, g.flen, prod_off, zp);
+            Flux in, out;
+            for (int y = 0; y < 300; ++y)
+            {
+                net.run_year(y, &m);
+                for (std::int32_t l : net.links())
+                {
+                    in += net.link_lateral(l);
+                    if (net.link_receiver(l) < 0) out += net.last_flux(net.link_pixels(l).back());
+                }
+                for (const auto& sg : m.segments())
+                {
+                    alluv[mode] += sg.alluvium.bulk + sg.arriving.bulk;
+                    if (mode == 0)
+                    {
+                        const double held = sg.coll_wash.bulk + sg.coll_bed.bulk + sg.alluvium.bulk + sg.arriving.bulk;
+                        const double cap = 0.5 * sg.width_m * sg.length_m * 1.8e6;
+                        worst = std::max(worst, (held - cap) / cap);
+                    }
+                }
+            }
+            if (mode == 0)
+            {
+                Flux b = out;
+                b += m.total_stock();
+                bal = rel(b.bulk, in.bulk);
+                double ss = 0.0;
+                for (const auto& sg : m.segments()) ss += sg.overflow_g;
+                sum_err = rel(ss, m.totals().overflow_g);
+            }
+        }
+        std::cout << "R13: colluvium mode worst excess " << worst << ", balance " << bal << ", per-segment overflow sum error "
+                  << sum_err << ", alluvium held (summed over years) colluvium mode " << alluv[0] << " g, alluvium mode "
+                  << alluv[1] << " g\n";
+        check(worst < 1e-12 && bal < 1e-9 && sum_err < 1e-12, "R13 colluvium overflow: capacity, balance, per-segment totals");
+        check(alluv[0] == 0.0 && alluv[1] > 0.0, "R13 spilled colluvium stays colluvium");
     }
 
     // ---- R8 ----
