@@ -358,6 +358,7 @@ set(LSDTT3_UTILS_SOURCES
     src/utils/lsdtt_signal1d.cpp
     src/utils/lsdtt_natural_breaks.cpp
     src/utils/lsdtt_threshold_selection.cpp
+    src/utils/lsdtt_sensitivity.cpp
     src/utils/lsdtt_image_filters.cpp
 )
 
@@ -538,6 +539,7 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_cosmo_storage_benda_dunne_routing_cpu.cpp
     src/cpu/lsdtt_cosmo_storage_event_fill_cpu.cpp
     src/cpu/lsdtt_cosmo_storage_grain_history_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_attribution_cpu.cpp
     src/cpu/lsdtt_cronus_v3_input.cpp
     src/cpu/lsdtt_landslide_size_cpu.cpp
     src/cpu/lsdtt_landslide_placement_cpu.cpp

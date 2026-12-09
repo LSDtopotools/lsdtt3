@@ -7297,6 +7297,24 @@ add_test(NAME unit_cosmo_storage_hollow
 lsdtt_set_tests_properties(unit_cosmo_storage_hollow PROPERTIES
     LABELS "cosmo")
 
+# Global sensitivity designs and estimators in src/utils/lsdtt_sensitivity
+# (Morris elementary effects; Saltelli A/B/AB_i with S1 and Jansen ST) against
+# a linear model and the Ishigami function, whose indices are known exactly.
+add_executable(lsdtt-test-sensitivity-design cpp/test_sensitivity_design.cpp)
+target_link_libraries(lsdtt-test-sensitivity-design PRIVATE lsdtt3_cpu)
+add_test(NAME unit_sensitivity_design COMMAND lsdtt-test-sensitivity-design)
+lsdtt_set_tests_properties(unit_sensitivity_design PROPERTIES
+    LABELS "cosmo;statistics")
+
+# Cosmogenic sand-storage tracer, Phase 5: attribution of a signal at a sample
+# point to process ensembles (detection ellipse, priors, both views, Be-10-only
+# reading) against synthetic ensembles with closed-form fractions.
+add_executable(lsdtt-test-cosmo-storage-attribution cpp/test_cosmo_storage_attribution.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-attribution PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_attribution COMMAND lsdtt-test-cosmo-storage-attribution)
+lsdtt_set_tests_properties(unit_cosmo_storage_attribution PROPERTIES
+    LABELS "cosmo")
+
 # Cosmogenic sand-storage tracer, Phase 4: grain_history (SedRes mode of
 # Ben-Israel et al. 2022, Torres et al. 2017 tempered-Pareto durations): the
 # episode update, production with depth, the SedRes Stone scaling against the
@@ -7411,6 +7429,71 @@ add_test(NAME unit_cosmo_storage_coupling
 lsdtt_set_tests_properties(unit_cosmo_storage_coupling PROPERTIES
     LABELS "cosmo"
     FIXTURES_REQUIRED "cosmo_storage_coupling_network;cosmo_storage_coupling_hollows;cosmo_storage_coupling_hollow_network;cosmo_storage_coupling_event_fill")
+
+# Cosmogenic sand-storage tracer, Phase 5: analysis_mode ensemble (seeds,
+# Morris, Sobol and list designs run in process) and attribution, on the
+# coupling fixture. The driver writes cens_* parameter, factor and list files
+# and three sample points (outlet and mid-trunk from the coupling network run's
+# profile, and a channel head);
+# two plain network runs give the reference for the seeds ensemble; the unit
+# test checks ensemble rows against them, the Morris and Sobol tables against
+# lsdtt_sensitivity on the written rows, the list overrides, the relaxed
+# mode (target_fill_drift_per_kyr moves the final fill; drift 0 equals the
+# seeds run), and the attribution against direct calls of the attribution
+# module. The failure_* cases are the refusals, checked on their FATAL
+# messages.
+add_executable(lsdtt-test-cosmo-storage-ensemble-cli cpp/test_cosmo_storage_ensemble_cli.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-ensemble-cli PRIVATE lsdtt3_cpu)
+add_test(NAME fixture_cosmo_storage_ensemble_cli
+         COMMAND lsdtt-test-cosmo-storage-ensemble-cli --write-fixture "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(fixture_cosmo_storage_ensemble_cli PROPERTIES
+    LABELS "fixture;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_network
+    FIXTURES_SETUP cosmo_storage_ensemble_inputs)
+foreach(_cens_case network_seed33:cens_plain33 network_seed34:cens_plain34 seeds:cens_seeds
+                   morris:cens_morris sobol:cens_sobol list:cens_list list_none:cens_none
+                   drift:cens_drift)
+    string(REPLACE ":" ";" _cens_pair "${_cens_case}")
+    list(GET _cens_pair 0 _cens_name)
+    list(GET _cens_pair 1 _cens_param)
+    add_test(NAME smoke_cosmo_storage_ensemble_${_cens_name}
+             COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" ${_cens_param}.param)
+    lsdtt_set_tests_properties(smoke_cosmo_storage_ensemble_${_cens_name} PROPERTIES
+        LABELS "cli;cosmo"
+        FIXTURES_REQUIRED "cosmo_storage_coupling_prediction;cosmo_storage_ensemble_inputs"
+        FIXTURES_SETUP cosmo_storage_ensemble_runs
+        PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+endforeach()
+add_test(NAME smoke_cosmo_storage_attribution
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cens_attr.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_attribution PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_ensemble_runs
+    FIXTURES_SETUP cosmo_storage_ensemble_attribution
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME unit_cosmo_storage_ensemble_cli
+         COMMAND lsdtt-test-cosmo-storage-ensemble-cli --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(unit_cosmo_storage_ensemble_cli PROPERTIES
+    LABELS "cosmo"
+    FIXTURES_REQUIRED "cosmo_storage_ensemble_runs;cosmo_storage_ensemble_attribution")
+foreach(_cens_case
+        "unknown_factor:cens_bad_unknown:FATAL: ensemble_factors_fname: .not_a_parameter. is not a network-mode parameter"
+        "string_factor:cens_bad_string:FATAL: ensemble_factors_fname: storage_model is a string parameter"
+        "seed_factor:cens_bad_seed:FATAL: ensemble_factors_fname: random_seed cannot be a factor"
+        "no_sample_points:cens_bad_nopoints:FATAL: analysis_mode ensemble needs sample_points_fname"
+        "max_runs:cens_bad_maxruns:FATAL: the design has 40 runs .* more than ensemble_max_runs .5.")
+    string(REPLACE ":" ";" _cens_pair "${_cens_case}")
+    list(GET _cens_pair 0 _cens_name)
+    list(GET _cens_pair 1 _cens_param)
+    list(SUBLIST _cens_pair 2 -1 _cens_rest)
+    list(JOIN _cens_rest ":" _cens_regex)
+    add_test(NAME failure_cosmo_storage_ensemble_${_cens_name}
+             COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" ${_cens_param}.param)
+    lsdtt_set_tests_properties(failure_cosmo_storage_ensemble_${_cens_name} PROPERTIES
+        LABELS "cli;cosmo"
+        FIXTURES_REQUIRED cosmo_storage_ensemble_inputs
+        PASS_REGULAR_EXPRESSION "${_cens_regex}")
+endforeach()
 
 # Stage 11: four-cardinal centred-difference gradient shared by the
 # vertical-units check and the LEM timestep diagnosis (C18).
@@ -14657,7 +14740,7 @@ set(LSDTT_DOMAIN_RULES
     "gdal_"                  "gdal"
     "proj_grid"              "gdal"
     # Library-level statistics (src/utils/lsdtt_statistics and relatives).
-    "order_statistics"       "core"
+    "order_statistics|sensitivity_design" "core"
     # Slope-stability numerics in src/utils (uniform-combination CDFs,
     # equal-density sampling, the Brent minimiser). Library-level, so "core"
     # like the statistics above; the tests also carry their own

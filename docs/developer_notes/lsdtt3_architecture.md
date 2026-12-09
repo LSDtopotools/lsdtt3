@@ -331,6 +331,7 @@ lsdtt3/
 │   │   ├── lsdtt_cosmo_storage_benda_dunne_routing_cpu.hpp/.cpp — storage-tracer hollow_network: 1997a supply timing the erosion budget on 1 km² cells + 1997b segment routing
 │   │   ├── lsdtt_cosmo_storage_event_fill_cpu.hpp/.cpp      — storage-tracer event_fill (hybrid, labelled): valley-floor strips filled by debris flows and landslides, slot incision and riser retreat
 │   │   ├── lsdtt_cosmo_storage_grain_history_cpu.hpp/.cpp   — storage-tracer grain_history: single-grain Be-10/Al-26 burial histories (SedRes mode of Ben-Israel et al. 2022; Torres et al. 2017 tempered-Pareto durations, hybrid)
+│   │   ├── lsdtt_cosmo_storage_attribution_cpu.hpp/.cpp     — storage-tracer attribution: per-process ensemble fractions inside the detection ellipse, posteriors with user priors, detectable fractions, observation grids (apparent-rate and two-isotope views)
 │   │   ├── lsdtt_crn_parameters.hpp/.cpp                     — Stone 2000 scaling, muon schemes, ERA40/palaeomagnetic correction
 │   │   ├── lsdtt_crn_column.hpp/.cpp                         — 1-D transient CRN column simulation
 │   │   ├── lsdtt_crn_particle.hpp                            — header-only: SS and transient nuclide concentration particle
@@ -377,6 +378,7 @@ lsdtt3/
 │       ├── lsdtt_binary_array2d_tracing.hpp/.cpp — binary array tracing utilities
 │       ├── lsdtt_distributions.hpp/.cpp     — parametric distribution fitting: normal, exponential, Weibull, Pareto (MLE + KS)
 │       ├── lsdtt_scaling_fit.hpp/.cpp       — power-law scaling y = alpha x^gamma by OLS and RMA, bootstrap intervals
+│       ├── lsdtt_sensitivity.hpp/.cpp       — global sensitivity designs and estimators: Morris trajectories (mu, mu*, sigma), Saltelli A/B/AB_i design, S1 and Jansen ST with bootstrap intervals; the model is never called
 │       ├── lsdtt_statistics.hpp/.cpp        — descriptive statistics (median, MAD, stddev, etc.)
 │       ├── lsdtt_histogram.hpp/.cpp         — histogram, PDF, CDF
 │       ├── lsdtt_statistical_tests.hpp/.cpp — nonparametric tests, KS, circular statistics
@@ -441,7 +443,7 @@ parameter parsing, projection and vector plumbing:
 **`lsdtt3_utils` sources** (`src/utils/`) — backend-neutral numerics with no
 raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 
-`lsdtt_binary_array2d_tracing`, `lsdtt_distributions`, `lsdtt_scaling_fit`, `lsdtt_histogram`, `lsdtt_image_filters`, `lsdtt_natural_breaks`, `lsdtt_regression`, `lsdtt_signal1d`, `lsdtt_splines`, `lsdtt_statistical_tests`, `lsdtt_statistics`, `lsdtt_threshold_selection`
+`lsdtt_binary_array2d_tracing`, `lsdtt_distributions`, `lsdtt_scaling_fit`, `lsdtt_histogram`, `lsdtt_image_filters`, `lsdtt_natural_breaks`, `lsdtt_regression`, `lsdtt_sensitivity`, `lsdtt_signal1d`, `lsdtt_splines`, `lsdtt_statistical_tests`, `lsdtt_statistics`, `lsdtt_threshold_selection`
 
 
 **`lsdtt3_cpu` sources** (`src/cpu/`), by subsystem:
@@ -474,7 +476,7 @@ raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 *Lithology and erodibility*: `lsdtt_lithology_channel_stats_cpu`, `lsdtt_lithology_relative_erodibility_cpu`, `lsdtt_erodibility_calibration_cpu` (the lithology-map reader, `lsdtt_lithology_map_cpu`, is listed under landscape evolution)
 
 
-*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_cosmo_storage_detectability_cpu`, `lsdtt_cosmo_storage_stratigraphy_cpu`, `lsdtt_cosmo_storage_network_cpu`, `lsdtt_cosmo_storage_reach_capacity_cpu`, `lsdtt_cosmo_storage_active_layer_cpu`, `lsdtt_cosmo_storage_scenario_cpu`, `lsdtt_cosmo_storage_well_mixed_cpu`, `lsdtt_cosmo_storage_hollow_cpu`, `lsdtt_cosmo_storage_benda_dunne_cpu`, `lsdtt_cosmo_storage_benda_dunne_routing_cpu`, `lsdtt_cosmo_storage_event_fill_cpu`, `lsdtt_cosmo_storage_grain_history_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
+*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_cosmo_storage_detectability_cpu`, `lsdtt_cosmo_storage_stratigraphy_cpu`, `lsdtt_cosmo_storage_network_cpu`, `lsdtt_cosmo_storage_reach_capacity_cpu`, `lsdtt_cosmo_storage_active_layer_cpu`, `lsdtt_cosmo_storage_scenario_cpu`, `lsdtt_cosmo_storage_well_mixed_cpu`, `lsdtt_cosmo_storage_hollow_cpu`, `lsdtt_cosmo_storage_benda_dunne_cpu`, `lsdtt_cosmo_storage_benda_dunne_routing_cpu`, `lsdtt_cosmo_storage_event_fill_cpu`, `lsdtt_cosmo_storage_grain_history_cpu`, `lsdtt_cosmo_storage_attribution_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
 
 
 *Landslides*: `lsdtt_landslide_crn_cpu`, `lsdtt_landslide_event_cpu`, `lsdtt_landslide_placement_cpu`, `lsdtt_landslide_size_cpu`
@@ -1249,7 +1251,7 @@ Current CLI programs are:
 
 - **`lsdtt-cosmo-storage.cpp`** *(experimental; held out of the wheel and the
   CLI reference by `tools/experimental_clis.txt`)*  
-  Cosmogenic nuclides in sand stored in valley deposits. Two modes.
+  Cosmogenic nuclides in sand stored in valley deposits. Five modes.
   `detectability`: idealised single-site storage, step-change and landslide
   histories, reported as concentrations, C-14/Be-10 and Al-26/Be-10 ratios,
   apparent erosion rates and detectability flags
@@ -1271,6 +1273,18 @@ Current CLI programs are:
   years) at the outlet and sample points. `grain_history` (no DEM): Be-10 /
   Al-26 histories of single grains through burial episodes, either matched to
   samples (SedRes) or run forward (`lsdtt_cosmo_storage_grain_history_cpu`).
+  `ensemble`: network mode run repeatedly in the same process with parameter
+  overrides (`run_network` returns its sample results and emergent run-level
+  quantities in a struct and can skip every file write; the plain network mode
+  is unchanged): designs `seeds`, `morris`, `sobol` (from `lsdtt_sensitivity`,
+  one model seed per design, repeated per seed) and `list` (one parameter set
+  per CSV row); writes one row per run and sample point (concentrations, R,
+  apparent rates, storage signals, apparent-rate coordinates, stored fraction,
+  turnover M0/Q0), the design, and the Morris and Sobol tables. `attribution`:
+  reads those rows, one file per process, and writes observation-grid
+  posteriors, detectable fractions and members in the apparent-rate and
+  two-isotope views (`lsdtt_cosmo_storage_attribution_cpu`). Tested end to end
+  on the coupling fixture by `unit_cosmo_storage_ensemble_cli`.
 
 - **`lsdtt-basin-surface-metrics.cpp`**  
   Per-basin surface metrics extraction. Computes hillshade, relief, roughness, 

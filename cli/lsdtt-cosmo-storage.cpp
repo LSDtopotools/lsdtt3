@@ -55,6 +55,24 @@
 //   place of the active bed and storage model of the full run. Also writes
 //     _storage_segments.csv, _storage_segment_depth_series.csv
 //
+// analysis_mode: ensemble
+//   Network mode run repeatedly in this process with parameter overrides:
+//   ensemble_design seeds (realisations), morris (Morris 1991 elementary
+//   effects, Campolongo et al. 2007 mu*), sobol (Saltelli et al. 2010 design,
+//   S1; Jansen 1999 ST) or list (one parameter set per row). Sample points are
+//   required; rasters are never written. Outputs:
+//     _ensemble_runs.csv            one row per run and sample point
+//     _ensemble_design.csv          morris, sobol: unit coordinates and values
+//     _ensemble_morris.csv, _ensemble_morris_summary.csv
+//     _ensemble_sobol.csv
+//
+// analysis_mode: attribution
+//   Reads _ensemble_runs.csv files, one per process, and maps how likely each
+//   process is to have produced an observed signal at each sample point, in
+//   the apparent-rate and two-isotope views (lsdtt_cosmo_storage_attribution_cpu).
+//     _attribution_grid.csv, _attribution_detectable.csv,
+//     _attribution_members.csv, _attribution_summary.csv
+//
 // Usage:
 //   lsdtt-cosmo-storage <path> <parameter_file>
 //   lsdtt-cosmo-storage <parameter_file>
@@ -62,8 +80,12 @@
 // -----------------------------------------------------------------------------
 
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -71,8 +93,11 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "../src/core/lsdtt_common_parameters.hpp"
@@ -87,6 +112,7 @@
 #include "../src/cpu/lsdtt_cosmo_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_site_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_active_layer_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_attribution_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_benda_dunne_routing_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_detectability_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_event_fill_cpu.hpp"
@@ -104,6 +130,7 @@
 #include "../src/cpu/lsdtt_raster_nodata_filling_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_surface_metrics_cpu.hpp"
 #include "../src/utils/lsdtt_random.hpp"
+#include "../src/utils/lsdtt_sensitivity.hpp"
 #include "../src/utils/lsdtt_statistics.hpp"
 
 static const std::string k_status    = "experimental";
@@ -635,15 +662,65 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
 template <class Map>
 static double num(Map& m, const char* k) { return static_cast<double>(m[k]); }
 
+// What one network run hands back to analysis_mode ensemble: the sample-point
+// results (the values of _storage_samples.csv, unrounded) and the emergent
+// run-level quantities. The plain network mode asks for none of it and writes
+// its files exactly as before.
+struct NetworkSampleOutput
+{
+    int point_id = -1;
+    std::int64_t row = -1, col = -1;
+    double drainage_area_m2 = 0.0;
+    double stored_fraction = 0.0;
+    double true_mean_erate_mm_kyr = 0.0;
+    // Indexed by run: instantaneous, reference, full.
+    std::array<double, 3> be10{}, c14{}, r1410{}, erate_be10_mm_kyr{}, erate_c14_mm_kyr{};
+    // Store production at the point's link over the quartz-weighted mean
+    // source production upstream (as in _storage_profile.csv); NaN off a link.
+    double p_store_over_p_source = std::numeric_limits<double>::quiet_NaN();
+};
+
+struct NetworkRunOutput
+{
+    std::vector<NetworkSampleOutput> samples;
+    std::size_t n_sample_points = 0;
+    double outlet_stored_fraction = std::numeric_limits<double>::quiet_NaN();
+    // Mass held by the storage model of the full run (g): reach_capacity,
+    // event_fill and hollows; 0 for storage_model none without hollows;
+    // hollow_network the upland plus routing stock; NaN for the well_mixed
+    // models (not exposed).
+    double network_stored_mass_g = std::numeric_limits<double>::quiet_NaN();
+    // Long-term annual supply to the network (g/yr): the sum of the lateral
+    // inputs of every channel pixel.
+    double network_supply_g_yr = std::numeric_limits<double>::quiet_NaN();
+    // reach_capacity only: stored mass over capacity at the end of the run.
+    double final_fill_fraction = std::numeric_limits<double>::quiet_NaN();
+    // C-14 decay constant (1/yr) of the run's production set (muon scheme).
+    double lambda_c14_per_yr = std::numeric_limits<double>::quiet_NaN();
+};
+
+struct NetworkRunControl
+{
+    // false: no files at all (the ensemble mode without ensemble_write_run_files).
+    bool write_files = true;
+    // Keys set by the ensemble (factors, list columns) count as given in the
+    // parameter file wherever a default depends on that (hollow_network's
+    // fill_density_kg_m3 and channel_width_coefficient).
+    std::set<std::string> supplied;
+};
+
 static int run_network(lsdtt::lsdtt_param_parser& pp,
                        std::map<std::string, bool>& bf,
                        std::map<std::string, float>& ff,
                        std::map<std::string, int>& ifs,
-                       std::map<std::string, std::string>& sf)
+                       std::map<std::string, std::string>& sf,
+                       const NetworkRunControl& ctl = NetworkRunControl(),
+                       NetworkRunOutput* out = nullptr)
 {
     using namespace lsdtt;
     using namespace lsdtt::cosmo_storage;
     const auto t0 = std::chrono::steady_clock::now();
+    const auto supplied = [&](const std::string& k) { return pp.parameter_supplied(k) || ctl.supplied.count(k) > 0; };
 
     if (sf["be10_concentration_raster_prefix"] == "NULL" || sf["c14_concentration_raster_prefix"] == "NULL")
         throw std::invalid_argument("network mode needs be10_concentration_raster_prefix and "
@@ -936,6 +1013,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     ThreeRunParams tp;
     tp.spin_up_yr = ifs["spin_up_yr"];
     tp.report_yr = ifs["report_window_yr"];
+    if (rcm) rcm->start_relaxed(tp.t_start + tp.spin_up_yr);   // target_fill_drift_per_kyr acts after spin-up
     long ef_events_read = 0, ef_events_snapped = 0;
     std::vector<double> ef_gradient;
     if (event_fill)
@@ -1034,7 +1112,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         up.low_order_channel_width_m = num(ff, "low_order_channel_width_metres");
         up.hollow_length_m = num(ff, "hollow_length_metres");
         // Benda & Dunne's units (150 t = 140 m^3) unless fill_density_kg_m3 is given.
-        const double rho_bd = pp.parameter_supplied("fill_density_kg_m3") ? num(ff, "fill_density_kg_m3") : 1070.0;
+        const double rho_bd = supplied("fill_density_kg_m3") ? num(ff, "fill_density_kg_m3") : 1070.0;
         up.fill_density_kg_m3 = rho_bd;
         const std::string ftr = sf["fan_terrace_release"];
         if (ftr != "bank_erosion" && ftr != "residence")
@@ -1052,7 +1130,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         bp.width_exponent = num(ff, "channel_width_exponent");
         // hollow_network: unless channel_width_coefficient is given, the
         // routing channels are 3 m wide at 3 km^2 (with the given exponent).
-        bp.width_coefficient = pp.parameter_supplied("channel_width_coefficient")
+        bp.width_coefficient = supplied("channel_width_coefficient")
                                    ? num(ff, "channel_width_coefficient")
                                    : 3.0 / std::pow(3.0e6, bp.width_exponent);
         bp.fill_density_kg_m3 = rho_bd;
@@ -1143,7 +1221,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     };
     const char* nucs[3] = {"Be10", "Al26", "C14"};
     const char* runs[3] = {"inst", "ref", "full"};
-    if (bf["write_run_concentration_rasters"])
+    if (ctl.write_files && bf["write_run_concentration_rasters"])
     {
         // The instantaneous run is written from the one-year accumulated flux,
         // which is the lsdtt-cosmo-prediction accumulation exactly.
@@ -1164,7 +1242,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
             write(ratio, std::string("_storage_") + runs[run] + "_R1410");
         }
     }
-    if (bf["write_storage_signal_rasters"])
+    if (ctl.write_files && bf["write_storage_signal_rasters"])
     {
         write(sig.storage[0], "_storage_signal_Be10");
         write(sig.storage[2], "_storage_signal_C14");
@@ -1173,10 +1251,10 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         write(sig.transit[2], "_transit_signal_C14");
         write(sig.transit_c14_be10, "_transit_signal_R1410");
     }
-    if (bf["write_stored_fraction_raster"]) write(r.stored_fraction, "_storage_stored_fraction");
+    if (ctl.write_files && bf["write_stored_fraction_raster"]) write(r.stored_fraction, "_storage_stored_fraction");
 
     // ---- hollows ----------------------------------------------------------------
-    if (hm)
+    if (hm && ctl.write_files)
     {
         if (bf["write_hollow_patch_raster"])
         {
@@ -1220,7 +1298,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     }
 
     // ---- event_fill ---------------------------------------------------------------
-    if (efm)
+    if (efm && ctl.write_files)
     {
         const double rho = num(ff, "fill_density_kg_m3");
         const double m_per_g_cm2 = 10.0 / rho;            // thickness g cm^-2 -> m
@@ -1327,7 +1405,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     }
 
     // ---- hollow_network segments ---------------------------------------------------
-    if (bdr)
+    if (bdr && ctl.write_files)
     {
         const auto& segs = bdr->segments();
         const auto& rd = bdr->depth_record();
@@ -1409,6 +1487,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     lim.c14_relative_uncertainty = num(ff, "c14_relative_uncertainty");
     lim.detection_buffer = num(ff, "detection_buffer");
     const auto prof = network_profile(full_net, r, sig, area, length, p_source, p_store, lim);
+    if (ctl.write_files)
     {
         const std::string path = pp.make_output_path("_storage_profile", ".csv");
         std::ofstream o(path);
@@ -1441,29 +1520,60 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         const auto res = invert_at_samples(r, nodes, inv);
         const lsdtt_raster_cpu true_mean = calculate_upstream_arithmetic_mean_raster(erate, flow);
         const double to_mm_kyr = 1.0e7 / num(ff, "rock_density_kg_m3");
-        const std::string path = pp.make_output_path("_storage_samples", ".csv");
-        std::ofstream o(path);
-        o << std::setprecision(10) << "point_id,row,col,drainage_area_m2,stored_fraction,true_mean_erate_mm_kyr";
-        for (const char* run : runs)
-            o << "," << run << "_Be10_conc," << run << "_C14_conc," << run << "_R1410," << run
-              << "_apparent_erate_Be10_mm_kyr," << run << "_apparent_erate_C14_mm_kyr";
-        o << "\n";
+        // The values are gathered once and both written and handed back, so the
+        // ensemble rows carry exactly what this file prints (at 17 digits).
+        std::vector<NetworkSampleOutput> samples(res.size());
         for (std::size_t i = 0; i < res.size(); ++i)
         {
             const std::int64_t k = res[i].node;
-            o << ids[i] << "," << k / meta.n_cols << "," << k % meta.n_cols << "," << area[k] << ","
-              << r.stored_fraction[k] << "," << true_mean.get_data()[static_cast<std::size_t>(k)] * to_mm_kyr;
+            NetworkSampleOutput& so = samples[i];
+            so.point_id = ids[i];
+            so.row = k / meta.n_cols;
+            so.col = k % meta.n_cols;
+            so.drainage_area_m2 = area[k];
+            so.stored_fraction = r.stored_fraction[k];
+            so.true_mean_erate_mm_kyr = true_mean.get_data()[static_cast<std::size_t>(k)] * to_mm_kyr;
             for (int run = 0; run < kRuns; ++run)
-                o << "," << r.conc[run][0][k] << "," << r.conc[run][2][k] << ","
-                  << r.conc[run][2][k] / r.conc[run][0][k] << "," << res[i].eff_erate[run][0] * to_mm_kyr << ","
-                  << res[i].eff_erate[run][2] * to_mm_kyr;
-            o << "\n";
+            {
+                so.be10[run] = r.conc[run][0][k];
+                so.c14[run] = r.conc[run][2][k];
+                so.r1410[run] = r.conc[run][2][k] / r.conc[run][0][k];
+                so.erate_be10_mm_kyr[run] = res[i].eff_erate[run][0] * to_mm_kyr;
+                so.erate_c14_mm_kyr[run] = res[i].eff_erate[run][2] * to_mm_kyr;
+            }
+            const std::int32_t l = full_net.link_of(k);
+            if (!p_store.empty() && l >= 0 && p_source[static_cast<std::size_t>(k)] > 0.0)
+                so.p_store_over_p_source = p_store[static_cast<std::size_t>(l)] / p_source[static_cast<std::size_t>(k)];
         }
-        std::cout << "Wrote " << path << " (" << res.size() << " of " << n_sample_points << " points snapped)\n";
+        if (ctl.write_files)
+        {
+            const std::string path = pp.make_output_path("_storage_samples", ".csv");
+            std::ofstream o(path);
+            o << std::setprecision(10) << "point_id,row,col,drainage_area_m2,stored_fraction,true_mean_erate_mm_kyr";
+            for (const char* run : runs)
+                o << "," << run << "_Be10_conc," << run << "_C14_conc," << run << "_R1410," << run
+                  << "_apparent_erate_Be10_mm_kyr," << run << "_apparent_erate_C14_mm_kyr";
+            o << "\n";
+            for (const NetworkSampleOutput& so : samples)
+            {
+                o << so.point_id << "," << so.row << "," << so.col << "," << so.drainage_area_m2 << ","
+                  << so.stored_fraction << "," << so.true_mean_erate_mm_kyr;
+                for (int run = 0; run < kRuns; ++run)
+                    o << "," << so.be10[run] << "," << so.c14[run] << "," << so.r1410[run] << ","
+                      << so.erate_be10_mm_kyr[run] << "," << so.erate_c14_mm_kyr[run];
+                o << "\n";
+            }
+            std::cout << "Wrote " << path << " (" << res.size() << " of " << n_sample_points << " points snapped)\n";
+        }
+        if (out)
+        {
+            out->samples = std::move(samples);
+            out->n_sample_points = n_sample_points;
+        }
     }
 
     // ---- single samples ---------------------------------------------------------
-    if (!mixing_lengths.empty())
+    if (!mixing_lengths.empty() && ctl.write_files)
     {
         const double v = num(ff, "virtual_velocity_m_yr");
         const std::string path = pp.make_output_path("_storage_single_samples", ".csv");
@@ -1518,7 +1628,31 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
                   << " mixing lengths)\n";
     }
 
+    // ---- emergent run-level quantities (ensemble mode) ----------------------------
+    if (out)
+    {
+        const std::int64_t o = prof.empty() ? -1 : prof.front().node;
+        if (o >= 0) out->outlet_stored_fraction = r.stored_fraction[o];
+        double supply = 0.0;
+        for (std::int32_t l : full_net.links()) supply += full_net.link_lateral(l).bulk;
+        out->network_supply_g_yr = supply;
+        if (!link_prod.empty()) out->lambda_c14_per_yr = link_prod.front()[2].lambda;
+        if (rcm)
+        {
+            out->network_stored_mass_g = rcm->total_stored_g();
+            out->final_fill_fraction = rcm->total_stored_g() / rcm->total_capacity_g();
+        }
+        else if (efm)
+            out->network_stored_mass_g = efm->total_stored_g();
+        else if (bdu)
+            out->network_stored_mass_g = bdu->total_stock().bulk + bdr->total_stock().bulk;
+        else if (model_name == "none")
+            out->network_stored_mass_g = 0.0;
+        if (hm && std::isfinite(out->network_stored_mass_g)) out->network_stored_mass_g += hm->total_stored_g();
+    }
+
     // ---- summary ----------------------------------------------------------------
+    if (ctl.write_files)
     {
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         const std::int64_t o = prof.empty() ? -1 : prof.front().node;
@@ -1637,6 +1771,868 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
                       << " %; transit signal Be-10 " << 100.0 * sig.transit[0][o] << " %\n";
         std::cout << "Network run took " << secs << " s\n";
     }
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// analysis_mode: ensemble
+//
+// Network mode run repeatedly in this process with parameter overrides, for
+// seed ensembles, Morris screening and Sobol indices over network parameters.
+// The designs and estimators are src/utils/lsdtt_sensitivity (Morris 1991 with
+// Campolongo et al. 2007 mu*; Saltelli et al. 2010 S1 and Jansen 1999 ST).
+// Every run of a design uses the same model seed (common random numbers), and
+// the whole design is repeated for each seed of ensemble_random_seeds. Factors
+// are physical network inputs: the dimensionless groups the response is read
+// against (stored fraction, turnover M0/Q0, lambda_C14 M0/Q0,
+// P_store/P_source) are outputs of each run and are written with it.
+// -----------------------------------------------------------------------------
+static void declare_ensemble_parameters(std::map<std::string, bool>& b,
+                                        std::map<std::string, float>& /*f*/,
+                                        std::map<std::string, int>& i,
+                                        std::map<std::string, std::string>& s,
+                                        lsdtt::lsdtt_help_registry& h)
+{
+    const std::string en = "Ensemble";
+    s["ensemble_design"] = "seeds";
+    h["ensemble_design"] = {"string", "seeds",
+        "seeds, morris, sobol or list: the runs of analysis_mode ensemble.",
+        "Every run is a network-mode run with the network parameters of this file as the base. "
+        "seeds = one run per ensemble_random_seeds value. morris = Morris (1991) trajectories over "
+        "the factors of ensemble_factors_fname (morris_trajectories x (factors + 1) runs). sobol = "
+        "the Saltelli et al. (2010) A, B, AB_i design (sobol_base_samples x (factors + 2) runs). "
+        "list = one run per row of ensemble_list_fname. morris, sobol and list designs are repeated "
+        "for each model seed. Sample points are required. Outputs: <write_fname>_ensemble_runs.csv "
+        "(one row per run and sample point), _ensemble_design.csv (morris, sobol), "
+        "_ensemble_morris.csv and _ensemble_morris_summary.csv, _ensemble_sobol.csv.",
+        en, "param", ""};
+    s["ensemble_random_seeds"] = "33";
+    h["ensemble_random_seeds"] = {"string", "33",
+        "Comma-separated model random_seed values.",
+        "seeds: the realisations. morris, sobol, list: every run of the design uses one seed "
+        "(common random numbers) and the design is repeated for each seed.",
+        en, "param", ""};
+    s["ensemble_factors_fname"] = "NULL";
+    h["ensemble_factors_fname"] = {"string", "NULL",
+        "CSV of factors for morris and sobol: factor,low,high,scale (scale linear or log10).",
+        "Relative to read_path. Each factor is a float or int network parameter (an int is "
+        "rounded to the nearest whole number; the value used is written). String and bool "
+        "parameters, output switches, random_seed and unknown names are refused.",
+        en, "param", ""};
+    s["ensemble_list_fname"] = "NULL";
+    h["ensemble_list_fname"] = {"string", "NULL",
+        "CSV for the list design: header = network parameter names, one run per row.",
+        "Relative to read_path. Any network parameter type, strings included (source raster "
+        "prefixes, storage_model). Output switches, random_seed, sample_points_fname and "
+        "single_sample_mixing_lengths_metres are refused.",
+        en, "param", ""};
+    i["morris_trajectories"] = 10;
+    h["morris_trajectories"] = {"int", "10", "Number of Morris trajectories (r).", "", en, "param", ""};
+    i["morris_levels"] = 4;
+    h["morris_levels"] = {"int", "4", "Number of Morris grid levels (p, even).", "", en, "param", ""};
+    i["sobol_base_samples"] = 64;
+    h["sobol_base_samples"] = {"int", "64", "Base sample size N of the Saltelli design.",
+        "Indices converge as N^-1/2 (pseudo-random draws).", en, "param", ""};
+    i["sobol_bootstrap_samples"] = 200;
+    h["sobol_bootstrap_samples"] = {"int", "200",
+        "Bootstrap resamples for the Sobol standard errors and 95 % intervals.",
+        "The bootstrap seed is ensemble_design_seed + 1.", en, "param", ""};
+    i["ensemble_design_seed"] = 1;
+    h["ensemble_design_seed"] = {"int", "1", "Seed of the Morris or Saltelli design.",
+        "The design is a function of this seed only, on every platform.", en, "param", ""};
+    s["ensemble_process_name"] = "NULL";
+    h["ensemble_process_name"] = {"string", "NULL",
+        "Process label written in every row (e.g. storage_reach_capacity, step_change).",
+        "analysis_mode attribution names its ensembles itself; this label is for the reader. "
+        "NULL writes the storage_model.", en, "param", ""};
+    b["ensemble_write_run_files"] = false;
+    h["ensemble_write_run_files"] = {"bool", "false",
+        "Write each run's network CSVs as <write_fname>_e<run>_*.csv.",
+        "Rasters are never written in ensemble runs.", en, "switch", ""};
+    i["ensemble_max_runs"] = 2000;
+    h["ensemble_max_runs"] = {"int", "2000",
+        "Refuse to start a design with more runs than this.",
+        "A guard against a mistyped design running for days.", en, "param", ""};
+}
+
+// Keys network mode reads: everything declare_network_parameters declares,
+// plus the production and detection keys it shares with detectability.
+static std::set<std::string> network_parameter_keys()
+{
+    std::map<std::string, bool> b;
+    std::map<std::string, float> f;
+    std::map<std::string, int> i;
+    std::map<std::string, std::string> s;
+    lsdtt::lsdtt_help_registry h;
+    declare_network_parameters(b, f, i, s, h);
+    std::set<std::string> keys;
+    for (const auto& kv : b) keys.insert(kv.first);
+    for (const auto& kv : f) keys.insert(kv.first);
+    for (const auto& kv : i) keys.insert(kv.first);
+    for (const auto& kv : s) keys.insert(kv.first);
+    for (const char* k : {"muon_scheme", "scaling_scheme", "atmosphere", "crn_nc_fname", "rock_density_kg_m3",
+                          "fill_density_kg_m3", "be10_relative_uncertainty", "c14_relative_uncertainty",
+                          "detection_buffer"})
+        keys.insert(k);
+    return keys;
+}
+
+static bool parse_whole_double(const std::string& t, double& x)
+{
+    const char* c = t.c_str();
+    char* e = nullptr;
+    x = std::strtod(c, &e);
+    if (e == c) return false;
+    while (*e == ' ' || *e == '\t' || *e == '\r') ++e;
+    return *e == '\0';
+}
+
+static double csv_double(const lsdtt::lsdtt_csv_row& row, const std::string& col, const std::string& file)
+{
+    double x = 0.0;
+    if (!parse_whole_double(row.at(col), x))
+        throw std::invalid_argument(file + ": column " + col + " has a value that is not a number (\"" + row.at(col) +
+                                    "\")");
+    return x;
+}
+
+// A CSV field, quoted when it holds a comma, a quote or a newline (RFC 4180).
+static std::string csv_field(const std::string& v)
+{
+    if (v.find_first_of(",\"\n") == std::string::npos) return v;
+    std::string o = "\"";
+    for (char c : v) o += c == '"' ? std::string("\"\"") : std::string(1, c);
+    return o + "\"";
+}
+
+static std::string fmt17(double x)
+{
+    std::ostringstream o;
+    o << std::setprecision(17) << x;
+    return o.str();
+}
+
+// Signals and apparent-rate coordinates of one sample in one run:
+// x = eps_app,Be10 / eps_true - 1, y = eps_app,C14 / eps_app,Be10 - 1.
+struct EnsembleSampleDerived
+{
+    double storage_be10, storage_r1410, x_ref, y_ref, x_full, y_full;
+};
+
+static EnsembleSampleDerived ensemble_derived(const NetworkSampleOutput& s)
+{
+    using lsdtt::cosmo_storage::kFull;
+    using lsdtt::cosmo_storage::kReference;
+    EnsembleSampleDerived d;
+    d.storage_be10 = s.be10[kFull] / s.be10[kReference] - 1.0;
+    d.storage_r1410 = s.r1410[kFull] / s.r1410[kReference] - 1.0;
+    d.x_ref = s.erate_be10_mm_kyr[kReference] / s.true_mean_erate_mm_kyr - 1.0;
+    d.y_ref = s.erate_c14_mm_kyr[kReference] / s.erate_be10_mm_kyr[kReference] - 1.0;
+    d.x_full = s.erate_be10_mm_kyr[kFull] / s.true_mean_erate_mm_kyr - 1.0;
+    d.y_full = s.erate_c14_mm_kyr[kFull] / s.erate_be10_mm_kyr[kFull] - 1.0;
+    return d;
+}
+
+// The outputs Morris and Sobol analyse, by name.
+static const char* const k_ensemble_gsa_outputs[] = {"storage_Be10", "storage_R1410", "x_full", "y_full",
+                                                     "stored_fraction"};
+
+static double ensemble_gsa_output(const NetworkSampleOutput& s, int which)
+{
+    const EnsembleSampleDerived d = ensemble_derived(s);
+    switch (which)
+    {
+    case 0: return d.storage_be10;
+    case 1: return d.storage_r1410;
+    case 2: return d.x_full;
+    case 3: return d.y_full;
+    default: return s.stored_fraction;
+    }
+}
+
+static int run_ensemble(lsdtt::lsdtt_param_parser& pp,
+                        std::map<std::string, bool>& bf,
+                        std::map<std::string, float>& ff,
+                        std::map<std::string, int>& ifs,
+                        std::map<std::string, std::string>& sf)
+{
+    namespace gsa = lsdtt::sensitivity;
+    const auto t_start = std::chrono::steady_clock::now();
+    const std::string design = sf["ensemble_design"];
+    if (design != "seeds" && design != "morris" && design != "sobol" && design != "list")
+        throw std::invalid_argument("ensemble_design must be seeds, morris, sobol or list (got \"" + design + "\")");
+    if (sf["sample_points_fname"] == "NULL")
+        throw std::invalid_argument("analysis_mode ensemble needs sample_points_fname: its outputs are per sample point");
+    const std::vector<int> seeds = pp.parse_int_vector("ensemble_random_seeds");
+    if (seeds.empty()) throw std::invalid_argument("ensemble_random_seeds is empty");
+    for (int sd : seeds)
+        if (sd < 0) throw std::invalid_argument("ensemble_random_seeds must be >= 0");
+    const int max_runs = ifs["ensemble_max_runs"];
+    if (max_runs < 1) throw std::invalid_argument("ensemble_max_runs must be >= 1");
+
+    // Which parameters a design may set, and their types.
+    const std::set<std::string> net_keys = network_parameter_keys();
+    const auto type_of = [&](const std::string& k) -> char {
+        if (!net_keys.count(k)) return 0;
+        if (ff.count(k)) return 'f';
+        if (ifs.count(k)) return 'i';
+        if (sf.count(k)) return 's';
+        if (bf.count(k)) return 'b';
+        return 0;
+    };
+    const auto check_key = [&](const std::string& k, const std::string& where) {
+        if (k == "random_seed")
+            throw std::invalid_argument(where + ": random_seed cannot be a factor or list column; the model seeds "
+                                                "are ensemble_random_seeds");
+        if (type_of(k) == 0)
+            throw std::invalid_argument(where + ": \"" + k + "\" is not a network-mode parameter");
+        if (k.rfind("write_", 0) == 0)
+            throw std::invalid_argument(where + ": " + k + " is an output switch; ensemble runs write no rasters "
+                                                "and ensemble_write_run_files sets the CSVs");
+        if (k == "sample_points_fname" || k == "single_sample_mixing_lengths_metres")
+            throw std::invalid_argument(where + ": " + k + " is fixed for the whole ensemble");
+    };
+
+    // Factors (morris, sobol).
+    std::vector<gsa::factor> factors;
+    std::vector<char> ftype;
+    if (design == "morris" || design == "sobol")
+    {
+        if (sf["ensemble_factors_fname"] == "NULL")
+            throw std::invalid_argument("ensemble_design " + design + " needs ensemble_factors_fname");
+        const std::string path = pp.add_read_path_if_needed(sf["ensemble_factors_fname"]);
+        const lsdtt::lsdtt_csv_table t = lsdtt::load_csv_table(path);
+        for (const char* c : {"factor", "low", "high", "scale"})
+            if (!lsdtt::csv_has_column(t, c))
+                throw std::invalid_argument("ensemble_factors_fname: missing column " + std::string(c));
+        for (const auto& row : t.rows)
+        {
+            const std::string name = row.at("factor");
+            check_key(name, "ensemble_factors_fname");
+            const char ty = type_of(name);
+            if (ty == 's' || ty == 'b')
+                throw std::invalid_argument("ensemble_factors_fname: " + name + " is a " +
+                                            (ty == 's' ? "string" : "bool") +
+                                            " parameter; morris and sobol vary float and int parameters only "
+                                            "(use ensemble_design list)");
+            for (const auto& g : factors)
+                if (g.name == name) throw std::invalid_argument("ensemble_factors_fname: " + name + " is listed twice");
+            gsa::factor g;
+            g.name = name;
+            g.low = csv_double(row, "low", "ensemble_factors_fname");
+            g.high = csv_double(row, "high", "ensemble_factors_fname");
+            const std::string sc = row.at("scale");
+            if (sc != "linear" && sc != "log10")
+                throw std::invalid_argument("ensemble_factors_fname: scale of " + name + " must be linear or log10");
+            g.scale = sc == "log10" ? gsa::factor_scale::log10 : gsa::factor_scale::linear;
+            factors.push_back(g);
+            ftype.push_back(ty);
+        }
+        gsa::validate_factors(factors);
+    }
+
+    // List (list).
+    std::vector<std::string> list_keys;
+    std::vector<std::vector<std::string>> list_rows;
+    if (design == "list")
+    {
+        if (sf["ensemble_list_fname"] == "NULL")
+            throw std::invalid_argument("ensemble_design list needs ensemble_list_fname");
+        const lsdtt::lsdtt_csv_table t =
+            lsdtt::load_csv_table(pp.add_read_path_if_needed(sf["ensemble_list_fname"]));
+        list_keys = t.headers;
+        if (list_keys.empty()) throw std::invalid_argument("ensemble_list_fname has no columns");
+        std::set<std::string> seen;
+        for (const auto& k : list_keys)
+        {
+            check_key(k, "ensemble_list_fname");
+            if (!seen.insert(k).second)
+                throw std::invalid_argument("ensemble_list_fname: column " + k + " appears twice");
+        }
+        for (const auto& row : t.rows)
+        {
+            std::vector<std::string> v;
+            for (const auto& k : list_keys)
+            {
+                const std::string& x = row.at(k);
+                const char ty = type_of(k);
+                double d = 0.0;
+                if ((ty == 'f' || ty == 'i') && !parse_whole_double(x, d))
+                    throw std::invalid_argument("ensemble_list_fname: " + k + " = \"" + x + "\" is not a number");
+                if (ty == 'i' && d != std::floor(d))
+                    throw std::invalid_argument("ensemble_list_fname: " + k + " = \"" + x + "\" is not a whole number");
+                if (ty == 'b' && x != "true" && x != "false" && x != "1" && x != "0")
+                    throw std::invalid_argument("ensemble_list_fname: " + k + " = \"" + x + "\" is not true or false");
+                v.push_back(x);
+            }
+            list_rows.push_back(v);
+        }
+        if (list_rows.empty()) throw std::invalid_argument("ensemble_list_fname has no rows");
+    }
+
+    // The design.
+    const std::uint64_t design_seed = static_cast<std::uint64_t>(ifs["ensemble_design_seed"]);
+    gsa::morris_design md;
+    gsa::saltelli_design sd;
+    std::size_t n_rows = 1;
+    if (design == "morris")
+    {
+        if (ifs["morris_trajectories"] < 1) throw std::invalid_argument("morris_trajectories must be >= 1");
+        if (ifs["morris_levels"] < 2 || ifs["morris_levels"] % 2 != 0)
+            throw std::invalid_argument("morris_levels must be even and >= 2");
+        md = gsa::make_morris_design(factors.size(), static_cast<std::size_t>(ifs["morris_trajectories"]),
+                                     static_cast<std::size_t>(ifs["morris_levels"]), design_seed);
+        n_rows = md.n_rows();
+    }
+    else if (design == "sobol")
+    {
+        if (ifs["sobol_base_samples"] < 2) throw std::invalid_argument("sobol_base_samples must be >= 2");
+        if (ifs["sobol_bootstrap_samples"] < 0) throw std::invalid_argument("sobol_bootstrap_samples must be >= 0");
+        sd = gsa::make_saltelli_design(factors.size(), static_cast<std::size_t>(ifs["sobol_base_samples"]),
+                                       design_seed);
+        n_rows = sd.n_rows();
+    }
+    else if (design == "list")
+        n_rows = list_rows.size();
+    const std::size_t n_runs = n_rows * seeds.size();
+    if (n_runs > static_cast<std::size_t>(max_runs))
+        throw std::invalid_argument("the design has " + std::to_string(n_runs) + " runs (" + std::to_string(n_rows) +
+                                    " design rows x " + std::to_string(seeds.size()) + " model seed" +
+                                    (seeds.size() == 1 ? "" : "s") + "), more than ensemble_max_runs (" +
+                                    std::to_string(max_runs) + ")");
+    const auto unit_at = [&](std::size_t row, std::size_t j) {
+        return design == "morris" ? md.unit(row, j) : sd.unit(row, j);
+    };
+    // The value a run uses: a float parameter is held as a float, an int is rounded.
+    const auto used_value = [&](std::size_t row, std::size_t j) {
+        const double x = gsa::factor_value_from_unit(factors[j], unit_at(row, j));
+        return ftype[j] == 'i' ? static_cast<double>(std::llround(x)) : static_cast<double>(static_cast<float>(x));
+    };
+
+    const std::string base = pp.get_write_fname();
+    const std::string process = sf["ensemble_process_name"] == "NULL" ? sf["storage_model"] : sf["ensemble_process_name"];
+    if (process.find_first_of(",\"\n") != std::string::npos)
+        throw std::invalid_argument("ensemble_process_name must not contain commas or quotes");
+    const bool write_run_files = bf["ensemble_write_run_files"];
+
+    // Design file (morris, sobol): unit coordinates and the values used.
+    if (design == "morris" || design == "sobol")
+    {
+        const std::string path = pp.make_output_path("_ensemble_design", ".csv");
+        std::ofstream o(path);
+        o << std::setprecision(17) << "design_row";
+        if (design == "morris") o << ",trajectory,changed_factor,step_sign";
+        else o << ",block,base_row";
+        for (const auto& g : factors) o << ",u_" << g.name;
+        for (const auto& g : factors) o << "," << g.name;
+        o << "\n";
+        const std::size_t N = sd.n_base;
+        for (std::size_t row = 0; row < n_rows; ++row)
+        {
+            o << row;
+            if (design == "morris")
+            {
+                const std::size_t cf = md.changed_factor[row];
+                o << "," << row / (factors.size() + 1) << ","
+                  << (cf == gsa::morris_design::k_no_factor ? std::string("none") : factors[cf].name) << ","
+                  << md.step_sign[row];
+            }
+            else
+            {
+                const std::size_t blk = row / N;
+                o << "," << (blk == 0 ? std::string("A") : blk == 1 ? std::string("B") : "AB_" + factors[blk - 2].name)
+                  << "," << row % N;
+            }
+            for (std::size_t j = 0; j < factors.size(); ++j) o << "," << unit_at(row, j);
+            for (std::size_t j = 0; j < factors.size(); ++j) o << "," << used_value(row, j);
+            o << "\n";
+        }
+        std::cout << "Wrote " << path << "\n";
+    }
+
+    std::cout << "Ensemble (" << design << "): " << n_rows << " design row" << (n_rows == 1 ? "" : "s") << " x "
+              << seeds.size() << " model seed" << (seeds.size() == 1 ? "" : "s") << " = " << n_runs << " runs\n";
+
+    const std::string runs_path = pp.make_output_path("_ensemble_runs", ".csv");
+    std::ofstream ro(runs_path);
+    ro << std::setprecision(17) << "run,design_row,model_seed,process";
+    if (design == "morris" || design == "sobol")
+        for (const auto& g : factors) ro << "," << g.name;
+    for (const auto& k : list_keys) ro << "," << k;
+    ro << ",point_id,row,col,drainage_area_m2,stored_fraction,true_mean_erate_mm_kyr";
+    for (const char* run : {"inst", "ref", "full"})
+        ro << "," << run << "_Be10_conc," << run << "_C14_conc," << run << "_R1410," << run
+           << "_apparent_erate_Be10_mm_kyr," << run << "_apparent_erate_C14_mm_kyr";
+    ro << ",storage_Be10,storage_R1410,x_ref,y_ref,x_full,y_full,p_store_over_p_source,outlet_stored_fraction,"
+          "network_stored_mass_g,network_supply_g_yr,turnover_yr,lambda_c14_turnover,final_fill_fraction,"
+          "run_seconds\n";
+
+    std::vector<NetworkRunOutput> outs(n_runs);
+    for (std::size_t si = 0; si < seeds.size(); ++si)
+        for (std::size_t row = 0; row < n_rows; ++row)
+        {
+            const std::size_t run = si * n_rows + row;
+            std::map<std::string, bool> b = bf;
+            std::map<std::string, float> f = ff;
+            std::map<std::string, int> i = ifs;
+            std::map<std::string, std::string> s = sf;
+            NetworkRunControl ctl;
+            ctl.write_files = write_run_files;
+            std::vector<std::string> value_text;
+            if (design == "morris" || design == "sobol")
+                for (std::size_t j = 0; j < factors.size(); ++j)
+                {
+                    const double x = gsa::factor_value_from_unit(factors[j], unit_at(row, j));
+                    if (ftype[j] == 'i') i[factors[j].name] = static_cast<int>(std::llround(x));
+                    else f[factors[j].name] = static_cast<float>(x);
+                    ctl.supplied.insert(factors[j].name);
+                    value_text.push_back(fmt17(used_value(row, j)));
+                }
+            for (std::size_t j = 0; j < list_keys.size(); ++j)
+            {
+                const std::string& k = list_keys[j];
+                const std::string& x = list_rows[row][j];
+                double d = 0.0;
+                switch (type_of(k))
+                {
+                case 'f': parse_whole_double(x, d); f[k] = static_cast<float>(d); break;
+                case 'i': parse_whole_double(x, d); i[k] = static_cast<int>(d); break;
+                case 'b': b[k] = x == "true" || x == "1"; break;
+                default: s[k] = x; break;
+                }
+                ctl.supplied.insert(k);
+                value_text.push_back(csv_field(x));
+            }
+            i["random_seed"] = seeds[si];
+            for (const char* k : {"write_run_concentration_rasters", "write_storage_signal_rasters",
+                                  "write_stored_fraction_raster", "write_hollow_patch_raster"})
+                b[k] = false;
+            lsdtt::lsdtt_param_parser rpp = pp;
+            rpp.set_write_fname(base + "_e" + std::to_string(run));
+            std::cout << "\n==== ensemble run " << run + 1 << " of " << n_runs << " (design row " << row
+                      << ", model seed " << seeds[si] << ") ====\n";
+            const auto t0 = std::chrono::steady_clock::now();
+            NetworkRunOutput& out = outs[run];
+            run_network(rpp, b, f, i, s, ctl, &out);
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            if (out.samples.empty())
+                throw std::invalid_argument("ensemble run " + std::to_string(run) + ": no sample point snapped to the channel");
+
+            const double turnover = out.network_stored_mass_g / out.network_supply_g_yr;
+            for (const NetworkSampleOutput& so : out.samples)
+            {
+                const EnsembleSampleDerived d = ensemble_derived(so);
+                ro << run << "," << row << "," << seeds[si] << "," << process;
+                for (const auto& v : value_text) ro << "," << v;
+                ro << "," << so.point_id << "," << so.row << "," << so.col << "," << so.drainage_area_m2 << ","
+                   << so.stored_fraction << "," << so.true_mean_erate_mm_kyr;
+                for (int r = 0; r < 3; ++r)
+                    ro << "," << so.be10[r] << "," << so.c14[r] << "," << so.r1410[r] << ","
+                       << so.erate_be10_mm_kyr[r] << "," << so.erate_c14_mm_kyr[r];
+                ro << "," << d.storage_be10 << "," << d.storage_r1410 << "," << d.x_ref << "," << d.y_ref << ","
+                   << d.x_full << "," << d.y_full << "," << so.p_store_over_p_source << ","
+                   << out.outlet_stored_fraction << "," << out.network_stored_mass_g << ","
+                   << out.network_supply_g_yr << "," << turnover << "," << out.lambda_c14_per_yr * turnover << ","
+                   << out.final_fill_fraction << "," << secs << "\n";
+            }
+            ro.flush();
+            if (run == 0)
+                std::cout << "run 1 took " << secs << " s; estimated total "
+                          << secs * static_cast<double>(n_runs) / 60.0 << " min\n";
+        }
+    std::cout << "\nWrote " << runs_path << "\n";
+
+    // Per run and sample point: the analysed output, NaN where the point is
+    // missing from a run.
+    std::vector<int> point_ids;
+    for (const auto& so : outs.front().samples) point_ids.push_back(so.point_id);
+    const auto output_series = [&](std::size_t si, int pid, int which) {
+        std::vector<double> y(n_rows, std::numeric_limits<double>::quiet_NaN());
+        for (std::size_t row = 0; row < n_rows; ++row)
+            for (const auto& so : outs[si * n_rows + row].samples)
+                if (so.point_id == pid) { y[row] = ensemble_gsa_output(so, which); break; }
+        return y;
+    };
+    const int n_outputs = static_cast<int>(sizeof(k_ensemble_gsa_outputs) / sizeof(k_ensemble_gsa_outputs[0]));
+
+    if (design == "morris")
+    {
+        const std::string path = pp.make_output_path("_ensemble_morris", ".csv");
+        std::ofstream o(path);
+        o << std::setprecision(17)
+          << "model_seed,point_id,output,factor,mu,mu_star,sigma,mu_scaled,mu_star_scaled,sigma_scaled,n_effects,"
+             "n_skipped\n";
+        // (point, output, factor) -> mu* and scaled mu* over seeds.
+        std::map<std::tuple<int, int, std::size_t>, std::pair<std::vector<double>, std::vector<double>>> over_seeds;
+        for (std::size_t si = 0; si < seeds.size(); ++si)
+            for (int pid : point_ids)
+                for (int w = 0; w < n_outputs; ++w)
+                {
+                    const auto res = gsa::estimate_morris(md, output_series(si, pid, w), factors);
+                    for (std::size_t j = 0; j < factors.size(); ++j)
+                    {
+                        const auto& m = res[j];
+                        o << seeds[si] << "," << pid << "," << k_ensemble_gsa_outputs[w] << "," << factors[j].name
+                          << "," << m.mu << "," << m.mu_star << "," << m.sigma << "," << m.mu_scaled << ","
+                          << m.mu_star_scaled << "," << m.sigma_scaled << "," << m.n_effects << "," << m.n_skipped
+                          << "\n";
+                        auto& acc = over_seeds[std::make_tuple(pid, w, j)];
+                        acc.first.push_back(m.mu_star);
+                        acc.second.push_back(m.mu_star_scaled);
+                    }
+                }
+        std::cout << "Wrote " << path << "\n";
+        // Seed-to-seed spread of mu* (finite values only).
+        const std::string spath = pp.make_output_path("_ensemble_morris_summary", ".csv");
+        std::ofstream so(spath);
+        so << std::setprecision(17)
+           << "point_id,output,factor,n_seeds,mu_star_mean,mu_star_min,mu_star_max,mu_star_scaled_mean,"
+              "mu_star_scaled_min,mu_star_scaled_max\n";
+        const auto stats = [](const std::vector<double>& v, std::ostream& os) {
+            double sum = 0.0, mn = std::numeric_limits<double>::infinity(), mx = -mn;
+            std::size_t n = 0;
+            for (double x : v)
+                if (std::isfinite(x)) { sum += x; mn = std::min(mn, x); mx = std::max(mx, x); ++n; }
+            const double nan = std::numeric_limits<double>::quiet_NaN();
+            os << "," << (n ? sum / n : nan) << "," << (n ? mn : nan) << "," << (n ? mx : nan);
+            return n;
+        };
+        for (int pid : point_ids)
+            for (int w = 0; w < n_outputs; ++w)
+                for (std::size_t j = 0; j < factors.size(); ++j)
+                {
+                    const auto& acc = over_seeds[std::make_tuple(pid, w, j)];
+                    std::size_t n = 0;
+                    for (double x : acc.first) n += std::isfinite(x) ? 1 : 0;
+                    so << pid << "," << k_ensemble_gsa_outputs[w] << "," << factors[j].name << "," << n;
+                    stats(acc.first, so);
+                    stats(acc.second, so);
+                    so << "\n";
+                }
+        std::cout << "Wrote " << spath << "\n";
+    }
+
+    if (design == "sobol")
+    {
+        const std::size_t n_boot = static_cast<std::size_t>(ifs["sobol_bootstrap_samples"]);
+        const std::uint64_t boot_seed = design_seed + 1;
+        const std::string path = pp.make_output_path("_ensemble_sobol", ".csv");
+        std::ofstream o(path);
+        o << std::setprecision(17)
+          << "model_seed,point_id,output,factor,S1,S1_bootstrap_se,S1_ci_low,S1_ci_high,ST,ST_bootstrap_se,"
+             "ST_ci_low,ST_ci_high,n_base_used,n_base_dropped,output_mean,output_variance,n_bootstrap,confidence\n";
+        for (std::size_t si = 0; si < seeds.size(); ++si)
+            for (int pid : point_ids)
+                for (int w = 0; w < n_outputs; ++w)
+                {
+                    const gsa::sobol_result res = gsa::estimate_sobol(sd, output_series(si, pid, w), n_boot, boot_seed);
+                    for (std::size_t j = 0; j < factors.size(); ++j)
+                    {
+                        const auto& s1 = res.factors[j].first_order;
+                        const auto& st = res.factors[j].total;
+                        o << seeds[si] << "," << pid << "," << k_ensemble_gsa_outputs[w] << "," << factors[j].name
+                          << "," << s1.estimate << "," << s1.bootstrap_se << "," << s1.ci_low << "," << s1.ci_high
+                          << "," << st.estimate << "," << st.bootstrap_se << "," << st.ci_low << "," << st.ci_high
+                          << "," << res.n_base_used << "," << res.n_base_dropped << "," << res.mean << ","
+                          << res.variance << "," << res.n_boot << "," << res.confidence << "\n";
+                    }
+                }
+        std::cout << "Wrote " << path << "\n";
+    }
+
+    const double total = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+    std::cout << "Ensemble: " << n_runs << " runs in " << total << " s\n";
+    return 0;
+}
+
+// -----------------------------------------------------------------------------
+// analysis_mode: attribution
+//
+// Reads _ensemble_runs.csv files, one per process (storage, a step change in
+// erosion rate, ...), and asks at each sample point: given an observed signal,
+// how likely is each process to have produced it (lsdtt_cosmo_storage_
+// attribution_cpu)? Two views, three readings (pair, Be-10 only, ratio only).
+//   apparent view:    a = x_full = eps_app,Be10 / eps_true - 1,
+//                     b = y_full = eps_app,C14 / eps_app,Be10 - 1
+//   two-isotope view: a = full_Be10 / baseline_ref_Be10 - 1,
+//                     b = full_R1410 / baseline_ref_R1410 - 1, the baseline
+//                     being the reference run of a steady, no-storage ensemble
+//                     (attribution_baseline_fname; mean over its rows at the
+//                     point).
+// PLACEHOLDER: the apparent-rate view uses the relative CONCENTRATION limits
+// (attribution_sigma_be10, attribution_sigma_c14, attribution_buffer) as rate
+// limits; see the attribution module header.
+// The priors are inputs, not results; they are written next to the
+// posteriors.
+// -----------------------------------------------------------------------------
+static void declare_attribution_parameters(std::map<std::string, bool>& /*b*/,
+                                           std::map<std::string, float>& f,
+                                           std::map<std::string, int>& i,
+                                           std::map<std::string, std::string>& s,
+                                           lsdtt::lsdtt_help_registry& h)
+{
+    const std::string at = "Attribution";
+    s["attribution_ensembles"] = "NULL";
+    h["attribution_ensembles"] = {"string", "NULL",
+        "Process ensembles: name:file[:prior];name:file[:prior] (files relative to read_path).",
+        "Each file is an <write_fname>_ensemble_runs.csv of analysis_mode ensemble; the name labels "
+        "the process (letters, digits, _ and -). prior is a relative weight (default 1): an input, "
+        "not a result. Every file must carry the same sample points. Outputs: "
+        "<write_fname>_attribution_grid.csv, _attribution_detectable.csv, _attribution_members.csv, "
+        "_attribution_summary.csv.",
+        at, "param", ""};
+    s["attribution_baseline_fname"] = "NULL";
+    h["attribution_baseline_fname"] = {"string", "NULL",
+        "_ensemble_runs.csv of a steady, no-storage run: the baseline of the two-isotope view.",
+        "Its reference-run Be-10 and C-14/Be-10 at each point (mean over its rows there) are the "
+        "baseline. NULL: the two-isotope view is skipped.",
+        at, "param", ""};
+    f["attribution_sigma_be10"] = 0.03f;
+    h["attribution_sigma_be10"] = {"float", "0.03", "Relative analytical uncertainty of Be-10.",
+        "The Be-10 detection limit is this plus attribution_buffer. The apparent-rate view uses the "
+        "same limit for the rate (PLACEHOLDER).", at, "param", ""};
+    f["attribution_sigma_c14"] = 0.03f;
+    h["attribution_sigma_c14"] = {"float", "0.03", "Relative analytical uncertainty of C-14.",
+        "The ratio limit is the two uncertainties in quadrature plus attribution_buffer.", at, "param", ""};
+    f["attribution_buffer"] = 0.0f;
+    h["attribution_buffer"] = {"float", "0", "Margin added to both detection limits.", "", at, "param", ""};
+    const auto axis = [&](const std::string& view, const std::string& ax, const std::string& what) {
+        f["attribution_" + view + "_min_" + ax] = -0.5f;
+        h["attribution_" + view + "_min_" + ax] = {"float", "-0.5", "Lowest observation of the grid on " + what + ".",
+                                                    "", at, "param", ""};
+        f["attribution_" + view + "_max_" + ax] = 0.5f;
+        h["attribution_" + view + "_max_" + ax] = {"float", "0.5", "Highest observation of the grid on " + what + ".",
+                                                    "", at, "param", ""};
+        i["attribution_" + view + "_" + ax + "_nodes"] = 101;
+        h["attribution_" + view + "_" + ax + "_nodes"] = {"int", "101", "Grid nodes on " + what + ".", "", at,
+                                                          "param", ""};
+    };
+    axis("apparent", "x", "x = eps_app,Be10 / eps_true - 1 (apparent view)");
+    axis("apparent", "y", "y = eps_app,C14 / eps_app,Be10 - 1 (apparent view)");
+    axis("two_isotope", "dbe10", "Be-10 / baseline - 1 (two-isotope view)");
+    axis("two_isotope", "dr1410", "C-14/Be-10 / baseline - 1 (two-isotope view)");
+}
+
+struct AttributionMember
+{
+    std::string run;
+    double full_be10, full_r1410, x_full, y_full;
+};
+
+using AttributionPoints = std::map<int, std::vector<AttributionMember>>;
+
+static AttributionPoints load_attribution_members(const std::string& path)
+{
+    const lsdtt::lsdtt_csv_table t = lsdtt::load_csv_table(path);
+    for (const char* c : {"run", "point_id", "full_Be10_conc", "full_R1410", "x_full", "y_full"})
+        if (!lsdtt::csv_has_column(t, c))
+            throw std::invalid_argument(path + ": missing column " + std::string(c) + " (not an _ensemble_runs.csv?)");
+    AttributionPoints pts;
+    for (const auto& row : t.rows)
+    {
+        double pid = 0.0;
+        if (!parse_whole_double(row.at("point_id"), pid)) throw std::invalid_argument(path + ": bad point_id");
+        pts[static_cast<int>(pid)].push_back({row.at("run"), csv_double(row, "full_Be10_conc", path),
+                                              csv_double(row, "full_R1410", path), csv_double(row, "x_full", path),
+                                              csv_double(row, "y_full", path)});
+    }
+    if (pts.empty()) throw std::invalid_argument(path + " has no rows");
+    return pts;
+}
+
+static int run_attribution(lsdtt::lsdtt_param_parser& pp,
+                           std::map<std::string, float>& ff,
+                           std::map<std::string, int>& ifs,
+                           std::map<std::string, std::string>& sf)
+{
+    using namespace lsdtt::cosmo_storage;
+    struct Spec { std::string name, file; double prior; AttributionPoints pts; };
+    std::vector<Spec> specs;
+    {
+        const std::string list = sf["attribution_ensembles"];
+        if (list == "NULL") throw std::invalid_argument("analysis_mode attribution needs attribution_ensembles");
+        std::stringstream ss(list);
+        std::string item;
+        while (std::getline(ss, item, ';'))
+        {
+            item = lsdtt::csv_trim(item);
+            if (item.empty()) continue;
+            std::vector<std::string> parts;
+            std::stringstream is(item);
+            std::string p;
+            while (std::getline(is, p, ':')) parts.push_back(lsdtt::csv_trim(p));
+            if (parts.size() < 2 || parts.size() > 3 || parts[0].empty() || parts[1].empty())
+                throw std::invalid_argument("attribution_ensembles: each entry is name:file[:prior] (got \"" + item + "\")");
+            for (char c : parts[0])
+                if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'))
+                    throw std::invalid_argument("attribution_ensembles: process names use letters, digits, _ and - (got \"" +
+                                                parts[0] + "\")");
+            double prior = 1.0;
+            if (parts.size() == 3 && !parse_whole_double(parts[2], prior))
+                throw std::invalid_argument("attribution_ensembles: prior of " + parts[0] + " is not a number");
+            for (const auto& s : specs)
+                if (s.name == parts[0]) throw std::invalid_argument("attribution_ensembles: " + parts[0] + " is listed twice");
+            const std::string path = pp.add_read_path_if_needed(parts[1]);
+            std::cout << "Process " << parts[0] << " (prior " << prior << "): " << path << "\n";
+            specs.push_back({parts[0], path, prior, load_attribution_members(path)});
+        }
+        if (specs.empty()) throw std::invalid_argument("attribution_ensembles lists no ensemble");
+    }
+    const auto point_set = [](const AttributionPoints& p) {
+        std::set<int> s;
+        for (const auto& kv : p) s.insert(kv.first);
+        return s;
+    };
+    const std::set<int> points = point_set(specs.front().pts);
+    for (const auto& s : specs)
+        if (point_set(s.pts) != points)
+            throw std::invalid_argument("attribution_ensembles: " + s.name + " and " + specs.front().name +
+                                        " do not carry the same sample points");
+
+    // Baseline of the two-isotope view: mean reference-run Be-10 and R at each point.
+    std::map<int, std::pair<double, double>> baseline;
+    const bool two_isotope = sf["attribution_baseline_fname"] != "NULL";
+    if (two_isotope)
+    {
+        const std::string path = pp.add_read_path_if_needed(sf["attribution_baseline_fname"]);
+        const lsdtt::lsdtt_csv_table t = lsdtt::load_csv_table(path);
+        for (const char* c : {"point_id", "ref_Be10_conc", "ref_R1410"})
+            if (!lsdtt::csv_has_column(t, c))
+                throw std::invalid_argument("attribution_baseline_fname: missing column " + std::string(c));
+        std::map<int, std::array<double, 3>> acc;
+        for (const auto& row : t.rows)
+        {
+            double pid = 0.0;
+            if (!parse_whole_double(row.at("point_id"), pid))
+                throw std::invalid_argument("attribution_baseline_fname: bad point_id");
+            auto& a = acc[static_cast<int>(pid)];
+            a[0] += csv_double(row, "ref_Be10_conc", path);
+            a[1] += csv_double(row, "ref_R1410", path);
+            a[2] += 1.0;
+        }
+        std::set<int> bp;
+        for (const auto& kv : acc)
+        {
+            bp.insert(kv.first);
+            baseline[kv.first] = {kv.second[0] / kv.second[2], kv.second[1] / kv.second[2]};
+        }
+        if (bp != points)
+            throw std::invalid_argument("attribution_baseline_fname does not carry the sample points of the ensembles");
+        std::cout << "Baseline: " << path << "\n";
+    }
+    else
+        std::cout << "No attribution_baseline_fname: the two-isotope view is skipped\n";
+
+    AttributionLimits lim;
+    lim.sigma_be10 = num(ff, "attribution_sigma_be10");
+    lim.sigma_c14 = num(ff, "attribution_sigma_c14");
+    lim.buffer = num(ff, "attribution_buffer");
+    lim.validate();
+
+    struct View { std::string name; AttributionGrid grid; };
+    std::vector<View> views;
+    {
+        const auto grid = [&](const std::string& v, const std::string& a, const std::string& b) {
+            AttributionGrid g;
+            g.a_min = num(ff, ("attribution_" + v + "_min_" + a).c_str());
+            g.a_max = num(ff, ("attribution_" + v + "_max_" + a).c_str());
+            g.n_a = ifs["attribution_" + v + "_" + a + "_nodes"];
+            g.b_min = num(ff, ("attribution_" + v + "_min_" + b).c_str());
+            g.b_max = num(ff, ("attribution_" + v + "_max_" + b).c_str());
+            g.n_b = ifs["attribution_" + v + "_" + b + "_nodes"];
+            return g;
+        };
+        views.push_back({"apparent", grid("apparent", "x", "y")});
+        if (two_isotope) views.push_back({"two_isotope", grid("two_isotope", "dbe10", "dr1410")});
+    }
+    const auto member_ab = [&](const std::string& view, int pid, const AttributionMember& m) {
+        if (view == "apparent") return std::make_pair(m.x_full, m.y_full);
+        const auto& bl = baseline.at(pid);
+        return std::make_pair(m.full_be10 / bl.first - 1.0, m.full_r1410 / bl.second - 1.0);
+    };
+
+    const std::string gpath = pp.make_output_path("_attribution_grid", ".csv");
+    const std::string dpath = pp.make_output_path("_attribution_detectable", ".csv");
+    const std::string mpath = pp.make_output_path("_attribution_members", ".csv");
+    std::ofstream go(gpath), dout(dpath), mo(mpath);
+    go << std::setprecision(17) << "point_id,view,reading,i_a,i_b,o_a,o_b";
+    for (const auto& s : specs) go << ",f_" << s.name << ",posterior_" << s.name;
+    go << ",no_process\n";
+    dout << std::setprecision(17)
+         << "point_id,view,reading,process,prior,n_members,n_excluded,n_detectable,fraction\n";
+    mo << std::setprecision(17) << "point_id,process,view,run,a,b\n";
+    const AttributionReading readings[3] = {AttributionReading::pair, AttributionReading::be10_only,
+                                            AttributionReading::ratio_only};
+    long n_skipped = 0;
+    for (const View& v : views)
+        for (int pid : points)
+        {
+            std::vector<ProcessEnsemble> ens;
+            bool all_finite_member = true;
+            for (const auto& s : specs)
+            {
+                ProcessEnsemble pe;
+                pe.name = s.name;
+                pe.prior = s.prior;
+                bool any = false;
+                for (const auto& m : s.pts.at(pid))
+                {
+                    const auto ab = member_ab(v.name, pid, m);
+                    pe.a.push_back(ab.first);
+                    pe.b.push_back(ab.second);
+                    any = any || (std::isfinite(ab.first) && std::isfinite(ab.second));
+                    mo << pid << "," << s.name << "," << v.name << "," << m.run << "," << ab.first << "," << ab.second
+                       << "\n";
+                }
+                all_finite_member = all_finite_member && any;
+                ens.push_back(std::move(pe));
+            }
+            if (!all_finite_member)
+            {
+                // The attribution refuses an ensemble with no finite member.
+                std::cout << "WARNING: point " << pid << ", " << v.name
+                          << " view: a process has no member with finite a and b; skipped\n";
+                ++n_skipped;
+                continue;
+            }
+            for (AttributionReading rd : readings)
+            {
+                const char* rname = attribution_reading_name(rd);
+                for (const ProcessEnsemble& pe : ens)
+                {
+                    const DetectableFraction df = cosmo_storage_detectable_fraction(pe, lim, rd);
+                    dout << pid << "," << v.name << "," << rname << "," << pe.name << "," << pe.prior << ","
+                         << df.n_members << "," << df.n_excluded << "," << df.n_detectable << "," << df.fraction << "\n";
+                }
+                for (const AttributionGridRow& gr : cosmo_storage_attribute_grid(v.grid, ens, lim, rd))
+                {
+                    go << pid << "," << v.name << "," << rname << "," << gr.i_a << "," << gr.i_b << ","
+                       << gr.result.o_a << "," << gr.result.o_b;
+                    for (const ProcessAttribution& pa : gr.result.processes) go << "," << pa.f << "," << pa.posterior;
+                    go << "," << (gr.result.no_process_produces ? 1 : 0) << "\n";
+                }
+            }
+        }
+    std::cout << "Wrote " << gpath << "\n      " << dpath << "\n      " << mpath << "\n";
+
+    const std::string spath = pp.make_output_path("_attribution_summary", ".csv");
+    std::ofstream so(spath);
+    so << std::setprecision(17) << "quantity,value\n"
+       << "sigma_be10," << lim.sigma_be10 << "\nsigma_c14," << lim.sigma_c14 << "\nbuffer," << lim.buffer
+       << "\nbe10_limit," << lim.be10_limit() << "\nratio_limit," << lim.ratio_limit()
+       << "\napparent_view_limits,PLACEHOLDER (relative concentration limits used as rate limits)"
+       << "\nsample_points," << points.size() << "\npoint_views_skipped," << n_skipped << "\n";
+    for (const auto& s : specs)
+    {
+        std::size_t n = 0;
+        for (const auto& kv : s.pts) n += kv.second.size();
+        so << "prior_" << s.name << "," << s.prior << "\nrows_" << s.name << "," << n << "\n";
+    }
+    if (two_isotope)
+        for (const auto& kv : baseline)
+            so << "baseline_ref_Be10_point_" << kv.first << "," << kv.second.first << "\nbaseline_ref_R1410_point_"
+               << kv.first << "," << kv.second.second << "\n";
+    std::cout << "Wrote " << spath << "\n";
     return 0;
 }
 
@@ -1968,7 +2964,7 @@ int main(int argc, char* argv[])
     // --- Analysis ------------------------------------------------------------
     string_default_map["analysis_mode"] = "detectability";
     help_map["analysis_mode"] = {"string","detectability",
-        "Which analysis to run: detectability, network or grain_history.",
+        "Which analysis to run: detectability, network, ensemble, attribution or grain_history.",
         "detectability = idealised single-site histories (storage, step change, "
         "landslide supply) and whether their effect on Be-10 and on C-14/Be-10 "
         "exceeds the detection limit. network = sand routed through the channel "
@@ -1977,7 +2973,11 @@ int main(int argc, char* argv[])
         "reference, full) give the transit and storage signals at every pixel. "
         "grain_history = Be-10 / Al-26 histories of single sand grains through "
         "burial episodes in a large river (Ben-Israel et al. 2022 SedRes; "
-        "Torres et al. 2017 storage durations), no DEM.",
+        "Torres et al. 2017 storage durations), no DEM. "
+        "ensemble = network mode run repeatedly in this process (seeds, Morris, Sobol or a list "
+        "of parameter sets), one row per run and sample point. "
+        "attribution = from ensembles of network runs, one per process, how likely each "
+        "process is to have produced an observed signal at a sample point.",
         "Analysis", "param", ""};
 
     // --- Production (same names and meanings as lsdtt-cosmo-prediction) ------
@@ -2153,6 +3153,10 @@ int main(int argc, char* argv[])
                                string_default_map, help_map);
     declare_grain_history_parameters(bool_default_map, float_default_map, int_default_map,
                                      string_default_map, help_map);
+    declare_ensemble_parameters(bool_default_map, float_default_map, int_default_map,
+                                string_default_map, help_map);
+    declare_attribution_parameters(bool_default_map, float_default_map, int_default_map,
+                                   string_default_map, help_map);
 
     if (cli_args.help_requested)
     {
@@ -2196,6 +3200,26 @@ int main(int argc, char* argv[])
         return run_record.succeed();
     }
 
+    if (sf["analysis_mode"] == "ensemble" || sf["analysis_mode"] == "attribution")
+    {
+        int rc = 1;
+        try
+        {
+            rc = sf["analysis_mode"] == "ensemble" ? run_ensemble(pp, bf, ff, ifs, sf)
+                                                   : run_attribution(pp, ff, ifs, sf);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: " << e.what() << "\n";
+            return 1;
+        }
+        if (rc != 0) return rc;
+        pp.print_help(help_map, pp.get_write_fname() + "_README", k_status, k_citation);
+        pp.print_parameters();
+        std::cout << "\nlsdtt-cosmo-storage: done.\n";
+        return run_record.succeed();
+    }
+
     if (sf["analysis_mode"] == "grain_history")
     {
         int rc = 1;
@@ -2215,7 +3239,8 @@ int main(int argc, char* argv[])
     try
     {
         if (sf["analysis_mode"] != "detectability")
-            throw std::invalid_argument("analysis_mode must be detectability, network or grain_history (got \"" +
+            throw std::invalid_argument("analysis_mode must be detectability, network, ensemble, attribution or "
+                                        "grain_history (got \"" +
                                         sf["analysis_mode"] + "\")");
 
         // Sites
