@@ -66,6 +66,8 @@ struct ThreeRunParams
     int spin_up_yr = 30000;   // C-14 in well-mixed stores needs ~30 kyr (1/lambda = 8.3 kyr)
     int report_yr = 5000;
     double t_start = 0.0;
+    // Pixels whose flux is recorded every reported year (single-sample model).
+    std::vector<std::int64_t> series_nodes;
 };
 
 struct ThreeRunResult
@@ -75,6 +77,8 @@ struct ThreeRunResult
     std::vector<double> stored_fraction;   // full run, share of bulk through storage
     std::vector<double> bulk_per_year;     // full run, g/yr
     int report_years = 0;
+    // series[run][k][year]: flux leaving series_nodes[k] in each reported year.
+    std::array<std::vector<std::vector<Flux>>, kRuns> series;
 };
 
 // Steps the three networks through spin-up and the reporting window. They
@@ -94,6 +98,17 @@ struct Signals
     std::vector<double> transit_al26_be10, storage_al26_be10;
 };
 Signals compute_signals(const ThreeRunResult& r);
+
+// Single-sample model (review C2, D25). A field sample taken in year y mixes
+// the sand on the bed over a mixing length L upstream; at the virtual
+// velocity v that bed holds the sand that passed in the last w = L / v years.
+// APPROXIMATION: the flux at the sample point stands for the flux along the
+// mixing length. The sample's concentration is the weight-weighted mean of
+// the flux over years [y - w + 1, y]: sum(atoms) / sum(weight). One value per
+// year y >= w - 1 of the series (series.size() - w + 1 values); NaN where the
+// window carries no weight. Throws if w < 1 or w > series.size().
+std::vector<double> single_sample_concentrations(const std::vector<Flux>& series, int window_years,
+                                                 int nuclide);
 
 // Detection limits (as in Stage 0): a nuclide's limit is its relative
 // analytical uncertainty plus the buffer; a ratio's is the two uncertainties

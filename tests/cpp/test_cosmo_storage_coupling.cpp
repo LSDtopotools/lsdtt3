@@ -122,6 +122,7 @@ int write_fixture(const std::string& dir)
          "report_window_yr: 200\n"
          "sample_points_fname: cstore_points.csv\n"
          "sample_snap_max_search_radius_pixels: 10\n"
+         "single_sample_mixing_lengths_metres: 130,26000\n"
          "write_output_format: gtiff\n";
     std::ofstream s2(dir + "/cstore_lw.param");
     s2 << "read_path: " << dir << "/\nread_fname: cstore_dem.tif\nwrite_path: " << dir
@@ -201,8 +202,87 @@ int write_fixture(const std::string& dir)
         ev << "year,latitude,longitude,volume_m3,event_type\n100," << ll.latitude << "," << ll.longitude
            << ",500,landslide\n";
     }
+    // grain_history (no DEM): Po samples of Ben-Israel et al. (2022), as in
+    // SedRes's BeAlResTime_father.m; and a forward run with Torres durations.
+    {
+        std::ofstream gs(dir + "/cgh_samples.csv");
+        gs << "sample_name,be10_atoms_g,be10_uncertainty_atoms_g,al26_atoms_g,al26_uncertainty_atoms_g\n"
+              "P1,33000,1600,202000,21000\nP3-1,36600,1900,236000,27000\nP6-2,29800,2500,174000,21000\n";
+        std::ofstream g1(dir + "/cgh_sedres.param");
+        g1 << "read_path: " << dir << "/\nwrite_path: " << dir << "/\nwrite_fname: cgh_sedres\n"
+              "analysis_mode: grain_history\n"
+              "grain_history_mode: sedres_match\n"
+              "grain_samples_fname: cgh_samples.csv\n"
+              "grain_site_latitude_degrees: 45\n"
+              "grain_site_elevation_metres: 50\n"
+              "grain_mean_depth_metres: 6\n"
+              "grain_duration_yr: 20\n"
+              "n_grains: 200\n";
+        std::ofstream g2(dir + "/cgh_forward.param");
+        g2 << "read_path: " << dir << "/\nwrite_path: " << dir << "/\nwrite_fname: cgh_forward\n"
+              "analysis_mode: grain_history\n"
+              "grain_history_mode: forward\n"
+              "grain_duration_distribution: tempered_pareto\n"
+              "torres_t_cut_yr: 350\n"
+              "grain_n_episodes: 5\n"
+              "grain_mean_depth_metres: 6\n"
+              "grain_initial_be10_atoms_g: 20000\n"
+              "grain_initial_al26_atoms_g: 135000\n"
+              "n_grains: 500\n";
+    }
     std::cout << "wrote the coupling fixture in " << dir << "\n";
     return 0;
+}
+
+// grain_history CLI outputs (smoke_cosmo_storage_grain_history_*).
+int compare_grain_history(const std::string& dir)
+{
+    auto table = [](const std::string& path) {
+        std::ifstream in(path);
+        std::string l, h;
+        std::getline(in, h);
+        std::vector<std::map<std::string, std::string>> rows;
+        while (std::getline(in, l))
+        {
+            std::stringstream ss(l), hs(h);
+            std::string c, n;
+            std::map<std::string, std::string> row;
+            while (std::getline(ss, c, ',') && std::getline(hs, n, ',')) row[n] = c;
+            rows.push_back(row);
+        }
+        return rows;
+    };
+    const auto sum = table(dir + "/cgh_sedres_grain_history_summary.csv");
+    const auto grains = table(dir + "/cgh_sedres_grain_history_grains.csv");
+    check(sum.size() == 3, "sedres_match: a summary row per sample");
+    check(grains.size() == 600, "sedres_match: a row per grain (3 x 200)");
+    bool ordered = true, inh = true;
+    for (const auto& r : sum)
+    {
+        const double sp = std::stod(r.at("success_percent"));
+        const double f = std::stod(r.at("first_match_median_yr")), m = std::stod(r.at("residence_median_yr")),
+                     l = std::stod(r.at("last_match_median_yr"));
+        ordered = ordered && sp >= 0.0 && sp <= 100.0 && (sp == 0.0 || (f == m && f <= l && f > 0.0));
+        // SedRes rule: max inherited Be-10 = min(Be - unc) = 29800 - 2500.
+        inh = inh && std::fabs(std::stod(r.at("max_inherited_be10_atoms_g")) - 27300.0) < 1e-6;
+    }
+    check(ordered, "sedres_match: success in [0, 100] %, residence median = first-match median <= last");
+    check(inh, "sedres_match: maximum inherited Be-10 = min over samples of (Be-10 - uncertainty)");
+    bool grain_ok = true;
+    for (const auto& g : grains)
+        if (g.at("success") == "1")
+            grain_ok = grain_ok && std::stod(g.at("residence_yr")) == std::stod(g.at("t_first_yr"));
+    check(grain_ok, "sedres_match: each grain's residence = its first match (default)");
+
+    const auto fg = table(dir + "/cgh_forward_grain_history_grains.csv");
+    check(fg.size() == 500, "forward: a row per grain");
+    bool fw = true;
+    for (const auto& g : fg)
+        fw = fw && std::stod(g.at("transit_yr")) > 0.0 && std::stod(g.at("be10_atoms_g")) > 0.0 &&
+             std::stod(g.at("al26_atoms_g")) > 0.0;
+    check(fw, "forward: transit times and concentrations positive");
+    std::cout << g_checks << " checks, " << g_failures << " failures\n";
+    return g_failures == 0 ? 0 : 1;
 }
 
 lsdtt_raster_cpu read(const std::string& path)
@@ -274,6 +354,64 @@ int compare(const std::string& dir)
                 finite = finite && std::isfinite(std::stod(cell)) && std::stod(cell) > 0.0;
     }
     check(finite, "apparent erosion rates finite and positive in every run");
+
+    // Single-sample model (Phase 4). Mixing lengths 130 m and 26 000 m at the
+    // default 130 m/yr give windows of 1 yr and 200 yr = the report window. A
+    // window as long as the report window gives one sample, and it must equal
+    // the reported mean concentration (the same sum); a 1-yr window gives one
+    // sample per year.
+    {
+        auto table = [](const std::string& path) {
+            std::ifstream in(path);
+            std::string l, h;
+            std::getline(in, h);
+            std::vector<std::map<std::string, std::string>> rows;
+            while (std::getline(in, l))
+            {
+                std::stringstream ss(l), hs(h);
+                std::string c, n;
+                std::map<std::string, std::string> row;
+                while (std::getline(ss, c, ',') && std::getline(hs, n, ',')) row[n] = c;
+                rows.push_back(row);
+            }
+            return rows;
+        };
+        const auto ss = table(dir + "/cstore_storage_single_samples.csv");
+        const auto sm = table(dir + "/cstore_storage_samples.csv");
+        check(ss.size() == 6, "single samples: outlet + 2 points x 2 mixing lengths = 6 rows (" +
+                              std::to_string(ss.size()) + ")");
+        double worst = 0.0;
+        bool counts = true, ens = true;
+        for (const auto& row : ss)
+        {
+            const int w = std::stoi(row.at("window_yr"));
+            const long n = std::stol(row.at("n_samples"));
+            if (w == 200)
+            {
+                counts = counts && n == 1;
+                for (const char* a : {"Be10", "R1410"})
+                {
+                    const std::string med = std::string(a) + "_median";
+                    const std::string full = a == std::string("Be10") ? "full_Be10_conc" : "full_R1410";
+                    const double x = std::stod(row.at(med)), y = std::stod(row.at(full));
+                    worst = std::max(worst, std::fabs(x - y) / std::fabs(y));
+                }
+            }
+            else
+                counts = counts && w == 1 && n == 200;
+            // A sample point's ensemble value is the samples file's.
+            const int pid = std::stoi(row.at("point_id"));
+            if (pid >= 0)
+                for (const auto& srow : sm)
+                    if (std::stoi(srow.at("point_id")) == pid)
+                        ens = ens && std::fabs(std::stod(srow.at("full_Be10_conc")) - std::stod(row.at("full_Be10_conc")))
+                                     <= 1e-9 * std::fabs(std::stod(row.at("full_Be10_conc")));
+        }
+        std::cout << "single samples: worst rel (report-window sample vs reported mean) " << worst << "\n";
+        check(counts, "single samples: 1 sample for the 200-yr window, 200 for the 1-yr window");
+        check(worst < 1e-12, "single samples: a report-window sample equals the reported mean (Be-10, C-14/Be-10)");
+        check(ens, "single samples: ensemble concentrations match the samples file");
+    }
 
     // Hollow run.
     {
@@ -441,6 +579,7 @@ int main(int argc, char* argv[])
         const std::string mode = argv[1], dir = argv[2];
         if (mode == "--write-fixture") return write_fixture(dir);
         if (mode == "--compare") return compare(dir);
+        if (mode == "--compare-grain-history") return compare_grain_history(dir);
     }
     catch (const std::exception& e)
     {

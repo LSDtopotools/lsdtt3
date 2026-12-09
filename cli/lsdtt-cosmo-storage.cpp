@@ -64,6 +64,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -75,6 +76,7 @@
 #include <vector>
 
 #include "../src/core/lsdtt_common_parameters.hpp"
+#include "../src/core/lsdtt_csv_table.hpp"
 #include "../src/core/lsdtt_data_loader.hpp"
 #include "../src/core/lsdtt_exe_path.hpp"
 #include "../src/core/lsdtt_flow_base.hpp"
@@ -88,6 +90,7 @@
 #include "../src/cpu/lsdtt_cosmo_storage_benda_dunne_routing_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_detectability_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_event_fill_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_grain_history_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_hollow_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_network_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_reach_capacity_cpu.hpp"
@@ -100,6 +103,8 @@
 #include "../src/cpu/lsdtt_raster_flow_preprocessing_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_nodata_filling_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_surface_metrics_cpu.hpp"
+#include "../src/utils/lsdtt_random.hpp"
+#include "../src/utils/lsdtt_statistics.hpp"
 
 static const std::string k_status    = "experimental";
 static const std::string k_citation  = lsdtt::lsdtt3_citation_url();
@@ -592,6 +597,21 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
     i["sample_snap_max_search_radius_pixels"] = 3;
     h["sample_snap_max_search_radius_pixels"] = {"int", "3",
         "Maximum search radius (pixels) when snapping samples to the channel.", "", run, "param", ""};
+    s["single_sample_mixing_lengths_metres"] = "100,1000,10000";
+    h["single_sample_mixing_lengths_metres"] = {"string", "100,1000,10000",
+        "Comma-separated mixing lengths (m) for the single-sample model; NULL: off.",
+        "Network mode. Output file: <stem>_storage_single_samples.csv. A field "
+        "sample taken in year y mixes the bed over a mixing length L upstream, "
+        "which at virtual_velocity_m_yr holds the sand of the last w = L / v "
+        "years (rounded, at least 1, at most report_window_yr). Its "
+        "concentration is the mean of the flux at the sample point over those "
+        "years (APPROXIMATION: the flux at the point stands for the flux along "
+        "L). One sample per reported year from year w on; the file gives their "
+        "spread, their storage signal against the reference run's mean, and "
+        "how often that signal exceeds the detection limit, at the network "
+        "outlet (point_id -1) and every snapped sample point. L is a reach "
+        "length with no basis yet, so it is swept (D25); the default sweep, "
+        "100 m to 10 km, is about 1 to 80 yr at 130 m/yr.", out, "param", ""};
 
     // Outputs
     s["write_output_format"] = "cog";
@@ -1066,6 +1086,45 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     }
     CompositeStorageModel full(chain);
 
+    // Sample points are snapped before the run so the single-sample model
+    // can record their yearly fluxes.
+    std::vector<std::int64_t> sample_nodes;
+    std::vector<int> sample_ids;
+    std::size_t n_sample_points = 0;
+    if (sf["sample_points_fname"] != "NULL")
+    {
+        const std::string pts_path = pp.add_read_path_if_needed(sf["sample_points_fname"]);
+        std::vector<lsdtt_input_point> pts = load_csv_latitude_longitude_points_in_raster_crs(pts_path, meta);
+        n_sample_points = pts.size();
+        lsdtt_square_snap_options so;
+        so.contributing_pixels_threshold = static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
+        so.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
+        so.min_search_radius_pixels = 1;
+        for (const auto& pt : pts)
+        {
+            if (pt.status != lsdtt_point_input_status::success) continue;
+            const lsdtt_snap_result sn =
+                snap_pixel_to_contributing_pixels_threshold_expanding_square(flow, pt.row, pt.col, so);
+            if (sn.status != lsdtt_snap_status::success) continue;
+            sample_nodes.push_back(sn.snapped_flat);
+            sample_ids.push_back(pt.point_id);
+        }
+    }
+    std::vector<double> mixing_lengths;
+    if (sf["single_sample_mixing_lengths_metres"] != "NULL")
+    {
+        mixing_lengths = pp.parse_double_vector("single_sample_mixing_lengths_metres");
+        for (double L : mixing_lengths)
+            if (!(L > 0.0)) throw std::invalid_argument("single_sample_mixing_lengths_metres must be > 0");
+        // Series at the network outlet (largest drainage area on the channel)
+        // and at every snapped sample point.
+        std::int64_t outlet = -1;
+        for (std::int64_t k : full_net.channel_order())
+            if (outlet < 0 || area[static_cast<std::size_t>(k)] > area[static_cast<std::size_t>(outlet)]) outlet = k;
+        tp.series_nodes.push_back(outlet);
+        for (std::int64_t k : sample_nodes) tp.series_nodes.push_back(k);
+    }
+
     std::cout << "Running " << tp.spin_up_yr << " spin-up + " << tp.report_yr
               << " reported years (instantaneous, reference, full: " << model_name
               << (hm ? " + hollows" : "") << ")...\n";
@@ -1369,23 +1428,8 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     // ---- samples ----------------------------------------------------------------
     if (sf["sample_points_fname"] != "NULL")
     {
-        const std::string pts_path = pp.add_read_path_if_needed(sf["sample_points_fname"]);
-        std::vector<lsdtt_input_point> pts = load_csv_latitude_longitude_points_in_raster_crs(pts_path, meta);
-        lsdtt_square_snap_options so;
-        so.contributing_pixels_threshold = static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
-        so.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
-        so.min_search_radius_pixels = 1;
-        std::vector<std::int64_t> nodes;
-        std::vector<int> ids;
-        for (const auto& pt : pts)
-        {
-            if (pt.status != lsdtt_point_input_status::success) continue;
-            const lsdtt_snap_result sn =
-                snap_pixel_to_contributing_pixels_threshold_expanding_square(flow, pt.row, pt.col, so);
-            if (sn.status != lsdtt_snap_status::success) continue;
-            nodes.push_back(sn.snapped_flat);
-            ids.push_back(pt.point_id);
-        }
+        const std::vector<std::int64_t>& nodes = sample_nodes;
+        const std::vector<int>& ids = sample_ids;
         InversionInputs inv;
         inv.muon_scheme = sf["muon_scheme"];
         inv.production = {&site_be.production(), nullptr, &site_c.production()};
@@ -1415,7 +1459,63 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
                   << res[i].eff_erate[run][2] * to_mm_kyr;
             o << "\n";
         }
-        std::cout << "Wrote " << path << " (" << res.size() << " of " << pts.size() << " points snapped)\n";
+        std::cout << "Wrote " << path << " (" << res.size() << " of " << n_sample_points << " points snapped)\n";
+    }
+
+    // ---- single samples ---------------------------------------------------------
+    if (!mixing_lengths.empty())
+    {
+        const double v = num(ff, "virtual_velocity_m_yr");
+        const std::string path = pp.make_output_path("_storage_single_samples", ".csv");
+        std::ofstream o(path);
+        o << std::setprecision(10)
+          << "point_id,row,col,mixing_length_m,window_yr,n_samples,"
+             "full_Be10_conc,reference_Be10_conc,Be10_p05,Be10_median,Be10_p95,"
+             "storage_Be10_p05,storage_Be10_median,storage_Be10_p95,frac_storage_Be10_above_limit,"
+             "full_R1410,reference_R1410,R1410_p05,R1410_median,R1410_p95,"
+             "storage_R1410_p05,storage_R1410_median,storage_R1410_p95,frac_storage_R1410_above_limit\n";
+        auto q = [](const std::vector<double>& x, double qq) {
+            std::vector<double> f;
+            for (double y : x) if (std::isfinite(y)) f.push_back(y);
+            return f.empty() ? std::nan("") : lsdtt::compute_quantile_interpolated_in_place(f, qq);
+        };
+        auto frac_above = [](const std::vector<double>& x, double lim_) {
+            std::size_t n = 0, a = 0;
+            for (double y : x) if (std::isfinite(y)) { ++n; if (std::fabs(y) > lim_) ++a; }
+            return n ? static_cast<double>(a) / n : std::nan("");
+        };
+        for (std::size_t k = 0; k < tp.series_nodes.size(); ++k)
+        {
+            const std::int64_t node = tp.series_nodes[k];
+            const int pid = k == 0 ? -1 : sample_ids[k - 1];
+            const double be_ref = r.conc[kReference][0][static_cast<std::size_t>(node)];
+            const double c_ref = r.conc[kReference][2][static_cast<std::size_t>(node)];
+            const double R_ref = be_ref > 0.0 ? c_ref / be_ref : std::nan("");
+            const double be_full = r.conc[kFull][0][static_cast<std::size_t>(node)];
+            const double R_full = be_full > 0.0 ? r.conc[kFull][2][static_cast<std::size_t>(node)] / be_full : std::nan("");
+            for (double L : mixing_lengths)
+            {
+                int w = static_cast<int>(std::lround(L / v));
+                w = std::max(1, std::min(w, tp.report_yr));
+                const auto be = single_sample_concentrations(r.series[kFull][k], w, 0);
+                const auto c = single_sample_concentrations(r.series[kFull][k], w, 2);
+                std::vector<double> R(be.size()), sb(be.size()), sR(be.size());
+                for (std::size_t y = 0; y < be.size(); ++y)
+                {
+                    R[y] = be[y] > 0.0 ? c[y] / be[y] : std::nan("");
+                    sb[y] = be_ref > 0.0 ? be[y] / be_ref - 1.0 : std::nan("");
+                    sR[y] = R_ref > 0.0 ? R[y] / R_ref - 1.0 : std::nan("");
+                }
+                o << pid << "," << node / meta.n_cols << "," << node % meta.n_cols << "," << L << "," << w << ","
+                  << be.size() << "," << be_full << "," << be_ref << "," << q(be, 0.05) << "," << q(be, 0.5) << ","
+                  << q(be, 0.95) << "," << q(sb, 0.05) << "," << q(sb, 0.5) << "," << q(sb, 0.95) << ","
+                  << frac_above(sb, lim.be10()) << "," << R_full << "," << R_ref << "," << q(R, 0.05) << ","
+                  << q(R, 0.5) << "," << q(R, 0.95) << "," << q(sR, 0.05) << "," << q(sR, 0.5) << ","
+                  << q(sR, 0.95) << "," << frac_above(sR, lim.c14_be10()) << "\n";
+            }
+        }
+        std::cout << "Wrote " << path << " (" << tp.series_nodes.size() << " points x " << mixing_lengths.size()
+                  << " mixing lengths)\n";
     }
 
     // ---- summary ----------------------------------------------------------------
@@ -1540,6 +1640,315 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
     return 0;
 }
 
+// -----------------------------------------------------------------------------
+// analysis_mode: grain_history
+// -----------------------------------------------------------------------------
+static void declare_grain_history_parameters(std::map<std::string, bool>& b,
+                                             std::map<std::string, float>& f,
+                                             std::map<std::string, int>& i,
+                                             std::map<std::string, std::string>& s,
+                                             lsdtt::lsdtt_help_registry& h)
+{
+    const std::string g = "Grain history", tg = "Grain history: Torres durations";
+    s["grain_history_mode"] = "sedres_match";
+    h["grain_history_mode"] = {"string", "sedres_match",
+        "sedres_match or forward.",
+        "sedres_match = Ben-Israel et al. (2022) SedRes: each grain is followed "
+        "through burial episodes until its Be-10 and Al-26 both match a sample "
+        "(residence time: grain_residence_time). "
+        "forward = grains start at given concentrations and go through "
+        "grain_n_episodes episodes; their transit times and concentrations are "
+        "written.", g, "param", ""};
+    s["grain_samples_fname"] = "NULL";
+    h["grain_samples_fname"] = {"string", "NULL",
+        "CSV of samples for sedres_match, relative to read_path.",
+        "Columns sample_name, be10_atoms_g, be10_uncertainty_atoms_g, al26_atoms_g, "
+        "al26_uncertainty_atoms_g (1 sigma).", g, "param", ""};
+    f["grain_site_latitude_degrees"] = 45.0f;
+    h["grain_site_latitude_degrees"] = {"float", "45",
+        "Mean latitude of the river, for production.",
+        "Production is Stone (2000) scaling as SedRes's Stone2000.m does it (latitude "
+        "rounded to the nearest 10 degrees picks the coefficients; |latitude| is "
+        "used), with the SedRes sea-level high-latitude rates.", g, "param", ""};
+    f["grain_site_elevation_metres"] = 50.0f;
+    h["grain_site_elevation_metres"] = {"float", "50",
+        "Mean elevation of the river (m), for production.", "", g, "param", ""};
+    s["grain_depth_distribution"] = "exponential";
+    h["grain_depth_distribution"] = {"string", "exponential",
+        "exponential or uniform: burial depth of each episode.",
+        "exponential has mean grain_mean_depth_metres; with grain_residence_time "
+        "first_match it reproduces Ben-Israel et al. (2022) Table 1. uniform draws "
+        "on [0, 2 grain_mean_depth_metres] (SedRes HdistType 2, the setting in "
+        "BeAlResTime_father.m and the paper's text, which gives medians 1.2-2x "
+        "the published ones).", g, "param", ""};
+    s["grain_residence_time"] = "first_match";
+    h["grain_residence_time"] = {"string", "first_match",
+        "first_match or midpoint: a matched grain's residence time.",
+        "first_match = the first time both nuclides match (reproduces Ben-Israel "
+        "et al. 2022 Table 1). midpoint = midpoint of the first and last "
+        "matching times (the paper's Section 2.3.2 text).", g, "param", ""};
+    f["grain_mean_depth_metres"] = 10.0f;
+    h["grain_mean_depth_metres"] = {"float", "10",
+        "Mean burial depth of an episode (m).", "", g, "param", ""};
+    s["grain_duration_distribution"] = "exponential";
+    h["grain_duration_distribution"] = {"string", "exponential",
+        "exponential, uniform or tempered_pareto: duration of each episode.",
+        "exponential has mean grain_duration_yr (SedRes TdistType 1, rounded to "
+        "whole years when grain_round_durations); uniform draws on [0, "
+        "grain_duration_yr]; tempered_pareto is Torres et al. (2017) Eq. 14 "
+        "scaled by T_cut (a HYBRID with SedRes depths).", g, "param", ""};
+    f["grain_duration_yr"] = 20.0f;
+    h["grain_duration_yr"] = {"float", "20",
+        "Mean (exponential) or maximum (uniform) episode duration (yr).", "", g, "param", ""};
+    b["grain_round_durations"] = true;
+    h["grain_round_durations"] = {"bool", "true",
+        "Round exponential durations to whole years, as SedRes does.", "", g, "param", ""};
+    i["n_grains"] = 1000;
+    h["n_grains"] = {"int", "1000",
+        "Grains per sample (sedres_match) or in total (forward).",
+        "Ben-Israel et al. (2022) used 1000.", g, "param", ""};
+    f["grain_max_time_yr"] = 1.0e6f;
+    h["grain_max_time_yr"] = {"float", "1e6",
+        "sedres_match: a grain is followed for at most this long (yr).", "", g, "param", ""};
+    i["grain_max_steps"] = 1000000;
+    h["grain_max_steps"] = {"int", "1000000",
+        "sedres_match: at most this many episodes per grain.", "", g, "param", ""};
+    f["grain_max_inherited_be10_atoms_g"] = -1.0f;
+    h["grain_max_inherited_be10_atoms_g"] = {"float", "-1",
+        "sedres_match: inherited Be-10 is drawn on [0, this] (atoms/g).",
+        "Negative: the SedRes rule, min over the samples of (Be-10 - its "
+        "uncertainty). Inherited Al-26 is 6.75 x Be-10.", g, "param", ""};
+    i["grain_n_episodes"] = 0;
+    h["grain_n_episodes"] = {"int", "0",
+        "forward: episodes per grain.",
+        "0: Torres et al. (2017) n_x = nearest integer of torres_channel_length_metres "
+        "/ x_tran with x_tran = Q_s / (E_L h) (Eq. 4), at least 1.", g, "param", ""};
+    f["grain_initial_be10_atoms_g"] = 0.0f;
+    h["grain_initial_be10_atoms_g"] = {"float", "0",
+        "forward: Be-10 of every grain at the start (atoms/g).", "", g, "param", ""};
+    f["grain_initial_al26_atoms_g"] = 0.0f;
+    h["grain_initial_al26_atoms_g"] = {"float", "0",
+        "forward: Al-26 of every grain at the start (atoms/g).", "", g, "param", ""};
+    b["write_grain_histories_csv"] = true;
+    h["write_grain_histories_csv"] = {"bool", "true",
+        "Output file: <stem>_grain_history_grains.csv, one row per grain.", "", g, "output", ""};
+
+    f["torres_gamma"] = 1.2f;
+    h["torres_gamma"] = {"float", "1.2", "Torres et al. (2017) Eq. 14 scale gamma.",
+        "Their fit to meandering-model storage durations (Fig. 3a).", tg, "param", ""};
+    f["torres_alpha"] = 0.8f;
+    h["torres_alpha"] = {"float", "0.8", "Torres et al. (2017) Eq. 14 tail index alpha.", "", tg, "param", ""};
+    f["torres_beta"] = 120.0f;
+    h["torres_beta"] = {"float", "120", "Torres et al. (2017) Eq. 14 tempering beta (units of T_cut).",
+        "", tg, "param", ""};
+    f["torres_t_cut_yr"] = 0.0f;
+    h["torres_t_cut_yr"] = {"float", "0",
+        "Cutoff time T_cut (yr) scaling the tempered Pareto.",
+        "0: T_cut = torres_c1 x torres_channel_width_metres / "
+        "torres_max_lateral_migration_m_yr (Eq. 3). Torres et al.'s meandering "
+        "model had T_cut = 350 yr.", tg, "param", ""};
+    f["torres_c1"] = 13.6f;
+    h["torres_c1"] = {"float", "13.6", "Torres et al. (2017) Eq. 3 constant c1 (13.6 +- 3.3).", "", tg, "param", ""};
+    f["torres_channel_width_metres"] = 0.0f;
+    h["torres_channel_width_metres"] = {"float", "0", "Channel width w (m), Eq. 3.", "", tg, "param", ""};
+    f["torres_max_lateral_migration_m_yr"] = 0.0f;
+    h["torres_max_lateral_migration_m_yr"] = {"float", "0",
+        "Maximum lateral migration rate E_L,max (m/yr), Eq. 3.", "", tg, "param", ""};
+    f["torres_channel_length_metres"] = 0.0f;
+    h["torres_channel_length_metres"] = {"float", "0", "Channel length L (m) for n_x.", "", tg, "param", ""};
+    f["torres_sediment_flux_m3_yr"] = 0.0f;
+    h["torres_sediment_flux_m3_yr"] = {"float", "0", "Volumetric sediment flux Q_s (m^3/yr), Eq. 4.", "", tg, "param", ""};
+    f["torres_mean_lateral_migration_m_yr"] = 0.0f;
+    h["torres_mean_lateral_migration_m_yr"] = {"float", "0", "Mean lateral migration rate E_L (m/yr), Eq. 4.", "", tg, "param", ""};
+    f["torres_channel_depth_metres"] = 0.0f;
+    h["torres_channel_depth_metres"] = {"float", "0", "Channel depth h (m), Eq. 4.", "", tg, "param", ""};
+}
+
+static double quantile_of(std::vector<double> v, double q)
+{
+    if (v.empty()) return std::numeric_limits<double>::quiet_NaN();
+    return lsdtt::compute_quantile_interpolated_in_place(v, q);
+}
+
+static int run_grain_history(lsdtt::lsdtt_param_parser& pp, std::map<std::string, bool>& bf,
+                             std::map<std::string, float>& ff, std::map<std::string, int>& ifs,
+                             std::map<std::string, std::string>& sf)
+{
+    using namespace lsdtt::cosmo_storage;
+    const std::string mode = sf["grain_history_mode"];
+    if (mode != "sedres_match" && mode != "forward")
+        throw std::invalid_argument("grain_history_mode must be sedres_match or forward");
+    GrainHistoryParams gp;
+    const std::string dd = sf["grain_depth_distribution"], td = sf["grain_duration_distribution"];
+    if (dd != "uniform" && dd != "exponential")
+        throw std::invalid_argument("grain_depth_distribution must be uniform or exponential");
+    if (td != "exponential" && td != "uniform" && td != "tempered_pareto")
+        throw std::invalid_argument("grain_duration_distribution must be exponential, uniform or tempered_pareto");
+    gp.depth_distribution = dd == "uniform" ? GrainDepthDistribution::uniform : GrainDepthDistribution::exponential;
+    gp.depth_m = ff["grain_mean_depth_metres"];
+    gp.duration_distribution = td == "exponential" ? GrainDurationDistribution::exponential
+                             : td == "uniform"     ? GrainDurationDistribution::uniform
+                                                   : GrainDurationDistribution::tempered_pareto;
+    gp.duration_yr = ff["grain_duration_yr"];
+    gp.round_durations = bf["grain_round_durations"];
+    gp.tempered_pareto = {ff["torres_gamma"], ff["torres_alpha"], ff["torres_beta"]};
+    double t_cut = ff["torres_t_cut_yr"];
+    if (gp.duration_distribution == GrainDurationDistribution::tempered_pareto && !(t_cut > 0.0))
+        t_cut = torres_t_cut_yr(ff["torres_c1"], ff["torres_channel_width_metres"],
+                                ff["torres_max_lateral_migration_m_yr"]);
+    gp.t_cut_yr = t_cut > 0.0 ? t_cut : 350.0;
+    const double lat = ff["grain_site_latitude_degrees"], elev = ff["grain_site_elevation_metres"];
+    gp.production = sedres_production(elev, lat);
+    gp.validate();
+    const int n_grains = ifs["n_grains"];
+    if (n_grains < 1) throw std::invalid_argument("n_grains must be >= 1");
+    const std::uint64_t seed = static_cast<std::uint64_t>(ifs["random_seed"]);
+    const double Pbe = gp.production.nuclide[0].P_sp + gp.production.nuclide[0].P_mu;
+    const double Pal = gp.production.nuclide[1].P_sp + gp.production.nuclide[1].P_mu;
+    std::cout << "grain_history (" << mode << "): surface production Be-10 " << Pbe << ", Al-26 " << Pal
+              << " atoms/g/yr at " << lat << " deg, " << elev << " m\n";
+    if (gp.duration_distribution == GrainDurationDistribution::tempered_pareto)
+        std::cout << "  Torres tempered-Pareto durations (HYBRID with SedRes depths), T_cut " << gp.t_cut_yr << " yr\n";
+    const bool write_grains = bf["write_grain_histories_csv"];
+    const auto t0 = std::chrono::steady_clock::now();
+
+    if (mode == "sedres_match")
+    {
+        if (sf["grain_samples_fname"] == "NULL")
+            throw std::invalid_argument("grain_history_mode sedres_match needs grain_samples_fname");
+        const lsdtt::lsdtt_csv_table t = lsdtt::load_csv_table(pp.add_read_path_if_needed(sf["grain_samples_fname"]));
+        for (const char* c : {"sample_name", "be10_atoms_g", "be10_uncertainty_atoms_g", "al26_atoms_g",
+                              "al26_uncertainty_atoms_g"})
+            if (!lsdtt::csv_has_column(t, c))
+                throw std::invalid_argument(std::string("grain_samples_fname: missing column ") + c);
+        std::vector<std::string> names;
+        std::vector<GrainObservation> obs;
+        for (const auto& r : t.rows)
+        {
+            GrainObservation o;
+            o.conc = {std::stod(r.at("be10_atoms_g")), std::stod(r.at("al26_atoms_g"))};
+            o.unc = {std::stod(r.at("be10_uncertainty_atoms_g")), std::stod(r.at("al26_uncertainty_atoms_g"))};
+            if (!(o.conc[0] > 0.0) || !(o.conc[1] > 0.0) || !(o.unc[0] >= 0.0) || !(o.unc[1] >= 0.0))
+                throw std::invalid_argument("grain_samples_fname: concentrations must be > 0 and uncertainties >= 0");
+            names.push_back(r.at("sample_name"));
+            obs.push_back(o);
+        }
+        if (obs.empty()) throw std::invalid_argument("grain_samples_fname has no samples");
+        SedResMatchParams mp;
+        if (sf["grain_residence_time"] != "first_match" && sf["grain_residence_time"] != "midpoint")
+            throw std::invalid_argument("grain_residence_time must be first_match or midpoint");
+        mp.residence = sf["grain_residence_time"] == "first_match" ? SedResResidence::first_match
+                                                                   : SedResResidence::midpoint;
+        mp.max_steps = ifs["grain_max_steps"];
+        mp.max_time_yr = ff["grain_max_time_yr"];
+        mp.max_inherited_be10 = ff["grain_max_inherited_be10_atoms_g"];
+        if (mp.max_inherited_be10 < 0.0)
+        {
+            double m = std::numeric_limits<double>::infinity();
+            for (const auto& o : obs) m = std::min(m, o.conc[0] - o.unc[0]);
+            mp.max_inherited_be10 = std::max(0.0, m);
+        }
+        std::ofstream gfile;
+        if (write_grains)
+        {
+            gfile.open(pp.make_output_path("_grain_history_grains", ".csv"));
+            gfile << std::setprecision(10)
+                  << "sample_name,grain,success,t_first_yr,t_last_yr,residence_yr,inherited_be10_atoms_g,episodes\n";
+        }
+        const std::string sp = pp.make_output_path("_grain_history_summary", ".csv");
+        std::ofstream so(sp);
+        so << std::setprecision(10)
+           << "sample_name,be10_atoms_g,be10_uncertainty_atoms_g,al26_atoms_g,al26_uncertainty_atoms_g,"
+              "n_grains,n_success,success_percent,residence_median_yr,residence_p25_yr,residence_p75_yr,"
+              "residence_min_yr,residence_max_yr,first_match_median_yr,last_match_median_yr,"
+              "max_inherited_be10_atoms_g,p_surface_be10,p_surface_al26\n";
+        for (std::size_t j = 0; j < obs.size(); ++j)
+        {
+            GrainEpisodeSampler smp(gp, lsdtt::random::splitmix64(seed + 0x9E3779B97F4A7C15ULL * (j + 1)));
+            std::vector<double> res, first, last;
+            for (int k = 0; k < n_grains; ++k)
+            {
+                const GrainMatch m = sedres_match_grain(obs[j], mp, smp);
+                if (m.success)
+                {
+                    res.push_back(m.residence_yr);
+                    first.push_back(m.t_first_yr);
+                    last.push_back(m.t_last_yr);
+                }
+                if (write_grains)
+                    gfile << names[j] << "," << k << "," << (m.success ? 1 : 0) << ","
+                          << (m.success ? m.t_first_yr : std::nan("")) << ","
+                          << (m.success ? m.t_last_yr : std::nan("")) << ","
+                          << (m.success ? m.residence_yr : std::nan("")) << "," << m.inherited_be10 << ","
+                          << m.episodes << "\n";
+            }
+            double mn = std::numeric_limits<double>::quiet_NaN(), mx = mn;
+            if (!res.empty())
+            {
+                mn = *std::min_element(res.begin(), res.end());
+                mx = *std::max_element(res.begin(), res.end());
+            }
+            so << names[j] << "," << obs[j].conc[0] << "," << obs[j].unc[0] << "," << obs[j].conc[1] << ","
+               << obs[j].unc[1] << "," << n_grains << "," << res.size() << ","
+               << 100.0 * static_cast<double>(res.size()) / n_grains << "," << quantile_of(res, 0.5) << ","
+               << quantile_of(res, 0.25) << "," << quantile_of(res, 0.75) << "," << mn << "," << mx << ","
+               << quantile_of(first, 0.5) << "," << quantile_of(last, 0.5) << "," << mp.max_inherited_be10 << "," << Pbe << "," << Pal << "\n";
+            std::cout << "  " << names[j] << ": " << res.size() << " of " << n_grains
+                      << " grains matched, median residence " << quantile_of(res, 0.5) << " yr\n";
+        }
+        std::cout << "Wrote " << sp << "\n";
+    }
+    else
+    {
+        int n_ep = ifs["grain_n_episodes"];
+        if (n_ep <= 0)
+            n_ep = torres_n_events(ff["torres_channel_length_metres"],
+                                   torres_x_tran_m(ff["torres_sediment_flux_m3_yr"],
+                                                   ff["torres_mean_lateral_migration_m_yr"],
+                                                   ff["torres_channel_depth_metres"]));
+        const std::array<double, kGrainNuclides> N0{{ff["grain_initial_be10_atoms_g"], ff["grain_initial_al26_atoms_g"]}};
+        if (!(N0[0] >= 0.0) || !(N0[1] >= 0.0))
+            throw std::invalid_argument("grain_initial_*_atoms_g must be >= 0");
+        GrainEpisodeSampler smp(gp, lsdtt::random::splitmix64(seed));
+        std::vector<double> tt, be, al, ratio;
+        std::ofstream gfile;
+        if (write_grains)
+        {
+            gfile.open(pp.make_output_path("_grain_history_grains", ".csv"));
+            gfile << std::setprecision(10) << "grain,transit_yr,be10_atoms_g,al26_atoms_g,al26_be10\n";
+        }
+        for (int k = 0; k < n_grains; ++k)
+        {
+            const ForwardGrain g = forward_grain(N0, n_ep, smp);
+            tt.push_back(g.transit_yr);
+            be.push_back(g.conc[0]);
+            al.push_back(g.conc[1]);
+            ratio.push_back(g.conc[0] > 0.0 ? g.conc[1] / g.conc[0] : std::nan(""));
+            if (write_grains)
+                gfile << k << "," << g.transit_yr << "," << g.conc[0] << "," << g.conc[1] << "," << ratio.back() << "\n";
+        }
+        double mean_t = 0.0;
+        for (double x : tt) mean_t += x;
+        mean_t /= n_grains;
+        const std::string sp = pp.make_output_path("_grain_history_summary", ".csv");
+        std::ofstream so(sp);
+        so << std::setprecision(10) << "quantity,value\n"
+           << "n_grains," << n_grains << "\nn_episodes," << n_ep << "\nt_cut_yr," << gp.t_cut_yr
+           << "\np_surface_be10," << Pbe << "\np_surface_al26," << Pal << "\ntransit_mean_yr," << mean_t;
+        const std::pair<const char*, std::vector<double>*> cols[] = {
+            {"transit_yr", &tt}, {"be10_atoms_g", &be}, {"al26_atoms_g", &al}, {"al26_be10", &ratio}};
+        for (const auto& c : cols)
+            for (const auto& q : {std::make_pair("p05", 0.05), std::make_pair("median", 0.5), std::make_pair("p95", 0.95)})
+                so << "\n" << c.first << "_" << q.first << "," << quantile_of(*c.second, q.second);
+        so << "\n";
+        std::cout << "  " << n_grains << " grains, " << n_ep << " episodes each, median transit "
+                  << quantile_of(tt, 0.5) << " yr\nWrote " << sp << "\n";
+    }
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::cout << "grain_history: " << secs << " s\n";
+    return 0;
+}
+
 int main(int argc, char* argv[])
 {
     using namespace lsdtt::cosmo_storage;
@@ -1559,13 +1968,16 @@ int main(int argc, char* argv[])
     // --- Analysis ------------------------------------------------------------
     string_default_map["analysis_mode"] = "detectability";
     help_map["analysis_mode"] = {"string","detectability",
-        "Which analysis to run: detectability or network.",
+        "Which analysis to run: detectability, network or grain_history.",
         "detectability = idealised single-site histories (storage, step change, "
         "landslide supply) and whether their effect on Be-10 and on C-14/Be-10 "
         "exceeds the detection limit. network = sand routed through the channel "
         "network of a DEM with a storage model, from the source rasters that "
         "lsdtt-cosmo-prediction writes; three runs (instantaneous, active-bed "
-        "reference, full) give the transit and storage signals at every pixel.",
+        "reference, full) give the transit and storage signals at every pixel. "
+        "grain_history = Be-10 / Al-26 histories of single sand grains through "
+        "burial episodes in a large river (Ben-Israel et al. 2022 SedRes; "
+        "Torres et al. 2017 storage durations), no DEM.",
         "Analysis", "param", ""};
 
     // --- Production (same names and meanings as lsdtt-cosmo-prediction) ------
@@ -1739,6 +2151,8 @@ int main(int argc, char* argv[])
 
     declare_network_parameters(bool_default_map, float_default_map, int_default_map,
                                string_default_map, help_map);
+    declare_grain_history_parameters(bool_default_map, float_default_map, int_default_map,
+                                     string_default_map, help_map);
 
     if (cli_args.help_requested)
     {
@@ -1782,10 +2196,26 @@ int main(int argc, char* argv[])
         return run_record.succeed();
     }
 
+    if (sf["analysis_mode"] == "grain_history")
+    {
+        int rc = 1;
+        try { rc = run_grain_history(pp, bf, ff, ifs, sf); }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: " << e.what() << "\n";
+            return 1;
+        }
+        if (rc != 0) return rc;
+        pp.print_help(help_map, pp.get_write_fname() + "_README", k_status, k_citation);
+        pp.print_parameters();
+        std::cout << "\nlsdtt-cosmo-storage: done.\n";
+        return run_record.succeed();
+    }
+
     try
     {
         if (sf["analysis_mode"] != "detectability")
-            throw std::invalid_argument("analysis_mode must be detectability or network (got \"" +
+            throw std::invalid_argument("analysis_mode must be detectability, network or grain_history (got \"" +
                                         sf["analysis_mode"] + "\")");
 
         // Sites
@@ -1835,7 +2265,8 @@ int main(int argc, char* argv[])
         // Production data
         const std::string nc_path = sf["crn_nc_fname"].empty()
             ? lsdtt::default_crn_nc_path()
-            : pp.get_read_path() + sf["crn_nc_fname"];
+            : (std::filesystem::path(sf["crn_nc_fname"]).is_absolute()
+                   ? sf["crn_nc_fname"] : pp.get_read_path() + sf["crn_nc_fname"]);
         lsdtt::CrnNcData nc;
         if (!nc_path.empty())
         {

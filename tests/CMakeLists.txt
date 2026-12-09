@@ -7297,6 +7297,17 @@ add_test(NAME unit_cosmo_storage_hollow
 lsdtt_set_tests_properties(unit_cosmo_storage_hollow PROPERTIES
     LABELS "cosmo")
 
+# Cosmogenic sand-storage tracer, Phase 4: grain_history (SedRes mode of
+# Ben-Israel et al. 2022, Torres et al. 2017 tempered-Pareto durations): the
+# episode update, production with depth, the SedRes Stone scaling against the
+# paper's Table 1 rates, the draws, the n-event transit identity (T-R8) and the
+# SedRes match window against the closed form.
+add_executable(lsdtt-test-cosmo-storage-grain-history cpp/test_cosmo_storage_grain_history.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-grain-history PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_grain_history COMMAND lsdtt-test-cosmo-storage-grain-history)
+lsdtt_set_tests_properties(unit_cosmo_storage_grain_history PROPERTIES
+    LABELS "cosmo")
+
 # Cosmogenic sand-storage tracer, Phase 3: event_fill floor primitives (strips,
 # split, merge, cut to level, proportional column removal) and one link's
 # pathways (slot incision, riser retreat, flood flush, debris-flow scour),
@@ -7373,6 +7384,28 @@ lsdtt_set_tests_properties(smoke_cosmo_storage_network_event_fill_events PROPERT
     FIXTURES_REQUIRED cosmo_storage_coupling_prediction
     FIXTURES_SETUP cosmo_storage_coupling_event_fill
     PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+# grain_history (Phase 4; no DEM): SedRes match on three Po samples and a
+# forward run with Torres durations; the outputs are checked by
+# unit_cosmo_storage_grain_history_cli.
+add_test(NAME smoke_cosmo_storage_grain_history_sedres
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cgh_sedres.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_grain_history_sedres PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_inputs
+    FIXTURES_SETUP cosmo_storage_grain_history
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_grain_history_forward
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cgh_forward.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_grain_history_forward PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_inputs
+    FIXTURES_SETUP cosmo_storage_grain_history
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME unit_cosmo_storage_grain_history_cli
+         COMMAND lsdtt-test-cosmo-storage-coupling --compare-grain-history "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(unit_cosmo_storage_grain_history_cli PROPERTIES
+    LABELS "cosmo"
+    FIXTURES_REQUIRED cosmo_storage_grain_history)
 add_test(NAME unit_cosmo_storage_coupling
          COMMAND lsdtt-test-cosmo-storage-coupling --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
 lsdtt_set_tests_properties(unit_cosmo_storage_coupling PROPERTIES

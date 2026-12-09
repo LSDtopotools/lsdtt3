@@ -63,15 +63,30 @@ ThreeRunResult run_three(StorageNetwork& inst_net,
     inst_net.reset_report();
     ref_net.reset_report();
     full_net.reset_report();
+    ThreeRunResult r;
+    const std::size_t ns = p.series_nodes.size();
+    for (int run = 0; run < kRuns; ++run)
+    {
+        r.series[run].assign(ns, {});
+        for (auto& v : r.series[run]) v.reserve(static_cast<std::size_t>(p.report_yr));
+    }
+    for (std::int64_t k : p.series_nodes)
+        if (k < 0 || k >= full_net.n_pixels())
+            throw std::invalid_argument("run_three: series node outside the grid");
     for (int y = 0; y < p.report_yr; ++y)
     {
         const double t = p.t_start + p.spin_up_yr + y;
         inst_net.run_year(t, nullptr);
         ref_net.run_year(t, &ref_model);
         full_net.run_year(t, &full_model);
+        for (std::size_t k = 0; k < ns; ++k)
+        {
+            r.series[kInstantaneous][k].push_back(inst_net.last_flux(p.series_nodes[k]));
+            r.series[kReference][k].push_back(ref_net.last_flux(p.series_nodes[k]));
+            r.series[kFull][k].push_back(full_net.last_flux(p.series_nodes[k]));
+        }
     }
 
-    ThreeRunResult r;
     r.report_years = p.report_yr;
     for (int c = 0; c < kNuclides; ++c)
     {
@@ -82,6 +97,29 @@ ThreeRunResult run_three(StorageNetwork& inst_net,
     r.stored_fraction = full_net.reported_stored_fraction();
     r.bulk_per_year = full_net.reported_bulk_per_year();
     return r;
+}
+
+std::vector<double> single_sample_concentrations(const std::vector<Flux>& series, int w, int nuclide)
+{
+    if (w < 1 || static_cast<std::size_t>(w) > series.size())
+        throw std::invalid_argument("single_sample_concentrations: window must be in [1, series length]");
+    if (nuclide < 0 || nuclide >= kNuclides)
+        throw std::invalid_argument("single_sample_concentrations: bad nuclide");
+    std::vector<double> out;
+    out.reserve(series.size() - static_cast<std::size_t>(w) + 1);
+    // Each window summed afresh (no running sums), so the last window is the
+    // same sum, in the same order, as a sum over those years.
+    for (std::size_t y = static_cast<std::size_t>(w) - 1; y < series.size(); ++y)
+    {
+        double a = 0.0, wt = 0.0;
+        for (std::size_t j = y + 1 - static_cast<std::size_t>(w); j <= y; ++j)
+        {
+            a += series[j].atoms[static_cast<std::size_t>(nuclide)];
+            wt += series[j].weight;
+        }
+        out.push_back(wt > 0.0 ? a / wt : kNaN);
+    }
+    return out;
 }
 
 Signals compute_signals(const ThreeRunResult& r)
