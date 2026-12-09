@@ -11,7 +11,9 @@
 
 #include "lsdtt_cosmo_storage_stratigraphy_cpu.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 
@@ -43,6 +45,41 @@ double profile_atoms(const NuclideProfile& p, const PathwayProduction& prod, dou
     for (int i = 0; i < 4; ++i)
         s += p.b[i] * slab_integral(h, prod.Gamma[i]);
     return s;
+}
+
+namespace
+{
+
+bool same_bits(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+
+}  // namespace
+
+bool same_column(const StratigraphicStack& a, const StratigraphicStack& b)
+{
+    if (!same_bits(a.now(), b.now()) || a.n_classes() != b.n_classes()
+        || a.deposits().size() != b.deposits().size())
+        return false;
+    for (std::size_t k = 0; k < a.deposits().size(); ++k)
+    {
+        const Deposit& da = a.deposits()[k];
+        const Deposit& db = b.deposits()[k];
+        if (!same_bits(da.thickness, db.thickness) || !same_bits(da.t_deposited, db.t_deposited)
+            || da.classes.size() != db.classes.size())
+            return false;
+        for (std::size_t c = 0; c < da.classes.size(); ++c)
+        {
+            const ClassComponent& ca = da.classes[c];
+            const ClassComponent& cb = db.classes[c];
+            if (!same_bits(ca.mass_fraction, cb.mass_fraction)) return false;
+            for (int n = 0; n < kNuclides; ++n)
+            {
+                if (!same_bits(ca.nuclide[n].a, cb.nuclide[n].a)) return false;
+                for (int i = 0; i < 4; ++i)
+                    if (!same_bits(ca.nuclide[n].b[i], cb.nuclide[n].b[i])) return false;
+            }
+        }
+    }
+    return true;
 }
 
 double Released::concentration(int c, int n) const
@@ -142,6 +179,35 @@ Released StratigraphicStack::remove_top(double t, double thickness)
         left -= r;
         top.thickness -= r;
         if (top.thickness <= 0.0) deposits_.pop_back();   // r took the whole deposit
+    }
+    return out;
+}
+
+Released StratigraphicStack::column(double t)
+{
+    advance_to(t);
+    Released out;
+    out.mass.assign(n_classes_, 0.0);
+    out.atoms.assign(n_classes_, {0.0, 0.0, 0.0});
+    // remove_top's loop with thickness = total_thickness(), reading the
+    // deposits top -> bottom instead of popping them. remove_top's in-place
+    // attenuation of b only affects the deposit just taken, never read again.
+    double left = total_thickness();
+    for (auto it = deposits_.rbegin(); left > 0.0 && it != deposits_.rend(); ++it)
+    {
+        const Deposit& top = *it;
+        const double r = std::min(left, top.thickness);
+        for (int c = 0; c < n_classes_; ++c)
+        {
+            const ClassComponent& cls = top.classes[c];
+            out.mass[c] += cls.mass_fraction * r;
+            for (int n = 0; n < kNuclides; ++n)
+                out.atoms[c][n] += cls.mass_fraction * profile_atoms(cls.nuclide[n], prod_[n], r);
+        }
+        out.residence.emplace_back(r, t - top.t_deposited);
+        out.thickness += r;
+        left -= r;
+        if (top.thickness - r > 0.0) break;   // remove_top stops inside this deposit
     }
     return out;
 }

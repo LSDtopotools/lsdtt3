@@ -108,6 +108,11 @@ public:
     // Returns what was removed; removes less if the stack is thinner.
     Released remove_top(double t, double thickness);
 
+    // Advances to t, then returns everything remove_top(t, total_thickness())
+    // would return (same loop, same arithmetic, so bitwise the same), without
+    // removing anything: the depth-integrated content of the whole column.
+    Released column(double t);
+
     double total_thickness() const;
     double now() const { return t_now_; }
     int n_classes() const { return n_classes_; }
@@ -129,6 +134,11 @@ private:
 
 // Atoms per unit area held in [0, h] of a profile (atoms cm^-2).
 double profile_atoms(const NuclideProfile& p, const PathwayProduction& prod, double h);
+
+// True if the two stacks have the same now(), the same number of classes and
+// the same deposits with every field bitwise equal. Production is not
+// compared: it is meant for stacks of one store, which share it.
+bool same_column(const StratigraphicStack& a, const StratigraphicStack& b);
 
 }  // namespace cosmo_storage
 }  // namespace lsdtt

@@ -58,6 +58,11 @@
 // channel head that year. R = 0: no failures.
 // T_s and R are placeholders to be set per system (Benda & Dunne 1997a: hollow
 // failure intervals 500-4000 yr, mean about 2500).
+//
+// FAILURE SINK. If a HollowFailureSink is set, a failed wedge goes to it (for
+// example a valley-floor model that turns failures into debris flows) instead
+// of joining the head flux; trapping and the failures themselves are
+// unchanged. With no sink the model behaves exactly as above.
 // -----------------------------------------------------------------------------
 
 #ifndef LSDTT_COSMO_STORAGE_HOLLOW_CPU_HPP
@@ -124,6 +129,16 @@ HollowSet place_hollows(const lsdtt_flow_base& flow,
 // elsewhere (geometric patches only).
 std::vector<std::int32_t> hollow_patch_index(const HollowSet& set, std::int64_t n_pixels);
 
+// Receives the wedge of every hollow failure when set on a HollowModel.
+class HollowFailureSink
+{
+public:
+    virtual ~HollowFailureSink() = default;
+    // link: the hollow's first-order link; head: its head pixel (flat); wedge:
+    // the released flux (marked stored); t: the model time.
+    virtual void receive_failure(std::int32_t link, std::int64_t head, const Flux& wedge, double t) = 0;
+};
+
 struct HollowStoreParams
 {
     double fill_density_kg_m3 = 1800.0;
@@ -172,6 +187,9 @@ public:
     // If set, every failure is appended as (year, hollow index, bulk g released).
     struct FailureRecord { std::int64_t year; std::int32_t hollow; double released_g; };
     void set_failure_log(std::vector<FailureRecord>* log) { failure_log_ = log; }
+    // If set, failed wedges go to the sink instead of the head flux; null
+    // (the default) restores the head flux.
+    void set_failure_sink(HollowFailureSink* sink) { sink_ = sink; }
 
     std::size_t n_hollows() const { return hollows_.size(); }
     std::int32_t hollow_of_link(std::int32_t link) const
@@ -207,6 +225,7 @@ private:
     double storm_variate_ = 0.0;
     double fail_probability_ = 0.0;   // per hollow in a storm year
     std::vector<FailureRecord>* failure_log_ = nullptr;
+    HollowFailureSink* sink_ = nullptr;
     double weight_to_grams_;
     std::vector<State> hollows_;
     std::vector<std::int32_t> hollow_of_link_;

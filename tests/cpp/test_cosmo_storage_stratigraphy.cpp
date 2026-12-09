@@ -23,6 +23,10 @@
 //       released atoms                                            (metamorphic)
 //   R   removing r1 then r2 releases the same atoms as r1 + r2 at once
 //                                                                 (metamorphic)
+//   S1  column(t) on a stack of four deposits with partial removals equals
+//       remove_top(t, total) on a copy, bitwise (mass, atoms, pieces,
+//       thickness); the stack is left bitwise unchanged (at now(): as it was;
+//       later: as a copy advanced to t)                         (metamorphic)
 //   N   negative thickness, time running backwards and class fractions not
 //       summing to one are refused; over-removal empties the stack (negative)
 //
@@ -275,6 +279,51 @@ void test_split_removal(const std::array<PathwayProduction, kNuclides>& P)
     check(rb.residence.size() == 2, "R a removal through two deposits records two pieces");
 }
 
+// ---- S1: column() = remove_top(total) without removing -----------------------
+bool same_released(const Released& a, const Released& b)
+{
+    if (a.thickness != b.thickness || a.mass != b.mass || a.atoms != b.atoms
+        || a.residence != b.residence)
+        return false;
+    return true;
+}
+
+void test_column(const std::array<PathwayProduction, kNuclides>& P)
+{
+    const std::vector<double> frac = {0.4, 0.6};
+    StratigraphicStack s(P, 2);
+    s.deposit(0.0, 300.0, frac, {{2.0e4, 1.4e5, 1.1e5}, {1.0e4, 7.0e4, 5.0e4}});
+    s.deposit(150.0, 210.0, frac, {{3.0e4, 2.0e5, 9.0e4}, {0.0, 0.0, 0.0}});
+    s.remove_top(400.0, 95.0);
+    s.deposit(700.0, 133.3, frac, {{1.5e4, 1.0e5, 1.2e5}, {2.0e3, 1.0e4, 3.0e4}});
+    s.remove_top(900.0, 40.7);
+    s.deposit(1100.0, 77.7, frac, {{5.0e4, 3.0e5, 1.0e5}, {1.0, 2.0, 3.0}});
+    s.remove_top(1300.0, 12.5);
+    check(s.deposits().size() == 4, "S1 four deposits with partial removals");
+
+    // At now(): nothing advances, so the stack is bitwise as it was.
+    {
+        StratigraphicStack before = s, copy = s;
+        const Released c = s.column(s.now());
+        const Released r = copy.remove_top(copy.now(), copy.total_thickness());
+        check(same_released(c, r), "S1 column(now) == remove_top(now, total), bitwise");
+        check(same_column(s, before), "S1 column(now) leaves the stack bitwise unchanged");
+        check(copy.deposits().empty(), "S1 remove_top(total) empties the copy");
+    }
+    // Later: column advances, like remove_top, and changes nothing else.
+    {
+        const double t = 2468.0;
+        StratigraphicStack advanced = s, copy = s;
+        advanced.advance_to(t);
+        const Released c = s.column(t);
+        const Released r = copy.remove_top(t, copy.total_thickness());
+        check(same_released(c, r), "S1 column(t) == remove_top(t, total), bitwise");
+        check(c.residence.size() == 4, "S1 one piece per deposit");
+        check(same_column(s, advanced), "S1 column(t) leaves the stack = a copy advanced to t, bitwise");
+        check(!same_column(s, copy), "S1 same_column tells a full stack from an empty one");
+    }
+}
+
 void test_negative(const std::array<PathwayProduction, kNuclides>& P)
 {
     const auto c0 = one_class_conc(P, 0.0265);
@@ -312,6 +361,7 @@ int main(int argc, char* argv[])
         }
         const auto P = site_production(nc, "BraucherBorchers");
         test_split_removal(P);
+        test_column(P);
         test_negative(P);
     }
     catch (const std::exception& e)

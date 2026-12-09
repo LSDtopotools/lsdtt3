@@ -236,7 +236,11 @@ void HollowModel::exchange_head(std::int32_t link, Flux& head_lateral, double t)
             totals_.trapped_g += trapped.bulk;
         }
     }
-    if (failed) head_lateral += released;
+    if (failed)
+    {
+        if (sink_) sink_->receive_failure(link, h.head, released, t);
+        else head_lateral += released;
+    }
     if (++h.packet_years >= params_.packet_interval_yr) lay_packet(h, t);
 }
 

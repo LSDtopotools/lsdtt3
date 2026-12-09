@@ -536,6 +536,7 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_cosmo_storage_hollow_cpu.cpp
     src/cpu/lsdtt_cosmo_storage_benda_dunne_cpu.cpp
     src/cpu/lsdtt_cosmo_storage_benda_dunne_routing_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_event_fill_cpu.cpp
     src/cpu/lsdtt_cronus_v3_input.cpp
     src/cpu/lsdtt_landslide_size_cpu.cpp
     src/cpu/lsdtt_landslide_placement_cpu.cpp

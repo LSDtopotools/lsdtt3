@@ -7275,6 +7275,17 @@ add_test(NAME unit_cosmo_storage_benda_dunne COMMAND lsdtt-test-cosmo-storage-be
 lsdtt_set_tests_properties(unit_cosmo_storage_benda_dunne PROPERTIES
     LABELS "cosmo")
 
+# Shared cosmo site: crn_nc_fname resolution (relative to read_path, absolute
+# as given, a missing named file throws instead of falling back to the
+# standard atmosphere).
+add_executable(lsdtt-test-cosmo-site-crn-path cpp/test_cosmo_site_crn_path.cpp)
+target_link_libraries(lsdtt-test-cosmo-site-crn-path PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_site_crn_path
+         COMMAND lsdtt-test-cosmo-site-crn-path
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_site_crn_path PROPERTIES
+    LABELS "cosmo")
+
 # Cosmogenic sand-storage tracer, Phase 2: hollows (one per first-order
 # channel head; prescribed or steep-patch capacity; supply-limited filling;
 # storm-driven failure on the flood stream).
@@ -7284,6 +7295,18 @@ add_test(NAME unit_cosmo_storage_hollow
          COMMAND lsdtt-test-cosmo-storage-hollow
                  ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
 lsdtt_set_tests_properties(unit_cosmo_storage_hollow PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 3: event_fill floor primitives (strips,
+# split, merge, cut to level, proportional column removal) and one link's
+# pathways (slot incision, riser retreat, flood flush, debris-flow scour),
+# with residence statistics.
+add_executable(lsdtt-test-cosmo-storage-event-fill cpp/test_cosmo_storage_event_fill.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-event-fill PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_event_fill
+         COMMAND lsdtt-test-cosmo-storage-event-fill
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_event_fill PROPERTIES
     LABELS "cosmo")
 
 # Cosmogenic sand-storage tracer, Phase 1: end-to-end coupling by file (T-V4).
@@ -7334,11 +7357,27 @@ lsdtt_set_tests_properties(smoke_cosmo_storage_network_hollow_network PROPERTIES
     FIXTURES_REQUIRED cosmo_storage_coupling_prediction
     FIXTURES_SETUP cosmo_storage_coupling_hollow_network
     PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+# event_fill (hybrid): no hollows and no events (full run = reference run),
+# and prescribed hollows plus one 500 m^3 landslide on the trunk.
+add_test(NAME smoke_cosmo_storage_network_event_fill
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_ef.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_event_fill PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_event_fill
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_event_fill_events
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_ef_events.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_event_fill_events PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_event_fill
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
 add_test(NAME unit_cosmo_storage_coupling
          COMMAND lsdtt-test-cosmo-storage-coupling --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
 lsdtt_set_tests_properties(unit_cosmo_storage_coupling PROPERTIES
     LABELS "cosmo"
-    FIXTURES_REQUIRED "cosmo_storage_coupling_network;cosmo_storage_coupling_hollows;cosmo_storage_coupling_hollow_network")
+    FIXTURES_REQUIRED "cosmo_storage_coupling_network;cosmo_storage_coupling_hollows;cosmo_storage_coupling_hollow_network;cosmo_storage_coupling_event_fill")
 
 # Stage 11: four-cardinal centred-difference gradient shared by the
 # vertical-units check and the LEM timestep diagnosis (C18).

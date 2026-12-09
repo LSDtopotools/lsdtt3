@@ -45,6 +45,10 @@
 //     _storage_samples.csv   sample points with apparent erosion rates
 //     _storage_summary.csv
 //     _storage_hollows.csv, _storage_hollow_patch.tif  (with hollows)
+//   storage_model event_fill (a hybrid; see lsdtt_cosmo_storage_event_fill_cpu):
+//   hollow failures and prescribed events fill the valley floors. Also writes
+//     _storage_event_fill_links.csv, _storage_event_fill_bands.csv (with
+//     event_fill_statistics_bands), _storage_event_fill_inventory.csv (if asked)
 //   storage_model hollow_network: the oregon_coast_range preset, Benda &
 //   Dunne's statistical hollows, fires and debris flows (1997a) in 1 km^2
 //   cells timing the erosion budget, and their segment routing (1997b) in
@@ -83,6 +87,7 @@
 #include "../src/cpu/lsdtt_cosmo_storage_active_layer_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_benda_dunne_routing_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_detectability_cpu.hpp"
+#include "../src/cpu/lsdtt_cosmo_storage_event_fill_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_hollow_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_network_cpu.hpp"
 #include "../src/cpu/lsdtt_cosmo_storage_reach_capacity_cpu.hpp"
@@ -130,6 +135,7 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
                       al = "Network: active layer", st = "Network: storage model",
                       rc = "Network: reach_capacity", wm = "Network: well_mixed",
                       ho = "Network: hollows", hn = "Network: hollow_network",
+                      ef = "Network: event_fill",
                       run = "Network: run", out = "Network: outputs";
 
     // Sources (read from lsdtt-cosmo-prediction outputs)
@@ -248,7 +254,14 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
         "erosion budget reaches the network (mass is conserved against the erosion rates), and "
         "their segment routing replaces the active bed of the full run. Set "
         "threshold_contributing_pixels to about a third-order basin (their first- and "
-        "second-order channels are inside the cells).",
+        "second-order channels are inside the cells). "
+        "event_fill = a HYBRID valley-floor store per link filled only by events: hollow "
+        "failures (hollow_model) become debris flows that scour steep links and deposit below "
+        "event_fill_deposition_gradient (Benda & Dunne 1997a), and prescribed debris flows or "
+        "landslide fills (event_fill_events_fname); the channel then incises a slot and widens "
+        "into the fill (Croissant et al. 2017), so fill beside a debris-flow path survives "
+        "(Lancaster & Casebeer 2007). With no hollows and no events it stores nothing and the "
+        "full run equals the reference run.",
         st, "param", ""};
     f["channel_width_coefficient"] = 1.1265e-3f;
     h["channel_width_coefficient"] = {"float", "0.0011265",
@@ -302,13 +315,16 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
         "Change in the target fill per kyr after spin-up (relaxed mode).", "", rc, "param", ""};
     f["withhold_fraction"] = 0.5f;
     h["withhold_fraction"] = {"float", "0.5",
-        "Share of a link's outflow withheld to repay borrowed event supply.", "", rc, "param", ""};
+        "Share of a link's outflow withheld to repay borrowed event supply.",
+        "reach_capacity and event_fill (whose prescribed events are borrowed).", rc, "param", ""};
     f["controller_window_yr"] = 200.0f;
     h["controller_window_yr"] = {"float", "200",
         "Years between adjustments of the equilibrium controller.", "", rc, "param", ""};
     i["random_seed"] = 33;
     h["random_seed"] = {"int", "33", "Seed of the flood stream and the erode-or-deposit draws.",
-        "Hollows fail in the storms of the same stream (and follow flood_extent).",
+        "Hollows fail in the storms of the same stream (and follow flood_extent). event_fill "
+        "flushes in the floods of the hollows' stream (same seed), so flushes fall in their "
+        "storm years; reach_capacity mixes the seed, so its floods are a different stream.",
         rc, "param", ""};
 
     // Hollows
@@ -352,6 +368,103 @@ static void declare_network_parameters(std::map<std::string, bool>& b,
         "Mean interval (yr) between failures of one hollow; 0 = hollows never fail.",
         "Benda & Dunne (1997a): 500-4000 yr, mean about 2500, in the Oregon Coast Range.",
         ho, "param", ""};
+
+    // event_fill
+    f["event_fill_slot_width_fraction"] = 0.3f;
+    h["event_fill_slot_width_fraction"] = {"float", "0.3",
+        "Share of the valley floor the channel occupies in a fresh fill (slot); PLACEHOLDER rule: "
+        "every deposit resets the slot to it.",
+        "Croissant et al. (2017): channels in fresh landslide fills down to about 0.3 of the "
+        "valley width. PLACEHOLDER rule: every new deposit resets the slot to this fraction.",
+        ef, "param", ""};
+    f["event_fill_incision_rate_m_yr"] = 0.2f;
+    h["event_fill_incision_rate_m_yr"] = {"float", "0.2",
+        "PLACEHOLDER. Vertical incision rate (m/yr) of the slot through a fill (Croissant phase 1).",
+        "Benda & Dunne (1997b, section 4.1) give a 4.0 m deposit eroded in 20 yr.", ef, "param", ""};
+    f["event_fill_riser_retreat_rate_m_yr"] = 0.06f;
+    h["event_fill_riser_retreat_rate_m_yr"] = {"float", "0.06",
+        "PLACEHOLDER. Retreat rate (m/yr) of each bank into the fill (PLACEHOLDER rule: only once "
+        "the slot is at bedrock).",
+        "Croissant phase 2: the slot widens by 2 x rate / mean valley width a year. From the terrace "
+        "bank erosion of Benda & Dunne (1997b, section 3.2). PLACEHOLDER rule: widening starts only "
+        "when the slot reaches bedrock (Croissant et al. 2017 report the change after 50-70 % of a "
+        "fill has gone).", ef, "param", ""};
+    s["event_fill_riser_retreat_order"] = "nearest_first";
+    h["event_fill_riser_retreat_order"] = {"string", "nearest_first",
+        "PLACEHOLDER. nearest_first or proportional: which fill the widening slot takes.",
+        "nearest_first cuts the fill next to the slot to bedrock; proportional takes the same share "
+        "of every fill strip's width (Croissant's random lateral erosion in expectation).",
+        ef, "param", ""};
+    f["event_fill_stranded_fraction"] = 0.0f;
+    h["event_fill_stranded_fraction"] = {"float", "0",
+        "Outer share of the valley floor never eroded (stranded fill).",
+        "Croissant et al. (2017): up to 0.1 in their extreme case. Must be below 1 - "
+        "event_fill_slot_width_fraction.", ef, "param", ""};
+    f["event_fill_flood_return_period_yr"] = 10.0f;
+    h["event_fill_flood_return_period_yr"] = {"float", "10",
+        "PLACEHOLDER. Return period (yr) of the smallest flood that flushes the slot.",
+        "Floods are the Gumbel stream of the hollows (random_seed, flood_extent).", ef, "param", ""};
+    f["event_fill_flood_scour_depth_metres"] = 0.5f;
+    h["event_fill_flood_scour_depth_metres"] = {"float", "0.5",
+        "PLACEHOLDER. Depth (m) a flushing flood lowers the slot; 0 = no flush.",
+        "Equal to Benda & Dunne's 0.5 m active layer.", ef, "param", ""};
+    f["event_fill_debris_flow_path_width_metres"] = 5.0f;
+    h["event_fill_debris_flow_path_width_metres"] = {"float", "5",
+        "PLACEHOLDER. Width (m) of the path a debris flow scours.",
+        "Fill outside the path survives the flow (Lancaster & Casebeer 2007). A path narrower than the "
+        "slot leaves fill in the slot, which the next incision or flush takes in one cut.",
+        ef, "param", ""};
+    f["event_fill_debris_flow_scour_depth_metres"] = 0.0f;
+    h["event_fill_debris_flow_scour_depth_metres"] = {"float", "0",
+        "Depth (m) a debris flow scours below the channel bed; 0 = to bedrock.",
+        "Benda & Dunne (1997a): first- and second-order channels scoured to bedrock; applied here to "
+        "every link.", ef, "param", ""};
+    f["event_fill_deposition_gradient"] = 0.061f;
+    h["event_fill_deposition_gradient"] = {"float", "0.061",
+        "Link gradient (m/m) below which a debris flow stops and deposits (PLACEHOLDER rule: it "
+        "does not scour the link it stops in).",
+        "Benda & Dunne (1997a): debris flows deposit below 3.5 deg (tan 3.5 deg = 0.061). The link "
+        "gradient is the mean channel gradient over the link on the routed DEM. Steeper links are "
+        "scoured and passed. PLACEHOLDER rule: a debris flow does not scour the link it stops in.",
+        ef, "param", ""};
+    s["event_fill_deposit_geometry"] = "wedge";
+    h["event_fill_deposit_geometry"] = {"string", "wedge",
+        "sheet or wedge: how a debris flow deposits (PLACEHOLDER rule: every deposit is a sheet of "
+        "uniform thickness).",
+        "sheet: the whole flow moves on through steep links. wedge: a share 1 - exp(-L / "
+        "event_fill_wedge_length_metres) stays in each steep link of length L. Every deposit is a "
+        "sheet of uniform thickness over the link's valley floor (PLACEHOLDER rule: it does not fill "
+        "the slot first).", ef, "param", ""};
+    f["event_fill_wedge_length_metres"] = 1000.0f;
+    h["event_fill_wedge_length_metres"] = {"float", "1000",
+        "PLACEHOLDER. E-folding length (m) of wedge deposition.", "", ef, "param", ""};
+    s["event_fill_events_fname"] = "NULL";
+    h["event_fill_events_fname"] = {"string", "NULL",
+        "CSV of prescribed events: year,latitude,longitude,volume_m3,event_type (PLACEHOLDER rule: "
+        "events take the composition of their link's lateral input).",
+        "event_type debris_flow or landslide; year is the model year (0 = first spin-up year). "
+        "Points are snapped to the channel as samples are. A landslide is a fill sheet in its link "
+        "with no scour; a debris flow starts at its link. Their mass (volume x fill_density_kg_m3) "
+        "is borrowed and repaid by withholding withhold_fraction of the link's outflow. "
+        "PLACEHOLDER rule: prescribed events carry the composition of the link's lateral input.",
+        ef, "param", ""};
+    i["event_fill_events_snap_max_search_radius_pixels"] = 3;
+    h["event_fill_events_snap_max_search_radius_pixels"] = {"int", "3",
+        "Maximum search radius (pixels) when snapping events to the channel.", "", ef, "param", ""};
+    f["event_fill_inventory_interval_yr"] = 500.0f;
+    h["event_fill_inventory_interval_yr"] = {"float", "500",
+        "Years between inventory snapshots (deposit ages in the floors) in the reported window.",
+        "Inventory ages are sampled by volume (Lancaster & Casebeer's bank ages), not transit times.",
+        ef, "param", ""};
+    s["event_fill_statistics_bands"] = "";
+    h["event_fill_statistics_bands"] = {"string", "",
+        "Bands for pooled residence statistics: min_km2,max_km2,min_gradient,max_gradient;...",
+        "Each band pools the links with drainage area in [min, max) km^2 and gradient in [min, max) "
+        "m/m. Empty: no bands file.", ef, "param", ""};
+    b["write_event_fill_inventory_csv"] = false;
+    h["write_event_fill_inventory_csv"] = {"bool", "false",
+        "Write every deposit in every strip of every floor at the end of the run.", "",
+        out, "switch", ""};
 
     // hollow_network (Benda & Dunne)
     s["hollow_network_preset"] = "oregon_coast_range";
@@ -517,9 +630,49 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
                                     "c14_concentration_raster_prefix");
     const std::string model_name = sf["storage_model"];
     if (model_name != "reach_capacity" && model_name != "well_mixed_yanites"
-        && model_name != "well_mixed_lauer_willenbring" && model_name != "none" && model_name != "hollow_network")
+        && model_name != "well_mixed_lauer_willenbring" && model_name != "none" && model_name != "hollow_network"
+        && model_name != "event_fill")
         throw std::invalid_argument("storage_model must be reach_capacity, well_mixed_yanites, "
-                                    "well_mixed_lauer_willenbring, none or hollow_network");
+                                    "well_mixed_lauer_willenbring, none, hollow_network or event_fill");
+    const bool event_fill = model_name == "event_fill";
+    if (event_fill)
+    {
+        if (sf["event_fill_riser_retreat_order"] != "nearest_first" && sf["event_fill_riser_retreat_order"] != "proportional")
+            throw std::invalid_argument("event_fill_riser_retreat_order must be nearest_first or proportional");
+        if (sf["event_fill_deposit_geometry"] != "sheet" && sf["event_fill_deposit_geometry"] != "wedge")
+            throw std::invalid_argument("event_fill_deposit_geometry must be sheet or wedge");
+    }
+    // event_fill_statistics_bands: min_km2,max_km2,min_gradient,max_gradient;...
+    struct EventFillBand { double min_km2, max_km2, min_g, max_g; };
+    std::vector<EventFillBand> ef_bands;
+    if (event_fill)
+    {
+        const std::string list = sf["event_fill_statistics_bands"];
+        std::size_t pos = 0;
+        while (pos < list.size())
+        {
+            const std::size_t e = list.find(';', pos);
+            const std::string band = list.substr(pos, e == std::string::npos ? std::string::npos : e - pos);
+            if (band.find_first_not_of(" \t") != std::string::npos)
+            {
+                std::vector<double> v;
+                std::size_t q = 0;
+                while (q <= band.size())
+                {
+                    const std::size_t c = band.find(',', q);
+                    v.push_back(std::stod(band.substr(q, c == std::string::npos ? std::string::npos : c - q)));
+                    if (c == std::string::npos) break;
+                    q = c + 1;
+                }
+                if (v.size() != 4 || !(v[1] > v[0]) || !(v[3] > v[2]))
+                    throw std::invalid_argument("event_fill_statistics_bands: each band is "
+                                                "min_km2,max_km2,min_gradient,max_gradient with max > min");
+                ef_bands.push_back({v[0], v[1], v[2], v[3]});
+            }
+            if (e == std::string::npos) break;
+            pos = e + 1;
+        }
+    }
     const std::string hollow_name = sf["hollow_model"];
     if (hollow_name != "none" && hollow_name != "prescribed" && hollow_name != "geometric")
         throw std::invalid_argument("hollow_model must be none, prescribed or geometric");
@@ -682,6 +835,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
 
     std::unique_ptr<ReachCapacityModel> rcm;
     std::unique_ptr<WellMixedModel> wmm;
+    std::unique_ptr<EventFillModel> efm;
     StorageModel* store = nullptr;
     if (model_name == "reach_capacity")
     {
@@ -705,7 +859,7 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         rcm = std::make_unique<ReachCapacityModel>(full_net, sources, area, length, link_prod, rp);
         store = rcm.get();
     }
-    else if (model_name != "none" && !hollow_network)
+    else if (model_name != "none" && !hollow_network && !event_fill)
     {
         WellMixedParams wp;
         wp.form = model_name == "well_mixed_yanites" ? WellMixedForm::yanites_bucket
@@ -757,13 +911,96 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         std::cout << "Hollows (" << hollow_name << "): " << hollows.hollows.size() << " of "
                   << hollows.n_first_order_heads << " channel heads, total capacity " << cap << " m^3\n";
     }
+    // event_fill: hollows' failures (through the hollow sink) and prescribed
+    // events fill the valley floors.
+    ThreeRunParams tp;
+    tp.spin_up_yr = ifs["spin_up_yr"];
+    tp.report_yr = ifs["report_window_yr"];
+    long ef_events_read = 0, ef_events_snapped = 0;
+    std::vector<double> ef_gradient;
+    if (event_fill)
+    {
+        const double rho = num(ff, "fill_density_kg_m3");
+        const auto g_cm2 = [rho](double m) { return m * rho / 10.0; };
+        EventFillParams ep;
+        ep.width_coefficient = num(ff, "channel_width_coefficient");
+        ep.width_exponent = num(ff, "channel_width_exponent");
+        ep.valley_to_channel_width_ratio = num(ff, "valley_to_channel_width_ratio");
+        ep.fill_density_kg_m3 = rho;
+        ep.reach.slot_width_fraction = num(ff, "event_fill_slot_width_fraction");
+        ep.reach.incision_rate = g_cm2(num(ff, "event_fill_incision_rate_m_yr"));
+        ep.reach.riser_retreat_rate_m_yr = num(ff, "event_fill_riser_retreat_rate_m_yr");
+        ep.reach.order = sf["event_fill_riser_retreat_order"] == "proportional" ? RiserRetreatOrder::proportional
+                                                                               : RiserRetreatOrder::nearest_first;
+        ep.reach.stranded_fraction = num(ff, "event_fill_stranded_fraction");
+        ep.reach.flood_scour_depth = g_cm2(num(ff, "event_fill_flood_scour_depth_metres"));
+        ep.reach.flood_return_period_yr = num(ff, "event_fill_flood_return_period_yr");
+        ep.reach.debris_flow_scour_depth = g_cm2(num(ff, "event_fill_debris_flow_scour_depth_metres"));
+        ep.deposition_gradient = num(ff, "event_fill_deposition_gradient");
+        ep.geometry = sf["event_fill_deposit_geometry"] == "wedge" ? EventFillGeometry::wedge : EventFillGeometry::sheet;
+        ep.wedge_length_m = num(ff, "event_fill_wedge_length_metres");
+        ep.debris_flow_path_width_m = num(ff, "event_fill_debris_flow_path_width_metres");
+        ep.basin_wide_floods = sf["flood_extent"] == "basin";
+        ep.seed = static_cast<std::uint64_t>(ifs["random_seed"]);   // as the hollows: same storms
+        ep.withhold_fraction = num(ff, "withhold_fraction");
+        ep.record_from_yr = tp.t_start + tp.spin_up_yr;
+        ep.inventory_interval_yr = num(ff, "event_fill_inventory_interval_yr");
+        // Link gradients on the routed DEM.
+        std::vector<double> zf(static_cast<std::size_t>(n), 0.0);
+        for (std::int64_t k = 0; k < n; ++k)
+            zf[k] = dem_for_flow.get_data_array()(static_cast<int>(k / meta.n_cols), static_cast<int>(k % meta.n_cols));
+        ef_gradient = link_mean_gradient(full_net, zf, length);
+        // Prescribed events, snapped to the channel as samples are.
+        std::vector<EventFillEvent> events;
+        if (sf["event_fill_events_fname"] != "NULL")
+        {
+            const std::string path = pp.add_read_path_if_needed(sf["event_fill_events_fname"]);
+            const lsdtt_point_attribute_read_result loaded =
+                load_point_layer_with_attributes(path, meta, {"year", "volume_m3", "event_type"});
+            for (const std::string& missing : loaded.fields_missing)
+                throw std::invalid_argument("event_fill_events_fname: no column " + missing);
+            lsdtt_square_snap_options so;
+            so.contributing_pixels_threshold = static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
+            so.max_search_radius_pixels = ifs["event_fill_events_snap_max_search_radius_pixels"];
+            so.min_search_radius_pixels = 1;
+            for (const auto& rec : loaded.records)
+            {
+                ++ef_events_read;
+                EventFillEvent e;
+                std::string type;
+                if (!rec.attributes.at("year").as_int64(e.year) || !rec.attributes.at("volume_m3").as_double(e.volume_m3)
+                    || !rec.attributes.at("event_type").as_string(type))
+                    throw std::invalid_argument("event_fill_events_fname: row " + std::to_string(rec.point.point_id + 1)
+                                                + " has no usable year, volume_m3 or event_type");
+                e.type = event_fill_event_type(type);
+                if (rec.point.status != lsdtt_point_input_status::success)
+                {
+                    std::cout << "WARNING: event " << rec.point.point_id + 1 << " is outside the DEM; skipped\n";
+                    continue;
+                }
+                const lsdtt_snap_result sn =
+                    snap_pixel_to_contributing_pixels_threshold_expanding_square(flow, rec.point.row, rec.point.col, so);
+                if (sn.status != lsdtt_snap_status::success || full_net.link_of(sn.snapped_flat) < 0)
+                {
+                    std::cout << "WARNING: event " << rec.point.point_id + 1 << " did not snap to the channel; skipped\n";
+                    continue;
+                }
+                e.link = full_net.link_of(sn.snapped_flat);
+                events.push_back(e);
+                ++ef_events_snapped;
+            }
+            std::cout << "event_fill events: " << ef_events_snapped << " of " << ef_events_read << " snapped\n";
+        }
+        efm = std::make_unique<EventFillModel>(full_net, sources, area, length, ef_gradient, link_prod, events, ep);
+        store = efm.get();
+        if (hm) hm->set_failure_sink(efm.get());
+        if (!hm && events.empty())
+            std::cout << "event_fill: no hollows and no events, so nothing will be stored (full run = reference run)\n";
+    }
     // hollow_network: Benda & Dunne's upland timing the budget, then their
     // routing in place of the active bed.
     std::unique_ptr<BendaDunneUplandModel> bdu;
     std::unique_ptr<BendaDunneRoutingModel> bdr;
-    ThreeRunParams tp;
-    tp.spin_up_yr = ifs["spin_up_yr"];
-    tp.report_yr = ifs["report_window_yr"];
     if (hollow_network)
     {
         BendaDunneUplandParams up;
@@ -921,6 +1158,113 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         }
         std::cout << "Wrote " << path << " (" << hollows.hollows.size() << " hollows, " << failure_log.size()
                   << " failures)\n";
+    }
+
+    // ---- event_fill ---------------------------------------------------------------
+    if (efm)
+    {
+        const double rho = num(ff, "fill_density_kg_m3");
+        const double m_per_g_cm2 = 10.0 / rho;            // thickness g cm^-2 -> m
+        const double g_per_m3 = rho * 1.0e3;
+        const std::int32_t max_link = full_net.links().back();
+        // Residence pieces by link; the tail slope is fitted above the median.
+        std::vector<std::vector<std::pair<double, double>>> tr(static_cast<std::size_t>(max_link + 1)),
+            inv(static_cast<std::size_t>(max_link + 1));
+        for (const auto& pc : efm->transit_pieces()) tr[pc.link].emplace_back(pc.mass_g, pc.time_yr);
+        for (const auto& pc : efm->inventory_pieces()) inv[pc.link].emplace_back(pc.mass_g, pc.time_yr);
+        const auto stats = [](const std::vector<std::pair<double, double>>& pieces) {
+            const ResidenceStatistics first = residence_statistics(pieces, std::numeric_limits<double>::quiet_NaN());
+            return residence_statistics(pieces, first.median_yr);
+        };
+        const auto stats_header = [](const std::string& p) {
+            return p + "_mass_g," + p + "_mean_yr," + p + "_sd_yr," + p + "_cv," + p + "_median_yr," + p + "_p90_yr,"
+                   + p + "_p90_over_median," + p + "_tail_slope," + p + "_tail_min_yr," + p + "_n_pieces";
+        };
+        const auto stats_row = [](std::ostream& o, const ResidenceStatistics& r) {
+            o << "," << r.mass_g << "," << r.mean_yr << "," << r.sd_yr << "," << r.cv << "," << r.median_yr << ","
+              << r.p90_yr << "," << r.p90_over_median << "," << r.tail_slope << "," << r.tail_min_yr << ","
+              << r.n_pieces;
+        };
+        {
+            const std::string path = pp.make_output_path("_storage_event_fill_links", ".csv");
+            std::ofstream o(path);
+            o << std::setprecision(10)
+              << "link,outlet_row,outlet_col,drainage_area_km2,length_m,mean_valley_width_m,gradient,"
+                 "final_fill_mean_m,final_fill_max_m,terrace_m3,channel_level_m,slot_fraction,debris_flows_in,"
+                 "debris_flows_scouring,debris_flows_depositing,landslides,flush_years,deposited_debris_flow_g,"
+                 "deposited_landslide_g,scoured_g,flushed_g,incised_g,riser_g,debris_flow_exported_g,"
+              << stats_header("transit") << "," << stats_header("inventory") << "\n";
+            for (std::int32_t l : full_net.links())
+            {
+                const EventFillReach& rc = efm->reach(l);
+                const EventFillLinkTotals& lt = efm->link_totals(l);
+                const std::int64_t op = full_net.link_pixels(l).back();
+                double max_th = 0.0;
+                for (const auto& st : rc.floor().strips()) max_th = std::max(max_th, st.stack.total_thickness());
+                const double floor_cm2 = rc.floor().floor_area_m2() * 1.0e4;
+                o << l << "," << op / meta.n_cols << "," << op % meta.n_cols << "," << area[op] * 1e-6 << ","
+                  << efm->link_length_m(l) << "," << rc.mean_valley_width_m() << "," << efm->link_gradient(l) << ","
+                  << rc.floor().stored_g() / floor_cm2 * m_per_g_cm2 << "," << max_th * m_per_g_cm2 << ","
+                  << rc.terrace_g() / g_per_m3 << "," << rc.channel_level() * m_per_g_cm2 << "," << rc.slot_fraction()
+                  << "," << lt.flows_in << "," << lt.flows_scouring << "," << lt.flows_depositing << ","
+                  << lt.landslides << "," << lt.flush_years << "," << lt.deposited_debris_flow_g << ","
+                  << lt.deposited_landslide_g << "," << lt.scoured_g << "," << lt.flushed_g << "," << lt.incised_g
+                  << "," << lt.riser_g << "," << lt.exported_g;
+                stats_row(o, stats(tr[l]));
+                stats_row(o, stats(inv[l]));
+                o << "\n";
+            }
+            std::cout << "Wrote " << path << " (" << full_net.links().size() << " links)\n";
+        }
+        if (!ef_bands.empty())
+        {
+            const std::string path = pp.make_output_path("_storage_event_fill_bands", ".csv");
+            std::ofstream o(path);
+            o << std::setprecision(10) << "band,min_km2,max_km2,min_gradient,max_gradient,n_links,"
+              << stats_header("transit") << "," << stats_header("inventory") << "\n";
+            for (std::size_t b = 0; b < ef_bands.size(); ++b)
+            {
+                const EventFillBand& bd = ef_bands[b];
+                std::vector<std::pair<double, double>> t_pool, i_pool;
+                long nlinks = 0;
+                for (std::int32_t l : full_net.links())
+                {
+                    const double a = area[full_net.link_pixels(l).back()] * 1e-6, g = efm->link_gradient(l);
+                    if (!(a >= bd.min_km2 && a < bd.max_km2 && g >= bd.min_g && g < bd.max_g)) continue;
+                    ++nlinks;
+                    t_pool.insert(t_pool.end(), tr[l].begin(), tr[l].end());
+                    i_pool.insert(i_pool.end(), inv[l].begin(), inv[l].end());
+                }
+                o << b << "," << bd.min_km2 << "," << bd.max_km2 << "," << bd.min_g << "," << bd.max_g << "," << nlinks;
+                stats_row(o, stats(t_pool));
+                stats_row(o, stats(i_pool));
+                o << "\n";
+            }
+            std::cout << "Wrote " << path << " (" << ef_bands.size() << " bands)\n";
+        }
+        if (bf["write_event_fill_inventory_csv"])
+        {
+            const std::string path = pp.make_output_path("_storage_event_fill_inventory", ".csv");
+            std::ofstream o(path);
+            const double t_end = tp.t_start + tp.spin_up_yr + tp.report_yr - 1;
+            o << std::setprecision(10) << "link,strip,width_fraction,deposit,thickness_m,age_yr,mass_g\n";
+            long rows = 0;
+            for (std::int32_t l : full_net.links())
+            {
+                const EventFillFloor& fl = efm->reach(l).floor();
+                const double floor_cm2 = fl.floor_area_m2() * 1.0e4;
+                for (std::size_t j = 0; j < fl.strips().size(); ++j)
+                {
+                    const EventFillStrip& st = fl.strips()[j];
+                    const auto& deps = st.stack.deposits();
+                    for (std::size_t d = 0; d < deps.size(); ++d, ++rows)
+                        o << l << "," << j << "," << st.width_fraction << "," << d << ","
+                          << deps[d].thickness * m_per_g_cm2 << "," << t_end - deps[d].t_deposited << ","
+                          << deps[d].thickness * st.width_fraction * floor_cm2 << "\n";
+                }
+            }
+            std::cout << "Wrote " << path << " (" << rows << " deposits)\n";
+        }
     }
 
     // ---- hollow_network segments ---------------------------------------------------
@@ -1156,6 +1500,30 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
                   << "\nterrace_stock_g," << st_g << "\n";
             }
         }
+        if (efm)
+        {
+            const auto& t = efm->totals();
+            const double released = t.scoured_g + t.flushed_g + t.incised_g + t.riser_g;
+            const double stored = efm->total_stored_g(), debt = efm->total_debt_g();
+            // Floor: deposited = released + stored; debt: borrowed = withheld + owed.
+            double bal = 0.0;
+            if (t.deposited_g > 0.0) bal = std::fabs(t.deposited_g - released - stored) / t.deposited_g;
+            if (t.borrowed_g > 0.0) bal = std::max(bal, std::fabs(t.borrowed_g - t.withheld_g - debt) / t.borrowed_g);
+            s << "model_status,hybrid\nevent_fill_events_read," << ef_events_read << "\nevent_fill_events_snapped,"
+              << ef_events_snapped << "\nevent_fill_hollow_debris_flow_g," << t.hollow_debris_flow_g
+              << "\nevent_fill_prescribed_g," << t.prescribed_g << "\nevent_fill_borrowed_g," << t.borrowed_g
+              << "\nevent_fill_withheld_g," << t.withheld_g << "\nevent_fill_debt_g," << debt
+              << "\nevent_fill_deposited_g," << t.deposited_g << "\nevent_fill_scoured_g," << t.scoured_g
+              << "\nevent_fill_flushed_g," << t.flushed_g << "\nevent_fill_incised_g," << t.incised_g
+              << "\nevent_fill_riser_g," << t.riser_g << "\nevent_fill_debris_flow_exported_g,"
+              << t.debris_flow_exported_g << "\nevent_fill_stored_g," << stored << "\nn_debris_flows,"
+              << t.n_debris_flows << "\nn_landslides," << t.n_landslides << "\nn_flush_link_years,"
+              << t.n_flush_link_years << "\nevent_fill_balance_relative_error," << bal << "\n";
+            std::cout << "event_fill: " << t.n_debris_flows << " debris flows (" << (hm ? hm->totals().n_failures : 0)
+                      << " hollow failures), " << t.n_landslides << " landslides, " << t.n_flush_link_years
+                      << " flush link-years; deposited " << t.deposited_g * 1e-6 << " t, stored " << stored * 1e-6
+                      << " t; balance relative error " << bal << "\n";
+        }
         if (wmm)
         {
             const auto& t = wmm->totals();
@@ -1229,7 +1597,8 @@ int main(int argc, char* argv[])
 
     string_default_map["crn_nc_fname"] = "";
     help_map["crn_nc_fname"] = {"string","",
-        "crn_parameters.nc, relative to read_path.",
+        "crn_parameters.nc, relative to read_path or an absolute path. "
+        "A named file that does not exist stops the run.",
         "Leave empty to use the crn_parameters.nc bundled with lsdtt3.",
         "Production", "param", ""};
 

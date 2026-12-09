@@ -76,6 +76,13 @@
 //       BraucherBorchers muons);
 //       geometric hollows (patch above the head) produce more than at their
 //       head pixel. Bad failure parameters are refused   (property, negative)
+//   H16 Failure sink: a hollow model with a recording sink and one without,
+//       driven alike for 3000 yr (T_s = 10, R = 200): the sink receives the
+//       wedges of the failure log, bulk bitwise; in a failure year the head
+//       flux without the sink equals, bitwise, the head flux with it plus the
+//       wedge (so the wedge is excluded when a sink is set); in every other
+//       year the head fluxes are bitwise equal; the failure logs and the
+//       hollows' final mass and atoms are bitwise equal         (metamorphic)
 // -----------------------------------------------------------------------------
 
 #include <algorithm>
@@ -760,6 +767,85 @@ void failures(const char* nc_path)
     check(higher, "H15 hollow (patch mean elevation) produces more than its head pixel");
 }
 
+// ---------------------------------------------------------------- sink
+struct RecordingSink : public HollowFailureSink
+{
+    struct Rec { std::int32_t link; std::int64_t head; Flux wedge; double t; };
+    std::vector<Rec> got;
+    void receive_failure(std::int32_t link, std::int64_t head, const Flux& wedge, double t) override
+    {
+        got.push_back({link, head, wedge, t});
+    }
+};
+
+bool same_flux(const Flux& a, const Flux& b)
+{
+    bool s = a.bulk == b.bulk && a.weight == b.weight && a.stored == b.stored;
+    for (int n = 0; n < kNuclides; ++n) s = s && a.atoms[n] == b.atoms[n];
+    return s;
+}
+
+void h16()
+{
+    NetworkSources src;
+    const Net g = make_conc(diamond_square(), 40, src);
+    HollowPlacementParams hp;
+    hp.capacity_m3 = 2000.0;
+    const HollowSet set = place_hollows(*g.flow, *g.net, nullptr, hp);
+    const std::vector<std::array<PathwayProduction, kNuclides>> prod(set.hollows.size(), hollow_production());
+    HollowStoreParams p;
+    p.trigger_return_period_yr = 10.0;
+    p.mean_recurrence_yr = 200.0;
+    p.seed = 7;
+    StorageNetwork na = *g.net, nb = *g.net;
+    HollowModel a(na, src, set, prod, p), b(nb, src, set, prod, p);
+    RecordingSink sink;
+    a.set_failure_sink(&sink);
+    std::vector<HollowModel::FailureRecord> la, lb;
+    a.set_failure_log(&la);
+    b.set_failure_log(&lb);
+    bool heads_ok = true, wedge_in_b = true, at_head = true;
+    long n_fail_years = 0;
+    for (int y = 0; y < 3000; ++y)
+        for (std::size_t i = 0; i < set.hollows.size(); ++i)
+        {
+            const std::int32_t l = set.hollows[i].link;
+            Flux fa = g.net->lateral(set.hollows[i].head), fb = fa;
+            const std::size_t before = sink.got.size();
+            a.exchange_head(l, fa, y);
+            b.exchange_head(l, fb, y);
+            if (sink.got.size() > before)
+            {
+                ++n_fail_years;
+                const RecordingSink::Rec& r = sink.got.back();
+                at_head = at_head && r.link == l && r.head == set.hollows[i].head && r.t == y;
+                Flux sum = fa;
+                sum += r.wedge;
+                wedge_in_b = wedge_in_b && same_flux(sum, fb) && r.wedge.bulk > 0.0 && r.wedge.stored == r.wedge.bulk;
+            }
+            else
+                heads_ok = heads_ok && same_flux(fa, fb);
+        }
+    bool log_ok = la.size() == sink.got.size() && la.size() == lb.size();
+    for (std::size_t k = 0; log_ok && k < la.size(); ++k)
+        log_ok = la[k].year == lb[k].year && la[k].hollow == lb[k].hollow && la[k].released_g == lb[k].released_g
+                 && la[k].released_g == sink.got[k].wedge.bulk;
+    bool state_ok = true;
+    for (std::size_t i = 0; i < set.hollows.size(); ++i)
+    {
+        state_ok = state_ok && a.stored_g(i) == b.stored_g(i);
+        for (int n = 0; n < kNuclides; ++n) state_ok = state_ok && a.atoms(i, n) == b.atoms(i, n);
+    }
+    std::cout << "H16: " << sink.got.size() << " wedges to the sink over 3000 yr (" << n_fail_years
+              << " hollow failure-years)\n";
+    check(!sink.got.empty(), "H16 failures reach the sink");
+    check(log_ok, "H16 sink receives the wedges of the failure log, bulk bitwise; logs equal with and without sink");
+    check(at_head, "H16 sink called with the hollow's link, head pixel and year");
+    check(wedge_in_b, "H16 failure year: head flux without sink = head flux with sink + wedge, bitwise");
+    check(heads_ok, "H16 other years: head fluxes bitwise equal with and without sink");
+    check(state_ok, "H16 hollow mass and atoms bitwise equal with and without sink");
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -772,6 +858,7 @@ int main(int argc, char* argv[])
         h5();
         store();
         failures(argc > 1 ? argv[1] : nullptr);
+        h16();
     }
     catch (const std::exception& e)
     {

@@ -15,8 +15,11 @@
 //                          the parameter files of both CLIs (and a second
 //                          storage run: well_mixed_lauer_willenbring, no
 //                          sample points; and a third: geometric hollows with
-//                          no channel storage, failing often; and a fourth:
-//                          storage_model hollow_network)
+//                          no channel storage, failing often; a fourth:
+//                          storage_model hollow_network; a fifth and sixth:
+//                          storage_model event_fill with no hollows and no
+//                          events, and with prescribed hollows plus one
+//                          500 m^3 landslide on the trunk in year 100)
 //   (lsdtt-cosmo-prediction, then lsdtt-cosmo-storage, run on them)
 //   --compare <dir>        T-V4: the storage run's instantaneous rasters equal
 //                          lsdtt-cosmo-prediction's accumulated rasters
@@ -33,6 +36,15 @@
 //                          and yearly depths written, upland and routing mass
 //                          balances close (1e-9), the routing takes what the
 //                          upland delivers, hollows fail        (property)
+//                          The event_fill runs: with no events the full
+//                          concentration rasters equal the reference rasters
+//                          at every pixel (float equality) and the storage
+//                          signal rasters are 0 wherever finite (metamorphic);
+//                          with events, event_fill_prescribed_g = 500 x 1800
+//                          x 1e3 g (1e-6, the float parameter), balance
+//                          relative error < 1e-9, one landslide, hollow
+//                          failures delivered as debris flows, model_status
+//                          hybrid, a row per link                (property)
 // -----------------------------------------------------------------------------
 
 #include <cmath>
@@ -156,6 +168,39 @@ int write_fixture(const std::string& dir)
           "spin_up_yr: 300\n"
           "report_window_yr: 200\n"
           "write_output_format: gtiff\n";
+    const std::string ef_common =
+        "analysis_mode: network\n"
+        "storage_model: event_fill\n"
+        "be10_concentration_raster_prefix: cpred_Be10_step_crn_conc\n"
+        "al26_concentration_raster_prefix: cpred_Al26_step_crn_conc\n"
+        "c14_concentration_raster_prefix: cpred_C14_step_crn_conc\n"
+        "quartz_weight_raster_prefix: cpred_QUARTZ_WEIGHT\n"
+        "effective_erosion_rate: 0.01\n"
+        "threshold_contributing_pixels: 20\n"
+        "spin_up_yr: 300\n"
+        "report_window_yr: 200\n"
+        "write_output_format: gtiff\n";
+    std::ofstream s5(dir + "/cstore_ef.param");
+    s5 << "read_path: " << dir << "/\nread_fname: cstore_dem.tif\nwrite_path: " << dir
+       << "/\nwrite_fname: cstore_ef\n" << ef_common;
+    std::ofstream s6(dir + "/cstore_ef_events.param");
+    s6 << "read_path: " << dir << "/\nread_fname: cstore_dem.tif\nwrite_path: " << dir
+       << "/\nwrite_fname: cstore_ef_events\n" << ef_common
+       << "hollow_model: prescribed\n"
+          "hollow_trigger_return_period_yr: 5\n"
+          "hollow_mean_recurrence_yr: 50\n"
+          "event_fill_events_fname: ef_events.csv\n"
+          "event_fill_events_snap_max_search_radius_pixels: 10\n"
+          "event_fill_statistics_bands: 0,0.5,0,1;0.5,100,0,1\n"
+          "write_event_fill_inventory_csv: true\n";
+    // One landslide on the trunk (the lower sample point), year 100.
+    {
+        std::ofstream ev(dir + "/ef_events.csv");
+        ev.precision(12);
+        const lsdtt_lonlat ll = cell_center_to_lonlat(m, nr - 4, nc / 2, t);
+        ev << "year,latitude,longitude,volume_m3,event_type\n100," << ll.latitude << "," << ll.longitude
+           << ",500,landslide\n";
+    }
     std::cout << "wrote the coupling fixture in " << dir << "\n";
     return 0;
 }
@@ -313,6 +358,70 @@ int compare(const std::string& dir)
               "hollow_network: upland and routing mass balances; routing takes what the upland delivers");
         check(v["hollow_failures"] > 0 && v["outlet_stored_fraction"] > 0.0 && v["outlet_stored_fraction"] <= 1.0,
               "hollow_network: hollows fail; outlet stored fraction in (0, 1]");
+    }
+    // event_fill, no hollows and no events: full = reference.
+    {
+        long n_cmp = 0, n_bad = 0, n_sig = 0, n_sig_bad = 0;
+        for (const char* nuc : {"Be10", "Al26", "C14"})
+        {
+            const lsdtt_raster_cpu a = read(dir + "/cstore_ef_storage_full_" + nuc + "_conc.tif");
+            const lsdtt_raster_cpu b = read(dir + "/cstore_ef_storage_ref_" + nuc + "_conc.tif");
+            for (int r = 0; r < a.get_meta().n_rows; ++r)
+                for (int c = 0; c < a.get_meta().n_cols; ++c)
+                {
+                    const bool va = a.get_mask_array()(r, c) != 0, vb = b.get_mask_array()(r, c) != 0;
+                    if (va != vb) { ++n_bad; continue; }
+                    if (!va) continue;
+                    ++n_cmp;
+                    if (a.get_data_array()(r, c) != b.get_data_array()(r, c)) ++n_bad;
+                }
+        }
+        for (const char* sg : {"Be10", "C14", "R1410"})
+        {
+            const lsdtt_raster_cpu a = read(dir + "/cstore_ef_storage_signal_" + std::string(sg) + ".tif");
+            for (int r = 0; r < a.get_meta().n_rows; ++r)
+                for (int c = 0; c < a.get_meta().n_cols; ++c)
+                    if (a.get_mask_array()(r, c) && std::isfinite(a.get_data_array()(r, c)))
+                    {
+                        ++n_sig;
+                        if (a.get_data_array()(r, c) != 0.0f) ++n_sig_bad;
+                    }
+        }
+        std::cout << "event_fill, no events: " << n_cmp << " pixel-nuclides full vs reference, " << n_bad
+                  << " differ; " << n_sig << " finite signal pixels, " << n_sig_bad << " non-zero\n";
+        check(n_bad == 0 && n_cmp > 3 * 3000, "event_fill no events: full rasters = reference rasters at every pixel");
+        check(n_sig > 3000 && n_sig_bad == 0, "event_fill no events: storage signal rasters 0 wherever finite");
+    }
+    // event_fill with hollows and one landslide.
+    {
+        std::ifstream sm(dir + "/cstore_ef_events_storage_summary.csv");
+        std::map<std::string, std::string> v;
+        std::string l;
+        std::getline(sm, l);
+        while (std::getline(sm, l))
+        {
+            const auto c = l.find(',');
+            v[l.substr(0, c)] = l.substr(c + 1);
+        }
+        auto d = [&](const char* k) { return v.count(k) ? std::stod(v[k]) : std::nan(""); };
+        const double want = 500.0 * 1800.0 * 1.0e3;
+        const double e = std::fabs(d("event_fill_prescribed_g") - want) / want;
+        const int links = count_lines(dir + "/cstore_ef_events_storage_event_fill_links.csv") - 1;
+        const int bands = count_lines(dir + "/cstore_ef_events_storage_event_fill_bands.csv") - 1;
+        const int inv = count_lines(dir + "/cstore_ef_events_storage_event_fill_inventory.csv") - 1;
+        std::cout << "event_fill, events: prescribed " << d("event_fill_prescribed_g") << " g (rel error " << e
+                  << "), balance " << d("event_fill_balance_relative_error") << ", landslides " << d("n_landslides")
+                  << ", debris flows " << d("n_debris_flows") << " (hollow failures " << d("hollow_failures")
+                  << "), status " << v["model_status"] << ", " << links << " link rows (summary " << d("links")
+                  << "), " << bands << " bands, " << inv << " inventory rows, outlet stored fraction "
+                  << d("outlet_stored_fraction") << "\n";
+        check(e < 1e-6, "event_fill events: event_fill_prescribed_g = 500 x 1800 x 1e3 g (1e-6)");
+        check(d("event_fill_balance_relative_error") < 1e-9, "event_fill events: balance relative error < 1e-9");
+        check(d("n_landslides") == 1.0, "event_fill events: one landslide");
+        check(d("hollow_failures") > 0 && d("n_debris_flows") == d("hollow_failures"),
+              "event_fill events: every hollow failure delivered as a debris flow");
+        check(v["model_status"] == "hybrid", "event_fill: summary model_status hybrid");
+        check(links == static_cast<int>(d("links")) && bands == 2, "event_fill: a row per link, a row per band");
     }
     std::cout << g_checks << " checks, " << g_failures << " failures\n";
     return g_failures == 0 ? 0 : 1;
