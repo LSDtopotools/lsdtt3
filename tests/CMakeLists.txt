@@ -7178,6 +7178,323 @@ add_test(NAME unit_cosmo_raster_axis_order COMMAND lsdtt-test-cosmo-raster-axis-
 lsdtt_set_tests_properties(unit_cosmo_raster_axis_order PROPERTIES
     LABELS "cosmo")
 
+# Cosmogenic sand-storage tracer, Stage 0 (detectability): the per-pathway
+# closed forms equal lsdtt_crn_particle for every non-emulator muon scheme, the
+# inversion round-trips, the two-isotope island lines meet at saturation, and
+# stone / lsdn / CRONUS-emulator site production behaves as each scheme says.
+add_executable(lsdtt-test-cosmo-storage-detectability cpp/test_cosmo_storage_detectability.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-detectability PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_detectability
+         COMMAND lsdtt-test-cosmo-storage-detectability
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_detectability PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the atom-carrying stratigraphic
+# stack. A deposit buried in place has the particle burial profile at every
+# depth, before and after a partial removal; a thin released slab equals the
+# Stage 0 point value; removals conserve mass and atoms; lazy update equals
+# annual stepping; split removals equal one removal.
+add_executable(lsdtt-test-cosmo-storage-stratigraphy cpp/test_cosmo_storage_stratigraphy.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-stratigraphy PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_stratigraphy
+         COMMAND lsdtt-test-cosmo-storage-stratigraphy
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_stratigraphy PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the network engine. With no storage
+# the routed concentration is the accumulation kernel's, bit for bit; mixing is
+# in atoms at confluences; a one-year hold at every link conserves mass and
+# atoms; links are receiver chains with one outlet pixel.
+add_executable(lsdtt-test-cosmo-storage-network cpp/test_cosmo_storage_network.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-network PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_network COMMAND lsdtt-test-cosmo-storage-network)
+lsdtt_set_tests_properties(unit_cosmo_storage_network PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the reach_capacity storage model
+# (event deposits in each link's valley floor, depth removal most recent
+# first, borrowed event supply repaid by withholding outflow, network fill
+# held at a target). Width law, zero-event identity, exact sediment budget,
+# equilibrium and relaxed fill, determinism, stored fraction and residence.
+add_executable(lsdtt-test-cosmo-storage-reach-capacity cpp/test_cosmo_storage_reach_capacity.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-reach-capacity PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_reach_capacity
+         COMMAND lsdtt-test-cosmo-storage-reach-capacity
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_reach_capacity PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the active layer (active-bed
+# reference run). Closed-form annual reservoir update = RK4, mass conserved,
+# steady state, transit signal zero at infinite velocity, storage signal zero
+# with no floods, production in transit raises Be-10.
+add_executable(lsdtt-test-cosmo-storage-active-layer cpp/test_cosmo_storage_active_layer.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-active-layer PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_active_layer
+         COMMAND lsdtt-test-cosmo-storage-active-layer
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_active_layer PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the three runs (instantaneous,
+# active-bed reference, full) on one forcing stream, transit and storage
+# signals, basinwide inversion at sample points, network profiles.
+add_executable(lsdtt-test-cosmo-storage-scenario cpp/test_cosmo_storage_scenario.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-scenario PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_scenario
+         COMMAND lsdtt-test-cosmo-storage-scenario
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_scenario PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: the well_mixed storage model
+# against Lauer & Willenbring (2010) eqs. 17 and 20 (Neuse case 2),
+# Pizzuto & Huffman (2025) eqs. 36-38, and the Yanites (2009) bucket.
+add_executable(lsdtt-test-cosmo-storage-well-mixed cpp/test_cosmo_storage_well_mixed.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-well-mixed PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_well_mixed COMMAND lsdtt-test-cosmo-storage-well-mixed)
+lsdtt_set_tests_properties(unit_cosmo_storage_well_mixed PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 2: Benda & Dunne (1997b) routing and
+# the 1997a supply coupled to the tracer network (oregon_coast_range preset).
+add_executable(lsdtt-test-cosmo-storage-benda-dunne-routing cpp/test_cosmo_storage_benda_dunne_routing.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-benda-dunne-routing PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_benda_dunne_routing COMMAND lsdtt-test-cosmo-storage-benda-dunne-routing)
+lsdtt_set_tests_properties(unit_cosmo_storage_benda_dunne_routing PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 2: the Benda & Dunne (1997a)
+# stochastic supply model (oregon_coast_range preset): equations, Table 1,
+# store balance and fire recurrence asserted; their published results printed.
+add_executable(lsdtt-test-cosmo-storage-benda-dunne cpp/test_cosmo_storage_benda_dunne.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-benda-dunne PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_benda_dunne COMMAND lsdtt-test-cosmo-storage-benda-dunne)
+lsdtt_set_tests_properties(unit_cosmo_storage_benda_dunne PROPERTIES
+    LABELS "cosmo")
+
+# Shared cosmo site: crn_nc_fname resolution (relative to read_path, absolute
+# as given, a missing named file throws instead of falling back to the
+# standard atmosphere).
+add_executable(lsdtt-test-cosmo-site-crn-path cpp/test_cosmo_site_crn_path.cpp)
+target_link_libraries(lsdtt-test-cosmo-site-crn-path PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_site_crn_path
+         COMMAND lsdtt-test-cosmo-site-crn-path
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_site_crn_path PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 2: hollows (one per first-order
+# channel head; prescribed or steep-patch capacity; supply-limited filling;
+# storm-driven failure on the flood stream).
+add_executable(lsdtt-test-cosmo-storage-hollow cpp/test_cosmo_storage_hollow.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-hollow PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_hollow
+         COMMAND lsdtt-test-cosmo-storage-hollow
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_hollow PROPERTIES
+    LABELS "cosmo")
+
+# Global sensitivity designs and estimators in src/utils/lsdtt_sensitivity
+# (Morris elementary effects; Saltelli A/B/AB_i with S1 and Jansen ST) against
+# a linear model and the Ishigami function, whose indices are known exactly.
+add_executable(lsdtt-test-sensitivity-design cpp/test_sensitivity_design.cpp)
+target_link_libraries(lsdtt-test-sensitivity-design PRIVATE lsdtt3_cpu)
+add_test(NAME unit_sensitivity_design COMMAND lsdtt-test-sensitivity-design)
+lsdtt_set_tests_properties(unit_sensitivity_design PROPERTIES
+    LABELS "cosmo;statistics")
+
+# Cosmogenic sand-storage tracer, Phase 5: attribution of a signal at a sample
+# point to process ensembles (detection ellipse, priors, both views, Be-10-only
+# reading) against synthetic ensembles with closed-form fractions.
+add_executable(lsdtt-test-cosmo-storage-attribution cpp/test_cosmo_storage_attribution.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-attribution PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_attribution COMMAND lsdtt-test-cosmo-storage-attribution)
+lsdtt_set_tests_properties(unit_cosmo_storage_attribution PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 4: grain_history (SedRes mode of
+# Ben-Israel et al. 2022, Torres et al. 2017 tempered-Pareto durations): the
+# episode update, production with depth, the SedRes Stone scaling against the
+# paper's Table 1 rates, the draws, the n-event transit identity (T-R8) and the
+# SedRes match window against the closed form.
+add_executable(lsdtt-test-cosmo-storage-grain-history cpp/test_cosmo_storage_grain_history.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-grain-history PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_grain_history COMMAND lsdtt-test-cosmo-storage-grain-history)
+lsdtt_set_tests_properties(unit_cosmo_storage_grain_history PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 3: event_fill floor primitives (strips,
+# split, merge, cut to level, proportional column removal) and one link's
+# pathways (slot incision, riser retreat, flood flush, debris-flow scour),
+# with residence statistics.
+add_executable(lsdtt-test-cosmo-storage-event-fill cpp/test_cosmo_storage_event_fill.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-event-fill PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_storage_event_fill
+         COMMAND lsdtt-test-cosmo-storage-event-fill
+                 ${CMAKE_SOURCE_DIR}/data/crn_parameters.nc)
+lsdtt_set_tests_properties(unit_cosmo_storage_event_fill PROPERTIES
+    LABELS "cosmo")
+
+# Cosmogenic sand-storage tracer, Phase 1: end-to-end coupling by file (T-V4).
+# A driver writes a projected synthetic DEM and both parameter files;
+# lsdtt-cosmo-prediction writes the per-pixel concentration, quartz weight and
+# accumulated rasters; lsdtt-cosmo-storage (analysis_mode: network) reads them
+# and runs the three runs; the driver then checks the instantaneous rasters
+# equal the accumulated ones at every pixel, bit for bit. No Python.
+set(LSDTT_COSMO_STORAGE_COUPLING_DIR "${CMAKE_CURRENT_BINARY_DIR}/cosmo_storage_coupling")
+file(MAKE_DIRECTORY "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+add_executable(lsdtt-test-cosmo-storage-coupling cpp/test_cosmo_storage_coupling.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-coupling PRIVATE lsdtt3_cpu)
+add_test(NAME fixture_cosmo_storage_coupling
+         COMMAND lsdtt-test-cosmo-storage-coupling --write-fixture "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(fixture_cosmo_storage_coupling PROPERTIES
+    LABELS "fixture;cosmo"
+    FIXTURES_SETUP cosmo_storage_coupling_inputs)
+add_test(NAME fixture_cosmo_storage_coupling_prediction
+         COMMAND lsdtt-cosmo-prediction "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cpred.param)
+lsdtt_set_tests_properties(fixture_cosmo_storage_coupling_prediction PROPERTIES
+    LABELS "fixture;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_inputs
+    FIXTURES_SETUP cosmo_storage_coupling_prediction)
+add_test(NAME smoke_cosmo_storage_network
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_network
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_no_samples
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_lw.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_no_samples PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_hollows
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_hollow.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_hollows PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_hollows
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_hollow_network
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_hn.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_hollow_network PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_hollow_network
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+# event_fill (hybrid): no hollows and no events (full run = reference run),
+# and prescribed hollows plus one 500 m^3 landslide on the trunk.
+add_test(NAME smoke_cosmo_storage_network_event_fill
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_ef.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_event_fill PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_event_fill
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_network_event_fill_events
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cstore_ef_events.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_network_event_fill_events PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_prediction
+    FIXTURES_SETUP cosmo_storage_coupling_event_fill
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+# grain_history (Phase 4; no DEM): SedRes match on three Po samples and a
+# forward run with Torres durations; the outputs are checked by
+# unit_cosmo_storage_grain_history_cli.
+add_test(NAME smoke_cosmo_storage_grain_history_sedres
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cgh_sedres.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_grain_history_sedres PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_inputs
+    FIXTURES_SETUP cosmo_storage_grain_history
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME smoke_cosmo_storage_grain_history_forward
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cgh_forward.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_grain_history_forward PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_inputs
+    FIXTURES_SETUP cosmo_storage_grain_history
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME unit_cosmo_storage_grain_history_cli
+         COMMAND lsdtt-test-cosmo-storage-coupling --compare-grain-history "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(unit_cosmo_storage_grain_history_cli PROPERTIES
+    LABELS "cosmo"
+    FIXTURES_REQUIRED cosmo_storage_grain_history)
+add_test(NAME unit_cosmo_storage_coupling
+         COMMAND lsdtt-test-cosmo-storage-coupling --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(unit_cosmo_storage_coupling PROPERTIES
+    LABELS "cosmo"
+    FIXTURES_REQUIRED "cosmo_storage_coupling_network;cosmo_storage_coupling_hollows;cosmo_storage_coupling_hollow_network;cosmo_storage_coupling_event_fill")
+
+# Cosmogenic sand-storage tracer, Phase 5: analysis_mode ensemble (seeds,
+# Morris, Sobol and list designs run in process) and attribution, on the
+# coupling fixture. The driver writes cens_* parameter, factor and list files
+# and three sample points (outlet and mid-trunk from the coupling network run's
+# profile, and a channel head);
+# two plain network runs give the reference for the seeds ensemble; the unit
+# test checks ensemble rows against them, the Morris and Sobol tables against
+# lsdtt_sensitivity on the written rows, the list overrides, the relaxed
+# mode (target_fill_drift_per_kyr moves the final fill; drift 0 equals the
+# seeds run), and the attribution against direct calls of the attribution
+# module. The failure_* cases are the refusals, checked on their FATAL
+# messages.
+add_executable(lsdtt-test-cosmo-storage-ensemble-cli cpp/test_cosmo_storage_ensemble_cli.cpp)
+target_link_libraries(lsdtt-test-cosmo-storage-ensemble-cli PRIVATE lsdtt3_cpu)
+add_test(NAME fixture_cosmo_storage_ensemble_cli
+         COMMAND lsdtt-test-cosmo-storage-ensemble-cli --write-fixture "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(fixture_cosmo_storage_ensemble_cli PROPERTIES
+    LABELS "fixture;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_coupling_network
+    FIXTURES_SETUP cosmo_storage_ensemble_inputs)
+foreach(_cens_case network_seed33:cens_plain33 network_seed34:cens_plain34 seeds:cens_seeds
+                   morris:cens_morris sobol:cens_sobol list:cens_list list_none:cens_none
+                   drift:cens_drift)
+    string(REPLACE ":" ";" _cens_pair "${_cens_case}")
+    list(GET _cens_pair 0 _cens_name)
+    list(GET _cens_pair 1 _cens_param)
+    add_test(NAME smoke_cosmo_storage_ensemble_${_cens_name}
+             COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" ${_cens_param}.param)
+    lsdtt_set_tests_properties(smoke_cosmo_storage_ensemble_${_cens_name} PROPERTIES
+        LABELS "cli;cosmo"
+        FIXTURES_REQUIRED "cosmo_storage_coupling_prediction;cosmo_storage_ensemble_inputs"
+        FIXTURES_SETUP cosmo_storage_ensemble_runs
+        PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+endforeach()
+add_test(NAME smoke_cosmo_storage_attribution
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cens_attr.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_attribution PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED cosmo_storage_ensemble_runs
+    FIXTURES_SETUP cosmo_storage_ensemble_attribution
+    PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
+add_test(NAME unit_cosmo_storage_ensemble_cli
+         COMMAND lsdtt-test-cosmo-storage-ensemble-cli --compare "${LSDTT_COSMO_STORAGE_COUPLING_DIR}")
+lsdtt_set_tests_properties(unit_cosmo_storage_ensemble_cli PROPERTIES
+    LABELS "cosmo"
+    FIXTURES_REQUIRED "cosmo_storage_ensemble_runs;cosmo_storage_ensemble_attribution")
+foreach(_cens_case
+        "unknown_factor:cens_bad_unknown:FATAL: ensemble_factors_fname: .not_a_parameter. is not a network-mode parameter"
+        "string_factor:cens_bad_string:FATAL: ensemble_factors_fname: storage_model is a string parameter"
+        "seed_factor:cens_bad_seed:FATAL: ensemble_factors_fname: random_seed cannot be a factor"
+        "no_sample_points:cens_bad_nopoints:FATAL: analysis_mode ensemble needs sample_points_fname"
+        "max_runs:cens_bad_maxruns:FATAL: the design has 40 runs .* more than ensemble_max_runs .5.")
+    string(REPLACE ":" ";" _cens_pair "${_cens_case}")
+    list(GET _cens_pair 0 _cens_name)
+    list(GET _cens_pair 1 _cens_param)
+    list(SUBLIST _cens_pair 2 -1 _cens_rest)
+    list(JOIN _cens_rest ":" _cens_regex)
+    add_test(NAME failure_cosmo_storage_ensemble_${_cens_name}
+             COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" ${_cens_param}.param)
+    lsdtt_set_tests_properties(failure_cosmo_storage_ensemble_${_cens_name} PROPERTIES
+        LABELS "cli;cosmo"
+        FIXTURES_REQUIRED cosmo_storage_ensemble_inputs
+        PASS_REGULAR_EXPRESSION "${_cens_regex}")
+endforeach()
+
 # Stage 11: four-cardinal centred-difference gradient shared by the
 # vertical-units check and the LEM timestep diagnosis (C18).
 add_executable(lsdtt-test-raster-central-difference cpp/test_raster_central_difference.cpp)
@@ -12017,6 +12334,29 @@ lsdtt_set_tests_properties(smoke_cosmo_landslides_help PROPERTIES
     LABELS "cli;landslide"
     PASS_REGULAR_EXPRESSION "long_term_erosion_rate_mm_kyr")
 
+# lsdtt-cosmo-storage (experimental status, in the wheel since 2026-12-10).
+# Help renders, and a small Stage 0
+# detectability run over the four production choices writes its CSVs with no
+# inversion failures. The numbers are tested at library level in
+# unit_cosmo_storage_detectability.
+add_test(NAME smoke_cosmo_storage_help COMMAND lsdtt-cosmo-storage -h)
+lsdtt_set_tests_properties(smoke_cosmo_storage_help PROPERTIES
+    LABELS "cli;cosmo"
+    PASS_REGULAR_EXPRESSION "virtual_velocity_m_yr")
+
+add_lsdtt_cli_smoke_test(
+    smoke_cosmo_storage_detectability
+    lsdtt-cosmo-storage
+    cosmo_storage_detectability.param.in
+    cstore_detectability_storage.csv
+    --stdout-contains "lsdn + cronusEmulatorLSDn"
+    --stdout-contains "0 inversion failures"
+    --expect-file-contains "cstore_detectability_storage.csv:detectable_ratio_C14_Be10"
+    --expect-file-contains "cstore_detectability_summary.csv:crossover_C14_Be10_mm_kyr"
+)
+lsdtt_set_tests_properties(smoke_cosmo_storage_detectability
+    PROPERTIES LABELS "cli;cosmo")
+
 # End-to-end on the tiny fixture: an event is placed and the inventory written.
 add_lsdtt_cli_smoke_test(
     smoke_cosmo_landslides_single_event
@@ -14400,7 +14740,7 @@ set(LSDTT_DOMAIN_RULES
     "gdal_"                  "gdal"
     "proj_grid"              "gdal"
     # Library-level statistics (src/utils/lsdtt_statistics and relatives).
-    "order_statistics"       "core"
+    "order_statistics|sensitivity_design" "core"
     # Slope-stability numerics in src/utils (uniform-combination CDFs,
     # equal-density sampling, the Brent minimiser). Library-level, so "core"
     # like the statistics above; the tests also carry their own

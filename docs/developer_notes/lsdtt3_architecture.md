@@ -42,6 +42,7 @@ lsdtt3/
 │   ├── lsdtt-cosmo-column-tool.cpp
 │   ├── lsdtt-cosmo-landslides.cpp
 │   ├── lsdtt-cosmo-prediction.cpp
+│   ├── lsdtt-cosmo-storage.cpp
 │   ├── lsdtt-cosmo-tool.cpp
 │   ├── lsdtt-cross-sections.cpp
 │   ├── lsdtt-distributed-hydrology.cpp
@@ -122,7 +123,7 @@ lsdtt3/
 ├── src/
 │   ├── core/
 │   │   ├── lsdtt_types.hpp                  — all lightweight shared primitive types (see below)
-│   │   ├── lsdtt_raster_meta.hpp            — metadata struct + CRS validation
+│   │   ├── lsdtt_raster_meta.hpp/.cpp       — metadata struct; CRS methods in the .cpp (no GDAL in the header)
 │   │   ├── lsdtt_raster_base.hpp/.cpp       — abstract raster dispatch interface
 │   │   ├── lsdtt_raster_result.hpp          — plain data-transfer struct for rasters returned by core-layer engines
 │   │   ├── lsdtt_gdal_init.hpp/.cpp         — one-time GDAL/PROJ init and data pinning
@@ -141,7 +142,6 @@ lsdtt3/
 │   │   ├── lsdtt_junction_network_base.hpp  — abstract channel network interface + lsdtt_junction_network_options
 │   │   ├── lsdtt_flow_base.hpp              — abstract D8 flow interface + lsdtt_flowinfo_options
 │   │   ├── lsdtt_hydraulic_base.hpp         — abstract graph-based hydraulic routing interface + lsdtt_hydraulic_options
-│   │   ├── lsdtt_raster_meta.hpp/.cpp       — raster metadata; CRS methods in the .cpp
 │   │   ├── lsdtt_crs_suggest.hpp/.cpp       — CRS inspection and projection recommendation
 │   │   ├── lsdtt_raster_reproject.hpp/.cpp  — CRS reprojection
 │   │   ├── lsdtt_raster_warp.hpp/.cpp       — GDAL warp helpers
@@ -319,6 +319,19 @@ lsdtt3/
 │   │   ├── lsdtt_least_cost_path.hpp/.cpp                    — least-cost path computation
 │   │   ├── lsdtt_cosmo_raster_cpu.hpp/.cpp                   — raster CRN: production, SS/step-change concentration, flow accumulation
 │   │   ├── lsdtt_cosmo_site_cpu.hpp/.cpp                     — single-site CRN calculations
+│   │   ├── lsdtt_cosmo_storage_detectability_cpu.hpp/.cpp    — storage-tracer Stage 0 detectability
+│   │   ├── lsdtt_cosmo_storage_stratigraphy_cpu.hpp/.cpp     — storage-tracer exact deposit stack
+│   │   ├── lsdtt_cosmo_storage_network_cpu.hpp/.cpp          — storage-tracer annual network routing engine (steps links, or pixels for per-pixel models)
+│   │   ├── lsdtt_cosmo_storage_reach_capacity_cpu.hpp/.cpp   — storage-tracer reach-capacity valley fills (Gumbel floods)
+│   │   ├── lsdtt_cosmo_storage_active_layer_cpu.hpp/.cpp     — storage-tracer active layer (reference run; per reach or per pixel)
+│   │   ├── lsdtt_cosmo_storage_scenario_cpu.hpp/.cpp         — storage-tracer three runs, signals, sample inversion, profiles
+│   │   ├── lsdtt_cosmo_storage_well_mixed_cpu.hpp/.cpp       — storage-tracer well_mixed model (Yanites bucket, Lauer & Willenbring)
+│   │   ├── lsdtt_cosmo_storage_hollow_cpu.hpp/.cpp           — storage-tracer hollows: one per first-order channel head, prescribed or steep-patch capacity
+│   │   ├── lsdtt_cosmo_storage_benda_dunne_cpu.hpp/.cpp      — storage-tracer oregon_coast_range supply: Benda & Dunne (1997a) hollows, fire, storms, debris flows
+│   │   ├── lsdtt_cosmo_storage_benda_dunne_routing_cpu.hpp/.cpp — storage-tracer hollow_network: 1997a supply timing the erosion budget on 1 km² cells + 1997b segment routing
+│   │   ├── lsdtt_cosmo_storage_event_fill_cpu.hpp/.cpp      — storage-tracer event_fill (hybrid, labelled): valley-floor strips filled by debris flows and landslides, slot incision and riser retreat
+│   │   ├── lsdtt_cosmo_storage_grain_history_cpu.hpp/.cpp   — storage-tracer grain_history: single-grain Be-10/Al-26 burial histories (SedRes mode of Ben-Israel et al. 2022; Torres et al. 2017 tempered-Pareto durations, hybrid)
+│   │   ├── lsdtt_cosmo_storage_attribution_cpu.hpp/.cpp     — storage-tracer attribution: per-process ensemble fractions inside the detection ellipse, posteriors with user priors, detectable fractions, observation grids (apparent-rate and two-isotope views)
 │   │   ├── lsdtt_crn_parameters.hpp/.cpp                     — Stone 2000 scaling, muon schemes, ERA40/palaeomagnetic correction
 │   │   ├── lsdtt_crn_column.hpp/.cpp                         — 1-D transient CRN column simulation
 │   │   ├── lsdtt_crn_particle.hpp                            — header-only: SS and transient nuclide concentration particle
@@ -365,6 +378,7 @@ lsdtt3/
 │       ├── lsdtt_binary_array2d_tracing.hpp/.cpp — binary array tracing utilities
 │       ├── lsdtt_distributions.hpp/.cpp     — parametric distribution fitting: normal, exponential, Weibull, Pareto (MLE + KS)
 │       ├── lsdtt_scaling_fit.hpp/.cpp       — power-law scaling y = alpha x^gamma by OLS and RMA, bootstrap intervals
+│       ├── lsdtt_sensitivity.hpp/.cpp       — global sensitivity designs and estimators: Morris trajectories (mu, mu*, sigma), Saltelli A/B/AB_i design, S1 and Jansen ST with bootstrap intervals; the model is never called
 │       ├── lsdtt_statistics.hpp/.cpp        — descriptive statistics (median, MAD, stddev, etc.)
 │       ├── lsdtt_histogram.hpp/.cpp         — histogram, PDF, CDF
 │       ├── lsdtt_statistical_tests.hpp/.cpp — nonparametric tests, KS, circular statistics
@@ -416,7 +430,7 @@ the utility-layer numerical functions.
 modules by subsystem so you can find your way around; they are not maintained
 line-by-line against the build. To see exactly what is compiled, read
 `LSDTT3_CORE_SOURCES`, `LSDTT3_UTILS_SOURCES` and `LSDTT3_CPU_SOURCES` in
-`CMakeLists.txt`. At the time of writing (2026-11-23) that is 34 core, 11 utils and 173 CPU
+`CMakeLists.txt`. At the time of writing (2026-12-06) that is 35 core, 12 utils and 181 CPU
 translation units, plus `lsdtt_chi_ksn_inversion_cpu` when Eigen3 is found.
 
 
@@ -429,7 +443,7 @@ parameter parsing, projection and vector plumbing:
 **`lsdtt3_utils` sources** (`src/utils/`) — backend-neutral numerics with no
 raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 
-`lsdtt_binary_array2d_tracing`, `lsdtt_distributions`, `lsdtt_scaling_fit`, `lsdtt_histogram`, `lsdtt_image_filters`, `lsdtt_natural_breaks`, `lsdtt_regression`, `lsdtt_signal1d`, `lsdtt_splines`, `lsdtt_statistical_tests`, `lsdtt_statistics`, `lsdtt_threshold_selection`
+`lsdtt_binary_array2d_tracing`, `lsdtt_distributions`, `lsdtt_scaling_fit`, `lsdtt_histogram`, `lsdtt_image_filters`, `lsdtt_natural_breaks`, `lsdtt_regression`, `lsdtt_sensitivity`, `lsdtt_signal1d`, `lsdtt_splines`, `lsdtt_statistical_tests`, `lsdtt_statistics`, `lsdtt_threshold_selection`
 
 
 **`lsdtt3_cpu` sources** (`src/cpu/`), by subsystem:
@@ -462,7 +476,7 @@ raster or GDAL dependency (see [`lsdtt_utils_guide.md`](lsdtt_utils_guide.md)):
 *Lithology and erodibility*: `lsdtt_lithology_channel_stats_cpu`, `lsdtt_lithology_relative_erodibility_cpu`, `lsdtt_erodibility_calibration_cpu` (the lithology-map reader, `lsdtt_lithology_map_cpu`, is listed under landscape evolution)
 
 
-*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
+*Cosmogenic nuclides*: `lsdtt_cosmo_raster_cpu`, `lsdtt_cosmo_site_cpu`, `lsdtt_cosmo_storage_detectability_cpu`, `lsdtt_cosmo_storage_stratigraphy_cpu`, `lsdtt_cosmo_storage_network_cpu`, `lsdtt_cosmo_storage_reach_capacity_cpu`, `lsdtt_cosmo_storage_active_layer_cpu`, `lsdtt_cosmo_storage_scenario_cpu`, `lsdtt_cosmo_storage_well_mixed_cpu`, `lsdtt_cosmo_storage_hollow_cpu`, `lsdtt_cosmo_storage_benda_dunne_cpu`, `lsdtt_cosmo_storage_benda_dunne_routing_cpu`, `lsdtt_cosmo_storage_event_fill_cpu`, `lsdtt_cosmo_storage_grain_history_cpu`, `lsdtt_cosmo_storage_attribution_cpu`, `lsdtt_crn_parameters`, `lsdtt_crn_column`, `lsdtt_crn_diagnostics`, `lsdtt_cronus_v3_input`, `lsdtt_quartz_fertility_cpu`, `lsdtt_niemi_ensemble_cpu`
 
 
 *Landslides*: `lsdtt_landslide_crn_cpu`, `lsdtt_landslide_event_cpu`, `lsdtt_landslide_placement_cpu`, `lsdtt_landslide_size_cpu`
@@ -635,7 +649,8 @@ real hardware. There is no `lsdtt_raster_gpu`; `lsdtt_backend_factory.cpp`
 includes such a header under `#ifdef LSDTT_GPU_ENABLED`, a macro CMake never
 defines. See [`gpu_compute.md`](gpu_compute.md) for what is actually built.
 
-**`src/utils/`** — header-only utilities with no backend dependency.
+**`src/utils/`** — backend-neutral numerics with no raster or GDAL dependency:
+the `lsdtt3_utils` static library plus header-only helpers.
 
 **Abstract interface pattern:**
 ```
@@ -1233,6 +1248,43 @@ Current CLI programs are:
   Cosmogenic nuclide analysis for earthquake-triggered landslides. Models CRN 
   concentration in landslide samples accounting for burial, incomplete exhumation, 
   and depth-integrated production. Supports ensemble models for undated samples.
+
+- **`lsdtt-cosmo-storage.cpp`** *(experimental status; in the wheel and the
+  `core` release profile since 2026-12-10)*  
+  Cosmogenic nuclides in sand stored in valley deposits. Five modes.
+  `detectability`: idealised single-site storage, step-change and landslide
+  histories, reported as concentrations, C-14/Be-10 and Al-26/Be-10 ratios,
+  apparent erosion rates and detectability flags
+  (`lsdtt_cosmo_storage_detectability_cpu`). `network`: reads the per-pixel
+  concentration and quartz-weight rasters `lsdtt-cosmo-prediction` writes,
+  routes them on the same DEM with the same routing options, and runs the
+  instantaneous, active-bed reference and full (optional hollows at every
+  first-order channel head + active bed + `reach_capacity`, `well_mixed`,
+  `event_fill` (a hybrid valley-floor store, `lsdtt_cosmo_storage_event_fill_cpu`)
+  or no channel storage; `hollow_network` replaces the active bed and channel
+  storage of the full run) runs; writes per-run concentration, storage/transit signal
+  and stored-fraction rasters, a trunk profile, sample inversions, a summary,
+  and with hollows a per-hollow CSV and patch raster
+  (`lsdtt_cosmo_storage_network_cpu`, `_reach_capacity_cpu`,
+  `_active_layer_cpu`, `_well_mixed_cpu`, `_hollow_cpu`, `_scenario_cpu`). Its instantaneous
+  rasters equal `lsdtt-cosmo-prediction`'s `_crn_acc` rasters bit for bit
+  (`unit_cosmo_storage_coupling`). With `single_sample_mixing_lengths_metres`
+  it also writes single-sample values (the flux mean over the last L / v
+  years) at the outlet and sample points. `grain_history` (no DEM): Be-10 /
+  Al-26 histories of single grains through burial episodes, either matched to
+  samples (SedRes) or run forward (`lsdtt_cosmo_storage_grain_history_cpu`).
+  `ensemble`: network mode run repeatedly in the same process with parameter
+  overrides (`run_network` returns its sample results and emergent run-level
+  quantities in a struct and can skip every file write; the plain network mode
+  is unchanged): designs `seeds`, `morris`, `sobol` (from `lsdtt_sensitivity`,
+  one model seed per design, repeated per seed) and `list` (one parameter set
+  per CSV row); writes one row per run and sample point (concentrations, R,
+  apparent rates, storage signals, apparent-rate coordinates, stored fraction,
+  turnover M0/Q0), the design, and the Morris and Sobol tables. `attribution`:
+  reads those rows, one file per process, and writes observation-grid
+  posteriors, detectable fractions and members in the apparent-rate and
+  two-isotope views (`lsdtt_cosmo_storage_attribution_cpu`). Tested end to end
+  on the coupling fixture by `unit_cosmo_storage_ensemble_cli`.
 
 - **`lsdtt-basin-surface-metrics.cpp`**  
   Per-basin surface metrics extraction. Computes hillshade, relief, roughness, 

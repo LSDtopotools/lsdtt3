@@ -34,7 +34,7 @@ _DRIVERS = frozenset(
         "lsdtt-channel-network-analysis", "lsdtt-cross-sections",
         "lsdtt-stream-burning", "lsdtt-water-line-repair",
         "lsdtt-water-centreline", "lsdtt-cosmo-tool",
-        "lsdtt-cosmo-prediction", "lsdtt-cosmo-landslides",
+        "lsdtt-cosmo-prediction", "lsdtt-cosmo-storage", "lsdtt-cosmo-landslides",
         "lsdtt-cosmo-column-tool", "lsdtt-marsh-topography",
         "lsdtt-linear-stats",
         "lsdtt-swath-profile", "lsdtt-lem", "lsdtt-lithology-erodibility",

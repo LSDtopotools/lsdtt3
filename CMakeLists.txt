@@ -358,6 +358,7 @@ set(LSDTT3_UTILS_SOURCES
     src/utils/lsdtt_signal1d.cpp
     src/utils/lsdtt_natural_breaks.cpp
     src/utils/lsdtt_threshold_selection.cpp
+    src/utils/lsdtt_sensitivity.cpp
     src/utils/lsdtt_image_filters.cpp
 )
 
@@ -526,6 +527,19 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_crn_diagnostics.cpp
     src/cpu/lsdtt_cosmo_raster_cpu.cpp
     src/cpu/lsdtt_cosmo_site_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_detectability_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_stratigraphy_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_network_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_reach_capacity_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_active_layer_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_scenario_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_well_mixed_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_hollow_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_benda_dunne_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_benda_dunne_routing_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_event_fill_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_grain_history_cpu.cpp
+    src/cpu/lsdtt_cosmo_storage_attribution_cpu.cpp
     src/cpu/lsdtt_cronus_v3_input.cpp
     src/cpu/lsdtt_landslide_size_cpu.cpp
     src/cpu/lsdtt_landslide_placement_cpu.cpp
@@ -727,6 +741,7 @@ lsdtt_cli(lsdtt-cosmo-tool             cli/lsdtt-cosmo-tool.cpp)
 lsdtt_cli(lsdtt-cosmo-prediction       cli/lsdtt-cosmo-prediction.cpp)
 lsdtt_cli(lsdtt-cosmo-landslides       cli/lsdtt-cosmo-landslides.cpp)
 lsdtt_cli(lsdtt-cosmo-column-tool      cli/lsdtt-cosmo-column-tool.cpp)
+lsdtt_cli(lsdtt-cosmo-storage          cli/lsdtt-cosmo-storage.cpp)
 lsdtt_cli(lsdtt-marsh-topography       cli/lsdtt-marsh-topography.cpp)
 lsdtt_cli(lsdtt-linear-stats           cli/lsdtt-linear-stats.cpp)
 lsdtt_cli(lsdtt-swath-profile          cli/lsdtt-swath-profile.cpp)
