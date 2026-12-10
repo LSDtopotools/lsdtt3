@@ -6,7 +6,7 @@
 
 ## What it does
 
-`lsdtt3` provides a collection of **48 command-line programs** for analysing digital elevation models (DEMs). Each program reads a plain-text parameter file and writes raster or vector outputs. Much of the same functionality is also available through **Python bindings**, and a subset through a **QGIS plugin**. The tools cover:
+`lsdtt3` provides a collection of **49 command-line programs** for analysing digital elevation models (DEMs). Each program reads a plain-text parameter file and writes raster or vector outputs. Much of the same functionality is also available through **Python bindings**, and a subset through a **QGIS plugin**. The tools cover:
 
 - **DEM preparation** — reprojection, depression filling, breaching, nodata handling.
 - **Surface morphology** — curvature, roughness, hillshade, local relief, cloth-drape upper envelope, Frangi vessel filter.

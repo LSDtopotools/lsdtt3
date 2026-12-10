@@ -2,8 +2,8 @@
 
 !!! warning "Experimental"
     This tool is **experimental**: its models, parameters and outputs may
-    still change. It is not in the `pip` wheel or the release bundles; build
-    lsdtt3 from source to use it.
+    still change. It is installed with lsdtt3 (the `pip` package and the
+    release bundles) like the other tools.
 
 Cosmogenic nuclides in sand stored in valleys. The tool estimates how
 sediment storage between hillslope and sample changes detrital Be-10 erosion

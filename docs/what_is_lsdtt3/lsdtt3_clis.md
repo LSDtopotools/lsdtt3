@@ -1,7 +1,7 @@
 # The lsdtt3 command-line tools
 
-lsdtt3 ships **48 command-line programs**. This page lists all of them, grouped
-by what they are for, so you can find the one you need without reading 48
+lsdtt3 ships **49 command-line programs**. This page lists all of them, grouped
+by what they are for, so you can find the one you need without reading 49
 reference pages.
 
 Every tool is driven by a parameter file rather than command-line flags — if
@@ -115,6 +115,7 @@ alternatives, and neither is a flood-timing model.
 | `lsdtt-cosmo-prediction` | Predicts nuclide concentrations across a DEM: steady state, step change, or accumulated downstream. |
 | `lsdtt-cosmo-column-tool` | 1-D column simulation. No DEM required. |
 | `lsdtt-cosmo-landslides` | Triggered landslides with an imposed size distribution, excavated and written out for the cosmogenic and sediment-routing tools. |
+| `lsdtt-cosmo-storage` | *Experimental.* How sediment storage in valleys changes detrital Be-10 and C-14/Be-10, and whether the pair can detect it: single sites, channel networks, single grains, ensembles and attribution. See [Cosmogenic tracing through fluvial storage](../design_and_algorithms/cosmo_fluvial_tracing.md). |
 
 The physics, the scaling schemes and the CRONUS/OCTOPUS comparisons are in
 [Cosmogenic nuclides](../design_and_algorithms/cosmogenic_nuclides.md).

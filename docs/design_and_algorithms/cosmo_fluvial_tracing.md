@@ -2,8 +2,8 @@
 
 !!! warning "Experimental"
     `lsdtt-cosmo-storage` is **experimental**. Its models, parameters and
-    output files may still change. It is not in the `pip` wheel or the
-    release bundles: build lsdtt3 from source to use it. Every parameter is
+    output files may still change. It is installed with lsdtt3 (the `pip`
+    package and the release bundles) like the other tools. Every parameter is
     listed in the
     [command-line reference](../cli_reference/cli_reference_lsdtt_cosmo_storage.md).
 

@@ -24,4 +24,5 @@
 # then needs a reference page if it has none).
 #
 # One entry per line: <cli-name>  # reason
-lsdtt-cosmo-storage  # cosmogenic storage tracer, Stage 0 onward; approved by Simon Mudd 2026-12-06
+# (none: lsdtt-cosmo-storage was released to the wheel by Simon Mudd 2026-12-10;
+#  its -h status stays "experimental")
