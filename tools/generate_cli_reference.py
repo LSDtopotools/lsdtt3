@@ -55,8 +55,9 @@ def expected_page(source: pathlib.Path, docs_dir: pathlib.Path) -> pathlib.Path:
 
 
 def experimental_clis(root: pathlib.Path) -> set:
-    """Names in tools/experimental_clis.txt: CLIs held out of the reference
-    (and the wheel) until their algorithms are final."""
+    """Names in tools/experimental_clis.txt: CLIs held out of the wheel until
+    their algorithms are final. Such a CLI may have a reference page; if it
+    does, its generated section is checked like any other."""
     path = root / "tools" / "experimental_clis.txt"
     if not path.is_file():
         return set()
@@ -74,12 +75,10 @@ def validate_inventory(cli_dir: pathlib.Path, docs_dir: pathlib.Path,
     unknown = sorted(held_out - {source.stem for source in all_sources})
     if unknown:
         fail(f"tools/experimental_clis.txt lists names with no cli/ source: {unknown}")
-    sources = [source for source in all_sources if source.stem not in held_out]
     pages = set(docs_dir.glob("cli_reference_lsdtt_*.md"))
-    for source in all_sources:
-        if source.stem in held_out and expected_page(source, docs_dir) in pages:
-            fail(f"{source.stem} is listed in tools/experimental_clis.txt but has a "
-                 f"reference page; remove it from that file to release it")
+    # Every released CLI needs a page; an experimental (held-out) CLI may have one.
+    sources = [source for source in all_sources
+               if source.stem not in held_out or expected_page(source, docs_dir) in pages]
     expected = {expected_page(source, docs_dir) for source in sources}
     if pages != expected:
         missing = sorted(str(path) for path in expected - pages)
@@ -246,7 +245,8 @@ def main() -> int:
 
     action = "updated" if args.update else "checked"
     print(f"{action} {len(sources)} CLI reference pages ({total_parameters} parameters); "
-          f"{len(held_out)} experimental CLI(s) held out: {', '.join(sorted(held_out)) or 'none'}")
+          f"{len(held_out)} experimental CLI(s) held out of the wheel: "
+          f"{', '.join(sorted(held_out)) or 'none'}")
     return 0
 
 

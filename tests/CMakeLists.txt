@@ -12334,8 +12334,8 @@ lsdtt_set_tests_properties(smoke_cosmo_landslides_help PROPERTIES
     LABELS "cli;landslide"
     PASS_REGULAR_EXPRESSION "long_term_erosion_rate_mm_kyr")
 
-# lsdtt-cosmo-storage (experimental, held out of the wheel and the CLI
-# reference: tools/experimental_clis.txt). Help renders, and a small Stage 0
+# lsdtt-cosmo-storage (experimental, held out of the wheel:
+# tools/experimental_clis.txt). Help renders, and a small Stage 0
 # detectability run over the four production choices writes its CSVs with no
 # inversion failures. The numbers are tested at library level in
 # unit_cosmo_storage_detectability.

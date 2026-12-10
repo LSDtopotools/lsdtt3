@@ -1249,8 +1249,8 @@ Current CLI programs are:
   concentration in landslide samples accounting for burial, incomplete exhumation, 
   and depth-integrated production. Supports ensemble models for undated samples.
 
-- **`lsdtt-cosmo-storage.cpp`** *(experimental; held out of the wheel and the
-  CLI reference by `tools/experimental_clis.txt`)*  
+- **`lsdtt-cosmo-storage.cpp`** *(experimental; held out of the wheel by
+  `tools/experimental_clis.txt`; not in a release profile)*  
   Cosmogenic nuclides in sand stored in valley deposits. Five modes.
   `detectability`: idealised single-site storage, step-change and landslide
   histories, reported as concentrations, C-14/Be-10 and Al-26/Be-10 ratios,

@@ -675,6 +675,10 @@ from another; read the emitting test before combining any two numbers.
 
 ## 9. The four command-line tools
 
+A fifth, experimental tool, `lsdtt-cosmo-storage`, models how sediment
+storage in valleys changes these concentrations; see
+[Cosmogenic tracing of sand through fluvial storage](cosmo_fluvial_tracing.md).
+
 ### 9.0 Units, and the one conversion that has already caused a bug
 
 Everything internal is in **effective** (mass) units, because that is what the
