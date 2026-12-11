@@ -54,6 +54,7 @@
 #include "../src/cpu/lsdtt_crn_parameters.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
 #include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
+#include "../src/cpu/lsdtt_sample_basins_cpu.hpp"
 #include "../src/cpu/lsdtt_flowinfo_cpu.hpp"
 #include "../src/cpu/lsdtt_landslide_crn_cpu.hpp"
 #include "../src/cpu/lsdtt_landslide_event_cpu.hpp"
@@ -1031,11 +1032,19 @@ int main(int argc, char* argv[])
             }
 
             snapped_contrib[i] = sr.snapped_contributing_pixels;
-            outlet_flat[i] = sr.snapped_flat;
             const double area_km2 =
                 static_cast<double>(flow->s_vector_size_unchecked(sr.snapped_flat))
                 * cell * cell * 1.0e-6;
             basin_area_km2[i] = area_km2;
+
+            // A basin cut by the DEM edge or nodata is missing part of its
+            // catchment: reported, not inverted.
+            if (!lsdtt::sample_basin_is_complete(*flow, sr.snapped_flat))
+            {
+                snap_status[i] = "incomplete_basin";
+                continue;
+            }
+            outlet_flat[i] = sr.snapped_flat;
 
             auto it = first_row_for_outlet.find(sr.snapped_flat);
             if (it != first_row_for_outlet.end())

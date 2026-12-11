@@ -73,6 +73,7 @@
 #include "../src/cpu/lsdtt_cronus_v3_input.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
 #include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
+#include "../src/cpu/lsdtt_sample_basins_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_flow_preprocessing_cpu.hpp"
 #include "../src/utils/lsdtt_raster_geometry.hpp"
@@ -885,13 +886,13 @@ int main(int argc, char* argv[])
     }
 
     // Snapping by the shared snap stage (lsdtt_outlet_resolution_cpu). The
-    // search starts at ring 1 here, as it always has in this CLI
-    // (plan_sample_basin_consolidation D4 moves it to 0 separately).
+    // search starts at the sample's own pixel (ring 0): a sample already on a
+    // qualifying channel pixel stays there, as in every other CLI.
     lsdtt::outlet_resolution_options snap_opts;
     snap_opts.snapping_method = "expanding_square";
     snap_opts.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(threshold_pixels);
     snap_opts.square_snap.max_search_radius_pixels      = snap_radius;
-    snap_opts.square_snap.min_search_radius_pixels      = 1;
+    snap_opts.square_snap.min_search_radius_pixels      = 0;
     std::vector<lsdtt::lsdtt_snap_result> snaps;
     try
     {
@@ -935,6 +936,17 @@ int main(int argc, char* argv[])
             std::cerr << "Warning: point " << pt.point_id
                       << " could not be snapped to a channel with >= "
                       << threshold_pixels << " contributing pixels -- skipping.\n";
+            ++n_skipped;
+            continue;
+        }
+
+        // A basin cut by the DEM edge or nodata is missing part of its
+        // catchment, so its concentration cannot be inverted against it.
+        if (!lsdtt::sample_basin_is_complete(flow, snapped.snapped_flat))
+        {
+            std::cerr << "Warning: point " << pt.point_id
+                      << " (incomplete_basin): its basin reaches the DEM edge or "
+                         "nodata -- skipping.\n";
             ++n_skipped;
             continue;
         }

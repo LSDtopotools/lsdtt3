@@ -456,6 +456,11 @@ lsdtt_sample_basins_result snap_sample_basin_outlets(const lsdtt_flow_base& flow
     return res;
 }
 
+bool sample_basin_is_complete(const lsdtt_flow_base& flow, std::int64_t outlet_flat)
+{
+    return lsdtt_basin_cpu(outlet_flat, flow).check_basin_completeness();
+}
+
 void check_sample_basin_completeness(const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
                                      lsdtt_sample_basins_result& res)
 {
@@ -465,7 +470,7 @@ void check_sample_basin_completeness(const lsdtt_flow_base& flow, const std::vec
     {
         if (!sb_in(res, i)) continue;
         auto& b = res.basins[i];
-        b.complete = lsdtt_basin_cpu(b.outlet_flat, flow).check_basin_completeness();
+        b.complete = sample_basin_is_complete(flow, b.outlet_flat);
         if (b.complete) continue;
         samples[i]->status = "incomplete_basin";
         samples[i]->status_detail = "the basin reaches the DEM edge or nodata";

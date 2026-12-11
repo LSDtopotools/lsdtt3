@@ -70,6 +70,7 @@
 #include "../src/cpu/lsdtt_crn_parameters.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
 #include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
+#include "../src/cpu/lsdtt_sample_basins_cpu.hpp"
 #include "../src/cpu/lsdtt_flowinfo_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_algebra.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
@@ -1097,14 +1098,14 @@ int main(int argc, char* argv[])
                           << " points supplied; using the first and ignoring "
                              "the rest.\n";
 
-            // The shared snap stage; ring 1 first, as this CLI always has
-            // (plan_sample_basin_consolidation D4 moves it to 0 separately).
+            // The shared snap stage, searching from the point's own pixel (ring 0):
+            // a point already on a qualifying channel pixel stays there.
             lsdtt::outlet_resolution_options snap_opts;
             snap_opts.snapping_method = "expanding_square";
             snap_opts.square_snap.contributing_pixels_threshold =
                 static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
             snap_opts.square_snap.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
-            snap_opts.square_snap.min_search_radius_pixels = 1;
+            snap_opts.square_snap.min_search_radius_pixels = 0;
 
             const lsdtt::lsdtt_snap_result snapped =
                 lsdtt::snap_outlet_points(sc_flow, {pts.front()}, snap_opts).front();
@@ -2132,14 +2133,14 @@ int main(int argc, char* argv[])
             }
             const bool has_names = !sample_names.empty();
 
-            // The shared snap stage; ring 1 first, as this CLI always has
-            // (plan_sample_basin_consolidation D4 moves it to 0 separately).
+            // The shared snap stage, searching from the point's own pixel (ring 0):
+            // a point already on a qualifying channel pixel stays there.
             lsdtt::outlet_resolution_options snap_opts;
             snap_opts.snapping_method = "expanding_square";
             snap_opts.square_snap.contributing_pixels_threshold =
                 static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
             snap_opts.square_snap.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
-            snap_opts.square_snap.min_search_radius_pixels = 1;
+            snap_opts.square_snap.min_search_radius_pixels = 0;
             const std::vector<lsdtt::lsdtt_snap_result> snaps =
                 lsdtt::snap_outlet_points(flow, pts, snap_opts);
 
@@ -2239,6 +2240,17 @@ int main(int argc, char* argv[])
                               << " could not be snapped to a channel with >= "
                               << ifs["threshold_contributing_pixels"]
                               << " contributing pixels -- skipping.\n";
+                    ++n_skip;
+                    continue;
+                }
+
+                // These concentrations are written for inversion; a basin cut
+                // by the DEM edge or nodata is missing part of its catchment.
+                if (!lsdtt::sample_basin_is_complete(flow, snapped.snapped_flat))
+                {
+                    std::cerr << "  Point " << pt.point_id
+                              << " (incomplete_basin): its basin reaches the DEM "
+                                 "edge or nodata -- skipping.\n";
                     ++n_skip;
                     continue;
                 }

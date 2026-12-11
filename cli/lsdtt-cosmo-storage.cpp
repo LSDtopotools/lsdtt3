@@ -125,6 +125,7 @@
 #include "../src/cpu/lsdtt_crn_parameters.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
 #include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
+#include "../src/cpu/lsdtt_sample_basins_cpu.hpp"
 #include "../src/cpu/lsdtt_junction_network_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_flow_preprocessing_cpu.hpp"
@@ -1058,13 +1059,13 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
                 load_point_layer_with_attributes(path, meta, {"year", "volume_m3", "event_type"});
             for (const std::string& missing : loaded.fields_missing)
                 throw std::invalid_argument("event_fill_events_fname: no column " + missing);
-            // The shared snap stage; ring 1 first, as this CLI always has
-            // (plan_sample_basin_consolidation D4 moves it to 0 separately).
+            // The shared snap stage, searching from the point's own pixel (ring 0):
+            // a point already on a qualifying channel pixel stays there.
             outlet_resolution_options so;
             so.snapping_method = "expanding_square";
             so.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
             so.square_snap.max_search_radius_pixels = ifs["event_fill_events_snap_max_search_radius_pixels"];
-            so.square_snap.min_search_radius_pixels = 1;
+            so.square_snap.min_search_radius_pixels = 0;
             std::vector<lsdtt_input_point> event_points;
             event_points.reserve(loaded.records.size());
             for (const auto& rec : loaded.records) event_points.push_back(rec.point);
@@ -1182,13 +1183,13 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         const std::string pts_path = pp.add_read_path_if_needed(sf["sample_points_fname"]);
         std::vector<lsdtt_input_point> pts = load_csv_latitude_longitude_points_in_raster_crs(pts_path, meta);
         n_sample_points = pts.size();
-        // The shared snap stage; ring 1 first, as this CLI always has
-        // (plan_sample_basin_consolidation D4 moves it to 0 separately).
+        // The shared snap stage, searching from the point's own pixel (ring 0):
+        // a point already on a qualifying channel pixel stays there.
         outlet_resolution_options so;
         so.snapping_method = "expanding_square";
         so.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
         so.square_snap.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
-        so.square_snap.min_search_radius_pixels = 1;
+        so.square_snap.min_search_radius_pixels = 0;
         const std::vector<lsdtt_snap_result> sample_snaps = snap_outlet_points(flow, pts, so);
         for (std::size_t i_pt = 0; i_pt < pts.size(); ++i_pt)
         {
@@ -1196,6 +1197,14 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
             if (pt.status != lsdtt_point_input_status::success) continue;
             const lsdtt_snap_result& sn = sample_snaps[i_pt];
             if (sn.status != lsdtt_snap_status::success) continue;
+            // A basin cut by the DEM edge or nodata is missing part of its
+            // catchment, so it is not inverted.
+            if (!sample_basin_is_complete(flow, sn.snapped_flat))
+            {
+                std::cout << "WARNING: sample " << pt.point_id
+                          << " (incomplete_basin): its basin reaches the DEM edge or nodata; skipped\n";
+                continue;
+            }
             sample_nodes.push_back(sn.snapped_flat);
             sample_ids.push_back(pt.point_id);
         }

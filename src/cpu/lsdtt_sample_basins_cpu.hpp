@@ -310,6 +310,10 @@ void check_sample_basin_options(const lsdtt_sample_basin_options& o);
     const lsdtt_sample_basin_options& opts, const lsdtt_sample_basin_pass& pass);
 void check_sample_basin_completeness(const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
                                      lsdtt_sample_basins_result& res);
+// The completeness test of check_sample_basin_completeness for one outlet:
+// false when the basin reaches an open DEM edge or nodata. For callers that
+// keep their own sample records (the cosmo CLIs).
+[[nodiscard]] bool sample_basin_is_complete(const lsdtt_flow_base& flow, std::int64_t outlet_flat);
 void exclude_sample_basins_by_entry_status(const std::vector<lsdtt_basin_sample*>& samples,
                                            lsdtt_sample_basins_result& res, const lsdtt_sample_basin_pass& pass);
 void check_sample_basin_areas(const std::vector<lsdtt_basin_sample*>& samples, lsdtt_sample_basins_result& res);
