@@ -50,6 +50,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -60,6 +61,7 @@
 #include "../src/core/lsdtt_exe_path.hpp"
 #include "../src/core/lsdtt_flow_base.hpp"
 #include "../src/core/lsdtt_common_parameters.hpp"
+#include "../src/core/lsdtt_csv_table.hpp"
 #include "../src/core/lsdtt_param_parser.hpp"
 #include "../src/core/lsdtt_run_record.hpp"
 #include "../src/core/lsdtt_point_input.hpp"
@@ -70,6 +72,7 @@
 #include "../src/cpu/lsdtt_crn_parameters.hpp"
 #include "../src/cpu/lsdtt_cronus_v3_input.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
+#include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_flow_preprocessing_cpu.hpp"
 #include "../src/utils/lsdtt_raster_geometry.hpp"
@@ -729,76 +732,44 @@ int main(int argc, char* argv[])
     }
     std::cout << "Found " << pts.size() << " point(s).\n";
 
-    // Re-read the CSV to get data columns (concentration, uncertainty, etc.)
-    std::map<std::string, std::vector<std::string>> csv_data;
+    // The data columns (concentration, uncertainty, ...), by the shared CSV
+    // reader. Its rows line up with point_id - 1: both skip blank lines.
+    lsdtt::lsdtt_csv_table sample_table;
+    try
     {
-        std::ifstream ifs_csv(points_path);
-        if (!ifs_csv.is_open())
-        {
-            std::cerr << "Error: cannot re-open " << points_path << "\n";
-            return 1;
-        }
-        std::string header_line;
-        std::getline(ifs_csv, header_line);
-
-        std::vector<std::string> headers;
-        {
-            std::istringstream hss(header_line);
-            std::string tok;
-            while (std::getline(hss, tok, ','))
-            {
-                tok.erase(0, tok.find_first_not_of(" \t\r\n"));
-                tok.erase(tok.find_last_not_of(" \t\r\n") + 1);
-                headers.push_back(tok);
-                csv_data[tok] = {};
-            }
-        }
-
-        std::string data_line;
-        while (std::getline(ifs_csv, data_line))
-        {
-            std::istringstream dss(data_line);
-            std::string tok;
-            int col_idx = 0;
-            while (std::getline(dss, tok, ',') &&
-                   col_idx < static_cast<int>(headers.size()))
-            {
-                tok.erase(0, tok.find_first_not_of(" \t\r\n"));
-                tok.erase(tok.find_last_not_of(" \t\r\n") + 1);
-                csv_data[headers[col_idx]].push_back(tok);
-                ++col_idx;
-            }
-            while (col_idx < static_cast<int>(headers.size()))
-            {
-                csv_data[headers[col_idx++]].push_back("");
-            }
-        }
+        sample_table = lsdtt::load_csv_table(points_path);
+    }
+    catch (const std::exception&)
+    {
+        std::cerr << "Error: cannot re-open " << points_path << "\n";
+        return 1;
     }
 
     auto col_exists = [&](const std::string& col_name) -> bool
     {
-        return csv_data.count(col_name) > 0 && !csv_data.at(col_name).empty();
+        return lsdtt::csv_has_column(sample_table, col_name) && !sample_table.rows.empty();
     };
 
     auto get_col_float = [&](const std::string& col_name, int row) -> double
     {
-        try { return std::stod(csv_data.at(col_name).at(static_cast<std::size_t>(row))); }
+        try { return std::stod(sample_table.rows.at(static_cast<std::size_t>(row)).at(col_name)); }
         catch (...) { return 0.0; }
     };
 
     auto get_col_str = [&](const std::string& col_name, int row) -> std::string
     {
         if (!col_exists(col_name)) return "";
-        const auto& v = csv_data.at(col_name);
-        if (row < 0 || row >= static_cast<int>(v.size())) return "";
-        return v[static_cast<std::size_t>(row)];
+        if (row < 0 || row >= static_cast<int>(sample_table.rows.size())) return "";
+        return sample_table.rows[static_cast<std::size_t>(row)].at(col_name);
     };
 
     if (!col_exists(concentration_col_name))
     {
         std::cerr << "Error: concentration column \"" << concentration_col_name
                   << "\" not found in " << points_path << ".\nAvailable: ";
-        for (auto& [k, v] : csv_data) std::cerr << k << "  ";
+        for (const std::string& k : std::set<std::string>(sample_table.headers.begin(),
+                                                           sample_table.headers.end()))
+            std::cerr << k << "  ";
         std::cerr << "\n";
         return 1;
     }
@@ -913,10 +884,24 @@ int main(int argc, char* argv[])
         gamma_sp = crn_params.get_Gamma(0);
     }
 
-    lsdtt::lsdtt_square_snap_options snap_opts;
-    snap_opts.contributing_pixels_threshold = static_cast<std::uint64_t>(threshold_pixels);
-    snap_opts.max_search_radius_pixels      = snap_radius;
-    snap_opts.min_search_radius_pixels      = 1;
+    // Snapping by the shared snap stage (lsdtt_outlet_resolution_cpu). The
+    // search starts at ring 1 here, as it always has in this CLI
+    // (plan_sample_basin_consolidation D4 moves it to 0 separately).
+    lsdtt::outlet_resolution_options snap_opts;
+    snap_opts.snapping_method = "expanding_square";
+    snap_opts.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(threshold_pixels);
+    snap_opts.square_snap.max_search_radius_pixels      = snap_radius;
+    snap_opts.square_snap.min_search_radius_pixels      = 1;
+    std::vector<lsdtt::lsdtt_snap_result> snaps;
+    try
+    {
+        snaps = lsdtt::snap_outlet_points(flow, pts, snap_opts);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "Error: " << e.what() << "\n";
+        return 1;
+    }
 
     int n_processed = 0;
     int n_skipped   = 0;
@@ -929,8 +914,9 @@ int main(int argc, char* argv[])
         lsdtt::lsdtt_coordinate_transform::from_epsg(meta.crs_wkt, 4326);
 
     //  7. Process each sample
-    for (const auto& pt : pts)
+    for (std::size_t i_pt = 0; i_pt < pts.size(); ++i_pt)
     {
+        const lsdtt::lsdtt_input_point& pt = pts[i_pt];
         const int csv_row = pt.point_id - 1;   // point_id is 1-based
 
         if (pt.status != lsdtt::lsdtt_point_input_status::success)
@@ -942,9 +928,7 @@ int main(int argc, char* argv[])
             continue;
         }
 
-        const lsdtt::lsdtt_snap_result snapped =
-            lsdtt::snap_pixel_to_contributing_pixels_threshold_expanding_square(
-                flow, pt.row, pt.col, snap_opts);
+        const lsdtt::lsdtt_snap_result& snapped = snaps[i_pt];
 
         if (snapped.status != lsdtt::lsdtt_snap_status::success)
         {

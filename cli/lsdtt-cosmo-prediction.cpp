@@ -69,6 +69,7 @@
 #include "../src/cpu/lsdtt_crn_column.hpp"
 #include "../src/cpu/lsdtt_crn_parameters.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
+#include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
 #include "../src/cpu/lsdtt_flowinfo_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_algebra.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
@@ -1096,15 +1097,17 @@ int main(int argc, char* argv[])
                           << " points supplied; using the first and ignoring "
                              "the rest.\n";
 
-            lsdtt::lsdtt_square_snap_options snap_opts;
-            snap_opts.contributing_pixels_threshold =
+            // The shared snap stage; ring 1 first, as this CLI always has
+            // (plan_sample_basin_consolidation D4 moves it to 0 separately).
+            lsdtt::outlet_resolution_options snap_opts;
+            snap_opts.snapping_method = "expanding_square";
+            snap_opts.square_snap.contributing_pixels_threshold =
                 static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
-            snap_opts.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
-            snap_opts.min_search_radius_pixels = 1;
+            snap_opts.square_snap.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
+            snap_opts.square_snap.min_search_radius_pixels = 1;
 
             const lsdtt::lsdtt_snap_result snapped =
-                lsdtt::snap_pixel_to_contributing_pixels_threshold_expanding_square(
-                    sc_flow, pts.front().row, pts.front().col, snap_opts);
+                lsdtt::snap_outlet_points(sc_flow, {pts.front()}, snap_opts).front();
             if (snapped.status != lsdtt::lsdtt_snap_status::success)
             {
                 std::cerr << "FATAL: the basin outlet could not be snapped to a "
@@ -2129,11 +2132,16 @@ int main(int argc, char* argv[])
             }
             const bool has_names = !sample_names.empty();
 
-            lsdtt::lsdtt_square_snap_options snap_opts;
-            snap_opts.contributing_pixels_threshold =
+            // The shared snap stage; ring 1 first, as this CLI always has
+            // (plan_sample_basin_consolidation D4 moves it to 0 separately).
+            lsdtt::outlet_resolution_options snap_opts;
+            snap_opts.snapping_method = "expanding_square";
+            snap_opts.square_snap.contributing_pixels_threshold =
                 static_cast<std::uint64_t>(ifs["threshold_contributing_pixels"]);
-            snap_opts.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
-            snap_opts.min_search_radius_pixels = 1;
+            snap_opts.square_snap.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
+            snap_opts.square_snap.min_search_radius_pixels = 1;
+            const std::vector<lsdtt::lsdtt_snap_result> snaps =
+                lsdtt::snap_outlet_points(flow, pts, snap_opts);
 
             std::vector<std::string> headers;
             if (has_names)
@@ -2212,8 +2220,9 @@ int main(int argc, char* argv[])
             const lsdtt::lsdtt_coordinate_transform sample_to_wgs84 =
                 lsdtt::lsdtt_coordinate_transform::from_epsg(sample_meta.crs_wkt, 4326);
 
-            for (const auto& pt : pts)
+            for (std::size_t i_pt = 0; i_pt < pts.size(); ++i_pt)
             {
+                const lsdtt::lsdtt_input_point& pt = pts[i_pt];
                 if (pt.status != lsdtt::lsdtt_point_input_status::success)
                 {
                     std::cerr << "  Point " << pt.point_id
@@ -2222,9 +2231,7 @@ int main(int argc, char* argv[])
                     continue;
                 }
 
-                const lsdtt::lsdtt_snap_result snapped =
-                    lsdtt::snap_pixel_to_contributing_pixels_threshold_expanding_square(
-                        flow, pt.row, pt.col, snap_opts);
+                const lsdtt::lsdtt_snap_result& snapped = snaps[i_pt];
 
                 if (snapped.status != lsdtt::lsdtt_snap_status::success)
                 {

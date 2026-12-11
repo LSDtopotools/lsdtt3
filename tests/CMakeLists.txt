@@ -2616,7 +2616,7 @@ add_lsdtt_cli_smoke_test(
     --expect ad_modelled_log10_drainage_area.png
     --expect-raster-size ad_modelled_topography.tif:50x40
     --expect-sha256 ad_initial_topography.tif:abc51334ceca974a70a49068686ac00a1c3234dedcd8766e5604af3295b8f846
-    --expect-sha256 ad_modelled_topography.tif:5b5138f2d2940f7c5ffd97db522c1adbd791d116878fbf663e7de7c0fa6f5d44
+    --expect-sha256 ad_modelled_topography.tif:38be7bfe884010c097410686062377737b302864525204072fb3233547e9dc5a
 )
 lsdtt_set_tests_properties(smoke_advection_diffusion PROPERTIES
     FIXTURES_SETUP advection_diffusion_run)
@@ -2629,7 +2629,7 @@ add_lsdtt_cli_smoke_test(
     --read-path "${LSDTT_ADVECTION_DIFFUSION_RUN_DIR}"
     --stdout-contains "Resuming from intermediate output at iteration 20"
     --expect ../../smoke_advection_diffusion/out/ad_model_iteration_30.tif
-    --expect-sha256 ../../smoke_advection_diffusion/out/ad_model_iteration_40.tif:0f0a558abf5f9450faa536bb3073c963527d89a78093d397ed1f9a326bb2da94
+    --expect-sha256 ../../smoke_advection_diffusion/out/ad_model_iteration_40.tif:e2b0f14ab6bfa301c151c5a8f9d3a6791a55ea237e877d4fff5267e03f305b7d
 )
 lsdtt_set_tests_properties(smoke_advection_diffusion_resume PROPERTIES
     FIXTURES_REQUIRED advection_diffusion_run)

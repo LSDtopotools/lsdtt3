@@ -53,6 +53,7 @@
 #include "../src/cpu/lsdtt_cosmo_site_cpu.hpp"
 #include "../src/cpu/lsdtt_crn_parameters.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
+#include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
 #include "../src/cpu/lsdtt_flowinfo_cpu.hpp"
 #include "../src/cpu/lsdtt_landslide_crn_cpu.hpp"
 #include "../src/cpu/lsdtt_landslide_event_cpu.hpp"
@@ -994,10 +995,15 @@ int main(int argc, char* argv[])
             std::cerr << "FATAL: could not load sample points: " << e.what() << "\n";
             return 1;
         }
-        lsdtt::lsdtt_square_snap_options snap_opts;
-        snap_opts.contributing_pixels_threshold = static_cast<std::uint64_t>(chan_thresh);
-        snap_opts.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
-        snap_opts.min_search_radius_pixels = 0;
+        // The shared snap stage (lsdtt_outlet_resolution_cpu); the search
+        // starts at the sample's own pixel (ring 0).
+        lsdtt::outlet_resolution_options snap_opts;
+        snap_opts.snapping_method = "expanding_square";
+        snap_opts.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(chan_thresh);
+        snap_opts.square_snap.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
+        snap_opts.square_snap.min_search_radius_pixels = 0;
+        const std::vector<lsdtt::lsdtt_snap_result> snaps =
+            lsdtt::snap_outlet_points(*flow, pts, snap_opts);
 
         std::vector<std::string> snap_status(sample_rows.size(), "failed_no_channel");
         std::vector<std::uint64_t> snapped_contrib(sample_rows.size(), 0);
@@ -1017,9 +1023,7 @@ int main(int argc, char* argv[])
                 continue;
             }
 
-            const lsdtt::lsdtt_snap_result sr =
-                lsdtt::snap_pixel_to_contributing_pixels_threshold_expanding_square(
-                    *flow, pts[i].row, pts[i].col, snap_opts);
+            const lsdtt::lsdtt_snap_result& sr = snaps[i];
             if (sr.status != lsdtt::lsdtt_snap_status::success)
             {
                 snap_status[i] = "failed_no_channel";
