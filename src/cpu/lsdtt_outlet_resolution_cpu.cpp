@@ -137,8 +137,11 @@ std::vector<std::int64_t> resolve_outlet_flats_from_file(
     }
     lsdtt_sample_basin_options so;
     so.snapping_method = method;
-    so.channel_threshold_pixels = method == "downstream" ? options.downstream_snap.contributing_pixels_threshold
-                                                         : options.square_snap.contributing_pixels_threshold;
+    // A threshold of 0 and of 1 pixel select the same cells (every cell
+    // drains at least itself); the core asks for >= 1.
+    so.channel_threshold_pixels = std::max<std::uint64_t>(
+        1, method == "downstream" ? options.downstream_snap.contributing_pixels_threshold
+                                  : options.square_snap.contributing_pixels_threshold);
     so.snap_max_distance_pixels = options.square_snap.max_search_radius_pixels;
     so.snap_min_search_radius_pixels = options.square_snap.min_search_radius_pixels;
     const lsdtt_sample_basins_result snapped =

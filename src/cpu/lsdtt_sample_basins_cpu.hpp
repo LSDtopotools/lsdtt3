@@ -68,6 +68,7 @@
 #include "../core/lsdtt_raster_meta.hpp"
 #include "../core/lsdtt_data_loader.hpp"
 #include "lsdtt_chi_steady_state_cpu.hpp"
+#include "lsdtt_flow_snapping_cpu.hpp"
 #include "lsdtt_lithology_map_cpu.hpp"
 
 namespace lsdtt
@@ -217,6 +218,7 @@ struct lsdtt_sample_basin              // one per sample, in input order
 {
     static constexpr double nan = std::numeric_limits<double>::quiet_NaN();
     std::string snapping_method;               // the method used for this sample ("" when none ran)
+    lsdtt_snap_result snap;                    // the snapper's full answer (radius, steps, contributing pixels)
     double snap_max_search_radius_m = nan;     // the radius this sample was snapped within
     int snap_max_search_radius_pixels = -1;
     std::int64_t outlet_flat = -1;

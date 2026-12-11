@@ -369,7 +369,8 @@ const char* outcome_name(lsdtt::basin_stats_outcome o)
     return "?";
 }
 
-std::vector<row_result> run_basin_stats(const fixture& f, const std::string& method)
+std::vector<row_result> run_basin_stats(const fixture& f, const std::string& method, int min_radius = 0,
+                                        int max_radius = 25, const std::string& suffix = "")
 {
     std::vector<lsdtt::lsdtt_input_point> pts;
     for (std::size_t i = 0; i < f.samples.size(); ++i)
@@ -381,8 +382,8 @@ std::vector<row_result> run_basin_stats(const fixture& f, const std::string& met
     lsdtt::basin_stats_options o;
     o.snapping_method = method;
     o.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(f.threshold);
-    o.square_snap.min_search_radius_pixels = 0;
-    o.square_snap.max_search_radius_pixels = 25;
+    o.square_snap.min_search_radius_pixels = min_radius;
+    o.square_snap.max_search_radius_pixels = max_radius;
     o.downstream_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(f.threshold);
     // Only the snapping and the outcome are pinned: the DEM stands in for
     // the gradient and flow-distance rasters, and there is no transform.
@@ -391,9 +392,22 @@ std::vector<row_result> run_basin_stats(const fixture& f, const std::string& met
     std::vector<row_result> out;
     for (std::size_t i = 0; i < f.samples.size(); ++i)
     {
-        row_result r{f.name, "lib_basin_stats_" + method, f.samples[i].label, "", -1, -1, -1, -1, -1};
+        row_result r{f.name, "lib_basin_stats_" + method + suffix, f.samples[i].label, "", -1, -1, -1, -1, -1};
         const auto& b = res.at(i);
         r.status = outcome_name(b.outcome);
+        // Everything the CLI reports per outlet, and the record's location fields.
+        std::ostringstream d;
+        d << std::setprecision(12) << "snap_ran=" << b.snap_ran;
+        if (b.snap_ran)
+            d << ";snap=" << lsdtt::snap_status_to_string(b.snap.status) << ";steps=" << b.snap.downstream_steps
+              << ";contrib=" << b.snap.snapped_contributing_pixels << ";in=" << b.snap.input_row << ","
+              << b.snap.input_col;
+        if (b.outcome == lsdtt::basin_stats_outcome::success)
+            d << ";x=" << b.record.outlet_x << ";y=" << b.record.outlet_y << ";n=" << b.record.n_pixels
+              << ";edge=" << b.record.nodata_on_edge << ";cx=" << b.record.centroid_x << ";cy="
+              << b.record.centroid_y << ";s50=" << b.record.slope_50th << ";id=" << b.record.basin_id;
+        if (!b.message.empty()) d << ";msg=" << (b.outcome == lsdtt::basin_stats_outcome::failed ? "set" : b.message);
+        r.status += "|" + d.str();
         std::int64_t flat = -1;
         if (b.outcome == lsdtt::basin_stats_outcome::success) flat = b.record.outlet_flat;
         else if (b.snap_ran && b.snap.status == lsdtt::lsdtt_snap_status::success) flat = b.snap.snapped_flat;
@@ -424,8 +438,11 @@ std::vector<row_result> all_rows(const std::vector<const fixture*>& fixtures, co
         for (auto& r : run_outlet_resolution(*f, "expanding_square", 0, "lib_outlet_resolution_expanding_square_r2",
                                              work_dir, 2))
             rows.push_back(r);
-        for (const std::string m : {"downstream", "expanding_square", "largest_area"})
+        for (const std::string m : {"downstream", "expanding_square", "largest_area", "none"})
             for (auto& r : run_basin_stats(*f, m)) rows.push_back(r);
+        for (auto& r : run_basin_stats(*f, "expanding_square", 1, 25, "_min1")) rows.push_back(r);
+        for (auto& r : run_basin_stats(*f, "expanding_square", 0, 2, "_r2")) rows.push_back(r);
+        for (auto& r : run_basin_stats(*f, "expanding_square", 3, 2, "_min_above_max")) rows.push_back(r);
         for (const auto& c : k_inline)
             for (const auto& s : f->samples) rows.push_back(run_inline(*f, s, c));
     }

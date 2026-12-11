@@ -435,6 +435,7 @@ lsdtt_sample_basins_result snap_sample_basin_outlets(const lsdtt_flow_base& flow
         const lsdtt_snap_result snap = snap_pixel_by_method(
             flow, smp.point.row, smp.point.col, b.snapping_method, sq, ds,
             has_area ? smp.reported_area_m2 : 1.0, ao);
+        b.snap = snap;
         if (snap.status != lsdtt_snap_status::success || snap.snapped_flat < 0)
         {
             smp.status = "snap_failed";

@@ -16,6 +16,7 @@
 
 #include "lsdtt_basin_cpu.hpp"
 #include "lsdtt_channel_network_analysis_cpu.hpp"
+#include "lsdtt_sample_basins_cpu.hpp"
 
 namespace lsdtt
 {
@@ -49,8 +50,37 @@ std::vector<basin_stats_outlet_result> compute_basin_stats(
     std::vector<basin_stats_outlet_result> results;
     results.reserve(outlets.size());
 
-    for (const lsdtt_input_point& outlet : outlets)
+    // Snapping is the sample-basin layer's (plan_sample_basin_consolidation
+    // S3): the snap stage only, one sample per outlet; its statuses become
+    // this module's outcomes below. Any other method name means no snapping,
+    // as before.
+    const std::string& method = options.snapping_method;
+    const bool snapping = method == "expanding_square" || method == "downstream" || method == "largest_area";
+    std::vector<lsdtt_basin_sample> samples(outlets.size());
+    for (std::size_t i = 0; i < outlets.size(); ++i) samples[i].point = outlets[i];
+    lsdtt_sample_basin_options so;
+    so.snapping_method = snapping ? method : "none";
+    // A threshold of 0 and of 1 pixel select the same cells (every cell
+    // drains at least itself); the core asks for >= 1.
+    so.channel_threshold_pixels = std::max<std::uint64_t>(
+        1, method == "downstream" ? options.downstream_snap.contributing_pixels_threshold
+                                  : options.square_snap.contributing_pixels_threshold);
+    so.snap_max_distance_pixels = options.square_snap.max_search_radius_pixels;
+    so.snap_min_search_radius_pixels = options.square_snap.min_search_radius_pixels;
+    lsdtt_sample_basins_result snapped;
+    std::string snap_error;   // bad snap options: every outlet on the grid fails, as before
+    try
     {
+        snapped = snap_sample_basin_outlets(flow, basin_sample_pointers(samples), so, lsdtt_sample_basin_pass{});
+    }
+    catch (const std::exception& e)
+    {
+        snap_error = e.what();
+    }
+
+    for (std::size_t i_outlet = 0; i_outlet < outlets.size(); ++i_outlet)
+    {
+        const lsdtt_input_point& outlet = outlets[i_outlet];
         basin_stats_outlet_result out;
         out.point_id = outlet.point_id;
 
@@ -63,35 +93,32 @@ std::vector<basin_stats_outlet_result> compute_basin_stats(
                 continue;
             }
 
-            int          row  = outlet.row;
-            int          col  = outlet.col;
-            std::int64_t flat = outlet.flat;
+            if (!snap_error.empty())
+            {
+                out.outcome = basin_stats_outcome::failed;
+                out.message = snap_error;
+                results.push_back(std::move(out));
+                continue;
+            }
+            const lsdtt_sample_basin& sb = snapped.basins[i_outlet];
+            int          row  = sb.outlet_row;
+            int          col  = sb.outlet_col;
+            std::int64_t flat = sb.outlet_flat;
             lsdtt_xy     xy{outlet.x, outlet.y};
 
-            if (options.snapping_method == "expanding_square" ||
-                options.snapping_method == "downstream" ||
-                options.snapping_method == "largest_area")
+            if (snapping)
             {
-                const lsdtt_snap_result snapped = snap_pixel_by_method(
-                    flow, row, col, options.snapping_method,
-                    options.square_snap, options.downstream_snap);
-
                 out.snap_ran = true;
-                out.snap     = snapped;
-
-                if (snapped.status != lsdtt_snap_status::success)
+                out.snap     = sb.snap;
+                if (flat < 0)
                 {
                     out.outcome = basin_stats_outcome::snap_failed;
                     results.push_back(std::move(out));
                     continue;
                 }
-
-                row  = snapped.snapped_row;
-                col  = snapped.snapped_col;
-                flat = snapped.snapped_flat;
-                xy   = cell_center_from_row_col(meta, row, col);
+                xy = cell_center_from_row_col(meta, row, col);
             }
-            else if (!flow.is_valid_cell(flat))
+            else if (flat < 0)
             {
                 out.outcome = basin_stats_outcome::invalid_flow_pixel;
                 results.push_back(std::move(out));
