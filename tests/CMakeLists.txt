@@ -8707,6 +8707,21 @@ add_test(NAME unit_chi_sample_basins
          COMMAND lsdtt-test-sample-basins "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basins_work")
 lsdtt_set_tests_properties(unit_chi_sample_basins PROPERTIES LABELS "chi")
 
+# Sample-basin characterisation (plan_sample_basin_consolidation S0): every
+# point -> snapped outlet -> basin path as it stands (library paths called,
+# CLI-inline paths by their exact snap entry point and options) on the V and T
+# valleys, compared row by row with a frozen file. Also asserts the min-radius
+# 0 vs 1 behaviour from the V valley's construction and prints the D4
+# measurements (incl. the cosmo oracle's sample).
+add_executable(lsdtt-test-sample-basin-characterisation cpp/test_sample_basin_characterisation.cpp)
+target_link_libraries(lsdtt-test-sample-basin-characterisation PRIVATE lsdtt3_cpu)
+add_test(NAME unit_sample_basin_characterisation
+         COMMAND lsdtt-test-sample-basin-characterisation
+                 "${CMAKE_CURRENT_BINARY_DIR}/sample_basin_characterisation_work"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/expected/sample_basins/characterisation.csv"
+                 "${LSDTT_TEST_DATA_DIR}")
+lsdtt_set_tests_properties(unit_sample_basin_characterisation PROPERTIES LABELS "chi;basin_stats;cosmo")
+
 set(LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basins_cli_fixture")
 # Writes the V-valley DEM and its sample-points CSV for the lsdtt-chi-analysis
 # sample-basin tests.

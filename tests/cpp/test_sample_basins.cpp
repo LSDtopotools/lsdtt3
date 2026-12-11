@@ -46,6 +46,7 @@
 #include "../../src/cpu/lsdtt_flowinfo_cpu.hpp"
 #include "../../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../../src/cpu/lsdtt_sample_basins_cpu.hpp"
+#include "sample_basin_fixtures.hpp"
 
 namespace
 {
@@ -74,42 +75,17 @@ bool contains(const std::string& s, const std::string& p) { return s.find(p) != 
 bool rel_close(double a, double b, double tol = 1e-9) { return std::fabs(a - b) <= tol * std::max(1.0, std::fabs(b)); }
 
 // ---------------------------------------------------------------------------
-// The V valley
+// The V valley (sample_basin_fixtures.hpp)
 // ---------------------------------------------------------------------------
-const int k_nr = 21, k_nc = 60, k_floor = 10, k_threshold = 100, k_split = 30;
-const double k_dx = 100.0;
-const std::string k_bc = "nnno";
+using lsdtt_test_fixtures::make_valley;
+using lsdtt_test_fixtures::valley_flow;
+const int k_nr = lsdtt_test_fixtures::k_valley_rows, k_nc = lsdtt_test_fixtures::k_valley_cols,
+          k_floor = lsdtt_test_fixtures::k_valley_floor, k_threshold = 100, k_split = 30;
+const double k_dx = lsdtt_test_fixtures::k_valley_dx;
 
 // Floor cell (10, c): contributing pixels and area.
-std::uint64_t floor_pixels(int c) { return static_cast<std::uint64_t>(21 * (k_nc - c)); }
-double floor_area_m2(int c) { return static_cast<double>(floor_pixels(c)) * k_dx * k_dx; }
-
-lsdtt::lsdtt_raster_cpu make_valley(double x_min, double y_min)
-{
-    lsdtt::lsdtt_raster_meta m;
-    m.n_rows = k_nr;
-    m.n_cols = k_nc;
-    m.cell_size = k_dx;
-    m.x_min = x_min;
-    m.y_min = y_min;
-    m.set_crs_from_epsg(32632);
-    std::vector<float> z(static_cast<std::size_t>(k_nr * k_nc));
-    for (int r = 0; r < k_nr; ++r)
-        for (int c = 0; c < k_nc; ++c)
-            z[static_cast<std::size_t>(r * k_nc + c)] = static_cast<float>(c + 5 * std::abs(r - k_floor));
-    std::vector<std::uint8_t> mask(z.size(), 1);
-    return lsdtt::lsdtt_raster_cpu(std::move(z), std::move(mask), m);
-}
-
-lsdtt::lsdtt_flowinfo valley_flow(const lsdtt::lsdtt_raster_cpu& dem)
-{
-    lsdtt::lsdtt_flowinfo_options fo;
-    fo.boundary_conditions = k_bc;
-    fo.n_threads = 1;
-    fo.build_topological_order = true;
-    fo.build_s_vector = true;
-    return lsdtt::lsdtt_flowinfo(dem.get_data_array(), dem.get_mask_array(), dem.get_meta(), fo);
-}
+std::uint64_t floor_pixels(int c) { return lsdtt_test_fixtures::valley_floor_pixels(c); }
+double floor_area_m2(int c) { return lsdtt_test_fixtures::valley_floor_area_m2(c); }
 
 lsdtt::lsdtt_basin_sample valley_sample(const lsdtt::lsdtt_flowinfo& flow, int r, int c, double area_m2,
                                         int decimals, const std::string& id)

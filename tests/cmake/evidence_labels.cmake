@@ -334,6 +334,7 @@ lsdtt_evidence(unit_chi_split_hierarchy unit exact_solution property)  # synthet
 lsdtt_evidence(unit_chi_step_changes unit exact_solution)  # hand-computed step reaches and step-aware fits on synthetic paths and networks
 lsdtt_evidence(unit_chi_steady_state unit exact_solution property)  # synthetic steady-state networks at a known m/n
 lsdtt_evidence(unit_chi_sample_basins unit exact_solution property negative)  # V valley: areas 21 (60 - c) px, nesting chain
+lsdtt_evidence(unit_sample_basin_characterisation unit characterisation exact_solution)  # S0 frozen rows + V-valley min-radius facts
 lsdtt_evidence(smoke_chi_analysis_sample_basins system smoke)
 lsdtt_evidence(rigorous_chi_sample_basins_cli system exact_solution)  # V valley: statuses, areas, next downstream
 foreach(_k old_keys new_keys lithology_old_keys lithology_new_keys)
