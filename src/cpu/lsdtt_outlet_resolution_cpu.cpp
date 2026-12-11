@@ -13,6 +13,7 @@
 #include <stdexcept>
 
 #include "lsdtt_flowinfo_cpu.hpp"
+#include "lsdtt_sample_basins_cpu.hpp"
 
 namespace lsdtt
 {
@@ -120,41 +121,37 @@ std::vector<std::int64_t> resolve_outlet_flats_from_file(
         }
     }
 
+    // Snapping is the sample-basin layer's (plan_sample_basin_consolidation
+    // S2): one sample per requested point, the snap stage only. Its statuses
+    // map onto this report: a point not on the grid or not snapped is
+    // unsnappable, in input order.
+    const std::string& method = options.snapping_method;
+    if (method != "none" && method != "expanding_square" && method != "downstream" && method != "largest_area")
+        throw std::invalid_argument("basin_outlet_snapping_method must be one of none, expanding_square, "
+                                    "downstream, largest_area (got '" + method + "')");
+    std::vector<lsdtt_basin_sample> samples(requested.size());
+    for (std::size_t i = 0; i < requested.size(); ++i)
+    {
+        samples[i].point = requested[i];
+        samples[i].sample_id = std::to_string(requested[i].point_id);
+    }
+    lsdtt_sample_basin_options so;
+    so.snapping_method = method;
+    so.channel_threshold_pixels = method == "downstream" ? options.downstream_snap.contributing_pixels_threshold
+                                                         : options.square_snap.contributing_pixels_threshold;
+    so.snap_max_distance_pixels = options.square_snap.max_search_radius_pixels;
+    so.snap_min_search_radius_pixels = options.square_snap.min_search_radius_pixels;
+    const lsdtt_sample_basins_result snapped =
+        snap_sample_basin_outlets(flow, basin_sample_pointers(samples), so, lsdtt_sample_basin_pass{});
+
     std::vector<std::int64_t> outlet_flats;
     outlet_flats.reserve(requested.size());
-
-    for (const lsdtt_input_point& pt : requested)
+    for (std::size_t i = 0; i < requested.size(); ++i)
     {
-        if (pt.status != lsdtt_point_input_status::success)
-        {
-            report.unsnappable_point_ids.push_back(pt.point_id);
-            continue;
-        }
-
-        std::int64_t flat = pt.flat;
-
-        if (options.snapping_method == "expanding_square" ||
-            options.snapping_method == "downstream" ||
-            options.snapping_method == "largest_area")
-        {
-            const lsdtt_snap_result snapped = snap_pixel_by_method(
-                flow, pt.row, pt.col, options.snapping_method,
-                options.square_snap, options.downstream_snap);
-
-            if (snapped.status != lsdtt_snap_status::success)
-            {
-                report.unsnappable_point_ids.push_back(pt.point_id);
-                continue;
-            }
-            flat = snapped.snapped_flat;
-        }
-        else if (!flow.is_valid_cell(flat))
-        {
-            report.unsnappable_point_ids.push_back(pt.point_id);
-            continue;
-        }
-
-        outlet_flats.push_back(flat);
+        if (snapped.basins[i].outlet_flat < 0)
+            report.unsnappable_point_ids.push_back(requested[i].point_id);
+        else
+            outlet_flats.push_back(snapped.basins[i].outlet_flat);
     }
 
     if (outlet_flats.empty())

@@ -296,8 +296,9 @@ std::vector<row_result> run_sample_basins(const fixture& f, const std::string& m
     return out;
 }
 
-std::vector<row_result> run_outlet_resolution(const fixture& f, const std::string& method,
-                                              const std::string& work_dir)
+std::vector<row_result> run_outlet_resolution(const fixture& f, const std::string& method, int min_radius,
+                                              const std::string& config, const std::string& work_dir,
+                                              int max_radius = 25)
 {
     // The points as a lat/lon CSV, as a user would supply them.
     const auto& m = f.dem.get_meta();
@@ -316,8 +317,8 @@ std::vector<row_result> run_outlet_resolution(const fixture& f, const std::strin
     lsdtt::outlet_resolution_options ro;
     ro.snapping_method = method;
     ro.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(f.threshold);
-    ro.square_snap.min_search_radius_pixels = 0;
-    ro.square_snap.max_search_radius_pixels = 25;
+    ro.square_snap.min_search_radius_pixels = min_radius;
+    ro.square_snap.max_search_radius_pixels = max_radius;
     ro.downstream_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(f.threshold);
     lsdtt::outlet_resolution_report rep;
     const std::vector<std::int64_t> flats = lsdtt::resolve_outlet_flats_from_file(f.dem, f.flow, path, ro, rep);
@@ -328,7 +329,7 @@ std::vector<row_result> run_outlet_resolution(const fixture& f, const std::strin
     std::size_t next = 0;
     for (std::size_t i = 0; i < f.samples.size(); ++i)
     {
-        row_result r{f.name, "lib_outlet_resolution_" + method, f.samples[i].label, "", -1, -1, -1, -1, -1};
+        row_result r{f.name, config, f.samples[i].label, "", -1, -1, -1, -1, -1};
         if (i >= pts.size() || dropped.count(pts[i].point_id))
             r.status = "dropped";
         else if (next < flats.size())
@@ -340,6 +341,16 @@ std::vector<row_result> run_outlet_resolution(const fixture& f, const std::strin
             r.status = "missing";
         out.push_back(r);
     }
+    // The report itself: input counts by reason and the dropped point ids, in order.
+    std::ostringstream st;
+    const auto& is = rep.input_summary;
+    st << "transform_failed=" << is.transform_failed << ";unsupported_geom=" << is.unsupported_geom
+       << ";outside_raster=" << is.outside_raster << ";empty_geometry=" << is.empty_geometry
+       << ";missing_source_crs=" << is.missing_source_crs << ";unsnappable=";
+    for (std::size_t k = 0; k < rep.unsnappable_point_ids.size(); ++k)
+        st << (k ? ";" : "") << rep.unsnappable_point_ids[k];
+    out.push_back(row_result{f.name, config, "__report__", st.str(), -1, -1, static_cast<std::int64_t>(flats.size()),
+                             -1, rep.from_file ? 1 : 0});
     return out;
 }
 
@@ -403,8 +414,16 @@ std::vector<row_result> all_rows(const std::vector<const fixture*>& fixtures, co
     {
         for (const std::string m : {"reported_area", "expanding_square"})
             for (auto& r : run_sample_basins(*f, m)) rows.push_back(r);
-        for (const std::string m : {"downstream", "expanding_square"})
-            for (auto& r : run_outlet_resolution(*f, m, work_dir)) rows.push_back(r);
+        for (const std::string m : {"downstream", "expanding_square", "largest_area", "none"})
+            for (auto& r : run_outlet_resolution(*f, m, 0, "lib_outlet_resolution_" + m, work_dir))
+                rows.push_back(r);
+        for (auto& r : run_outlet_resolution(*f, "expanding_square", 1, "lib_outlet_resolution_expanding_square_min1",
+                                             work_dir))
+            rows.push_back(r);
+        // A radius of 2 px: snap failures among the dropped ids, in input order.
+        for (auto& r : run_outlet_resolution(*f, "expanding_square", 0, "lib_outlet_resolution_expanding_square_r2",
+                                             work_dir, 2))
+            rows.push_back(r);
         for (const std::string m : {"downstream", "expanding_square", "largest_area"})
             for (auto& r : run_basin_stats(*f, m)) rows.push_back(r);
         for (const auto& c : k_inline)
@@ -442,6 +461,38 @@ void construction_checks(const fixture& v)
     check("V: 3 rows off the floor snaps to (10, 30) with radius 3 and fails with radius 2",
           o3.status == lsdtt::lsdtt_snap_status::success && o3.snapped_row == fl && o3.snapped_col == 30 &&
               o2.status != lsdtt::lsdtt_snap_status::success);
+}
+
+// ---------------------------------------------------------------------------
+// resolve_outlet_flats_from_file contract (plan S2)
+// ---------------------------------------------------------------------------
+void outlet_resolution_checks(const fixture& v, const std::string& work_dir)
+{
+    (void)run_outlet_resolution(v, "downstream", 0, "contract", work_dir);   // writes the CSV
+    const std::string path = work_dir + "/" + v.name + "_outlets.csv";
+    auto resolve = [&](const std::string& method, int min_r, int max_r) {
+        lsdtt::outlet_resolution_options ro;
+        ro.snapping_method = method;
+        ro.square_snap.contributing_pixels_threshold = 100;
+        ro.square_snap.min_search_radius_pixels = min_r;
+        ro.square_snap.max_search_radius_pixels = max_r;
+        ro.downstream_snap.contributing_pixels_threshold = 100;
+        lsdtt::outlet_resolution_report rep;
+        return lsdtt::resolve_outlet_flats_from_file(v.dem, v.flow, path, ro, rep);
+    };
+    auto message = [&](const std::string& method, int min_r, int max_r) -> std::string {
+        try { (void)resolve(method, min_r, max_r); }
+        catch (const std::invalid_argument& e) { return e.what(); }
+        catch (const std::exception& e) { return std::string("other exception: ") + e.what(); }
+        return "";
+    };
+    check("outlet resolution: an unknown method is refused, naming basin_outlet_snapping_method",
+          message("Downstream", 0, 25).find("basin_outlet_snapping_method") != std::string::npos);
+    check("outlet resolution: a minimum radius above the maximum is no error for downstream / none / largest_area",
+          message("downstream", 5, 2).empty() && message("none", 5, 2).empty() &&
+              message("largest_area", 5, 2).empty() && resolve("downstream", 5, 2) == resolve("downstream", 0, 2));
+    check("outlet resolution: ... but is refused for expanding_square",
+          message("expanding_square", 3, 2).find("below the minimum search radius") != std::string::npos);
 }
 
 // ---------------------------------------------------------------------------
@@ -553,6 +604,7 @@ int main(int argc, char* argv[])
                   << t.flow.s_vector_size(t.flow.flat_index(10, 30)) << " (threshold " << t.threshold << ")\n";
 
         construction_checks(v);
+        outlet_resolution_checks(v, work_dir);
         for (const int r : {3, 8, 25}) { measure_min_radius(v, r); measure_min_radius(t, r); }
         measure_cosmo_oracle(data_dir);
 

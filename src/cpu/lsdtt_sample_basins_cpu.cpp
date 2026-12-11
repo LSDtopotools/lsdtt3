@@ -328,6 +328,8 @@ void check_sample_basin_options(const lsdtt_sample_basin_options& o)
         throw std::invalid_argument("the channel threshold must be > 0 pixels");
     if (o.snap_min_search_radius_pixels < 0)
         throw std::invalid_argument("the minimum snap search radius must be >= 0 pixels");
+    if (o.snap_max_distance_pixels < -1)
+        throw std::invalid_argument("the snap search radius in pixels must be >= 0 (or -1 for metres)");
 }
 
 namespace
@@ -369,12 +371,18 @@ lsdtt_sample_basins_result snap_sample_basin_outlets(const lsdtt_flow_base& flow
     const lsdtt_raster_meta& meta = flow.meta();
     const double dx = flow.cell_size();
     auto to_pixels = [&](double m) { return static_cast<int>(std::ceil(m / dx - 1e-9)); };
-    res.search_radius_pixels = to_pixels(o.snap_max_distance_m);
+    const bool radius_in_pixels = o.snap_max_distance_pixels >= 0;
+    res.search_radius_pixels = radius_in_pixels ? o.snap_max_distance_pixels : to_pixels(o.snap_max_distance_m);
+    const double radius_m = radius_in_pixels ? o.snap_max_distance_pixels * dx : o.snap_max_distance_m;
     const bool coarse_on = o.coarse_coordinate_decimals >= 0;
     if (coarse_on) res.coarse_search_radius_pixels = to_pixels(o.coarse_snap_max_distance_m);
-    if (res.search_radius_pixels < o.snap_min_search_radius_pixels ||
-        (coarse_on && res.coarse_search_radius_pixels < o.snap_min_search_radius_pixels))
-        throw std::invalid_argument("the sample snap radius (" + sb_num(o.snap_max_distance_m, 6) + " m = " +
+    // The minimum ring applies only to the expanding-square search (also
+    // reported_area's fallback to it); downstream, largest_area and none
+    // ignore it, so a minimum above the radius is no error for them.
+    const bool ring_search = method == "expanding_square" || method == "reported_area";
+    if (ring_search && (res.search_radius_pixels < o.snap_min_search_radius_pixels ||
+                        (coarse_on && res.coarse_search_radius_pixels < o.snap_min_search_radius_pixels)))
+        throw std::invalid_argument("the sample snap radius (" + sb_num(radius_m, 6) + " m = " +
                                     std::to_string(res.search_radius_pixels) +
                                     " px) is below the minimum search radius of " +
                                     std::to_string(o.snap_min_search_radius_pixels) + " px");
@@ -417,7 +425,7 @@ lsdtt_sample_basins_result snap_sample_basin_outlets(const lsdtt_flow_base& flow
         }
         const bool coarse = coarse_on && smp.coordinate_decimals >= 0 &&
                             smp.coordinate_decimals <= o.coarse_coordinate_decimals;
-        b.snap_max_search_radius_m = coarse ? o.coarse_snap_max_distance_m : o.snap_max_distance_m;
+        b.snap_max_search_radius_m = coarse ? o.coarse_snap_max_distance_m : radius_m;
         b.snap_max_search_radius_pixels = coarse ? res.coarse_search_radius_pixels : res.search_radius_pixels;
         if (coarse) ++res.n_coarse_radius;
         sq.max_search_radius_pixels = b.snap_max_search_radius_pixels;

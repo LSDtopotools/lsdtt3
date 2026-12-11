@@ -190,6 +190,9 @@ struct lsdtt_sample_basin_options
 {
     std::string snapping_method = "reported_area";   // reported_area | expanding_square | downstream | largest_area | none
     double snap_max_distance_m = 300.0;               // converted to pixels, rounded up
+    // >= 0: the snap radius in pixels, used instead of snap_max_distance_m
+    // (the basin_outlet_* family is in pixels, plan D3). -1 = off.
+    int snap_max_distance_pixels = -1;
     int coarse_coordinate_decimals = -1;              // -1 = off
     double coarse_snap_max_distance_m = 2000.0;       // used only when coarse_coordinate_decimals >= 0
     std::uint64_t channel_threshold_pixels = 1000;    // snapping candidates
