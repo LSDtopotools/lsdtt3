@@ -1414,7 +1414,11 @@ add_lsdtt_cli_smoke_test(
     basin_extraction_true_north.param.in
     tnbe_line_crossing_basins.csv
     --expect-file-contains "tnbe_line_crossing_basins.csv:outlet_to_com_bearing_deg"
-    --stdout-contains "(6 basins)"
+    # 6 channel crossings, 5 basins: the crossing at row 21 col 34 is a
+    # tributary that drains 3 cells into the trunk crossing at row 21 col 31,
+    # and line-crossing selection forces the nested filter on.
+    --stdout-contains "Channel crossings of the line (>= 30 contributing pixels): 6"
+    --stdout-contains "(5 basins)"
     --stdout-contains "${_tn_on}"
 )
 add_lsdtt_cli_smoke_test(
@@ -10134,7 +10138,10 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Round 1 (RichDEM-comparable): 8 pair(s), 8 cell(s) raised above surroundings, 1 cell(s) without descent"
     --stdout-contains "Rim cells without descent: 0"
     --stdout-contains "Final priority-flood pass: not needed"
-    --stderr-not-contains "WARNING:"
+    # The flat-resolution warnings (final pass used / cells left without
+    # descent). Not a blanket "WARNING:": lsdtt-raster-preprocessing always
+    # reports its elevation thresholds on stderr (since 2026-12-06).
+    --stderr-not-contains "no lower neighbour after"
 )
 
 lsdtt_set_tests_properties(
