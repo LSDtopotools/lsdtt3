@@ -192,6 +192,8 @@ foreach(_t IN ITEMS line polygon footprint back)
     lsdtt_evidence(smoke_raster_preprocessing_rotate_${_t} system smoke characterisation)
 endforeach()
 lsdtt_evidence(smoke_basin_extraction_outlets_off_network system smoke characterisation)
+lsdtt_evidence(smoke_ridgeline_outlets_expanding_square system smoke characterisation)
+lsdtt_evidence(smoke_channel_network_analysis_outlets_downstream system smoke characterisation)
 
 # Interior nodata and min_elevation: counts follow from the fixture.
 lsdtt_evidence(smoke_interior_nodata_fill_drainage_analysis system smoke property exact_solution)

@@ -84,6 +84,45 @@ std::vector<std::int64_t> resolve_outlet_flats_auto(
 }
 
 
+std::vector<lsdtt_snap_result> snap_outlet_points(
+    const lsdtt_flow_base&                flow,
+    const std::vector<lsdtt_input_point>& points,
+    const outlet_resolution_options&      options
+)
+{
+    // The sample-basin layer's snap stage (plan_sample_basin_consolidation
+    // S2/S4): one sample per point, nothing past snapping.
+    const std::string& method = options.snapping_method;
+    if (method != "none" && method != "expanding_square" && method != "downstream" && method != "largest_area")
+        throw std::invalid_argument("basin_outlet_snapping_method must be one of none, expanding_square, "
+                                    "downstream, largest_area (got '" + method + "')");
+    // The core reads a negative pixel radius as "use metres"; here it is an error.
+    if (options.square_snap.max_search_radius_pixels < 0 || options.square_snap.min_search_radius_pixels < 0)
+        throw std::invalid_argument("basin_outlet_snap_min_search_radius_pixels and "
+                                    "basin_outlet_snap_max_search_radius_pixels must be >= 0");
+    std::vector<lsdtt_basin_sample> samples(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i)
+    {
+        samples[i].point = points[i];
+        samples[i].sample_id = std::to_string(points[i].point_id);
+    }
+    lsdtt_sample_basin_options so;
+    so.snapping_method = method;
+    // A threshold of 0 and of 1 pixel select the same cells (every cell
+    // drains at least itself); the core asks for >= 1.
+    so.channel_threshold_pixels = std::max<std::uint64_t>(
+        1, method == "downstream" ? options.downstream_snap.contributing_pixels_threshold
+                                  : options.square_snap.contributing_pixels_threshold);
+    so.snap_max_distance_pixels = options.square_snap.max_search_radius_pixels;
+    so.snap_min_search_radius_pixels = options.square_snap.min_search_radius_pixels;
+    const lsdtt_sample_basins_result res =
+        snap_sample_basin_outlets(flow, basin_sample_pointers(samples), so, lsdtt_sample_basin_pass{});
+    std::vector<lsdtt_snap_result> out(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) out[i] = res.basins[i].snap;
+    return out;
+}
+
+
 std::vector<std::int64_t> resolve_outlet_flats_from_file(
     const lsdtt_raster_cpu&          dem,
     const lsdtt_flow_base&           flow,
@@ -121,40 +160,15 @@ std::vector<std::int64_t> resolve_outlet_flats_from_file(
         }
     }
 
-    // Snapping is the sample-basin layer's (plan_sample_basin_consolidation
-    // S2): one sample per requested point, the snap stage only. Its statuses
-    // map onto this report: a point not on the grid or not snapped is
-    // unsnappable, in input order.
-    const std::string& method = options.snapping_method;
-    if (method != "none" && method != "expanding_square" && method != "downstream" && method != "largest_area")
-        throw std::invalid_argument("basin_outlet_snapping_method must be one of none, expanding_square, "
-                                    "downstream, largest_area (got '" + method + "')");
-    std::vector<lsdtt_basin_sample> samples(requested.size());
-    for (std::size_t i = 0; i < requested.size(); ++i)
-    {
-        samples[i].point = requested[i];
-        samples[i].sample_id = std::to_string(requested[i].point_id);
-    }
-    lsdtt_sample_basin_options so;
-    so.snapping_method = method;
-    // A threshold of 0 and of 1 pixel select the same cells (every cell
-    // drains at least itself); the core asks for >= 1.
-    so.channel_threshold_pixels = std::max<std::uint64_t>(
-        1, method == "downstream" ? options.downstream_snap.contributing_pixels_threshold
-                                  : options.square_snap.contributing_pixels_threshold);
-    so.snap_max_distance_pixels = options.square_snap.max_search_radius_pixels;
-    so.snap_min_search_radius_pixels = options.square_snap.min_search_radius_pixels;
-    const lsdtt_sample_basins_result snapped =
-        snap_sample_basin_outlets(flow, basin_sample_pointers(samples), so, lsdtt_sample_basin_pass{});
-
+    const std::vector<lsdtt_snap_result> snapped = snap_outlet_points(flow, requested, options);
     std::vector<std::int64_t> outlet_flats;
     outlet_flats.reserve(requested.size());
     for (std::size_t i = 0; i < requested.size(); ++i)
     {
-        if (snapped.basins[i].outlet_flat < 0)
+        if (snapped[i].status != lsdtt_snap_status::success)
             report.unsnappable_point_ids.push_back(requested[i].point_id);
         else
-            outlet_flats.push_back(snapped.basins[i].outlet_flat);
+            outlet_flats.push_back(snapped[i].snapped_flat);
     }
 
     if (outlet_flats.empty())

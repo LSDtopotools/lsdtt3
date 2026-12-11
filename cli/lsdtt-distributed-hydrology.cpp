@@ -82,6 +82,7 @@
 #include "../src/cpu/lsdtt_canopy_interception_cpu.hpp"
 #include "../src/cpu/lsdtt_channel_extent_cpu.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
+#include "../src/cpu/lsdtt_outlet_resolution_cpu.hpp"
 #include "../src/cpu/lsdtt_flowgraph_cpu.hpp"
 #include "../src/cpu/lsdtt_hydro_roughness_cpu.hpp"
 #include "../src/cpu/lsdtt_hydro_routing_cpu.hpp"
@@ -292,29 +293,30 @@ static std::vector<std::int64_t> read_and_snap_hype_outlets(
     std::cout << "Read " << points.size() << " basin outlet point(s) from "
               << outlet_path << "\n";
 
-    lsdtt::lsdtt_square_snap_options square_opts;
-    square_opts.contributing_pixels_threshold = static_cast<std::uint64_t>(
+    lsdtt::outlet_resolution_options snap_opts;
+    snap_opts.snapping_method = snapping_method;
+    snap_opts.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(
         ifs["basin_outlet_contributing_pixels_threshold"]);
-    square_opts.min_search_radius_pixels =
+    snap_opts.square_snap.min_search_radius_pixels =
         ifs["basin_outlet_snap_min_search_radius_pixels"];
-    square_opts.max_search_radius_pixels =
+    snap_opts.square_snap.max_search_radius_pixels =
         ifs["basin_outlet_snap_max_search_radius_pixels"];
-
-    lsdtt::lsdtt_downstream_snap_options downstream_opts;
-    downstream_opts.contributing_pixels_threshold = static_cast<std::uint64_t>(
-        ifs["basin_outlet_contributing_pixels_threshold"]);
+    snap_opts.downstream_snap.contributing_pixels_threshold =
+        snap_opts.square_snap.contributing_pixels_threshold;
+    const std::vector<lsdtt::lsdtt_snap_result> snaps =
+        lsdtt::snap_outlet_points(flow, points, snap_opts);
 
     std::vector<std::int64_t> flats;
-    for (const auto& pt : points)
+    for (std::size_t i = 0; i < points.size(); ++i)
     {
+        const lsdtt::lsdtt_input_point& pt = points[i];
         if (pt.status != lsdtt::lsdtt_point_input_status::success)
         {
             std::cerr << "Warning: basin outlet " << pt.point_id
                       << " did not map to an in-bounds raster pixel; skipping.\n";
             continue;
         }
-        const lsdtt::lsdtt_snap_result snapped = lsdtt::snap_pixel_by_method(
-            flow, pt.row, pt.col, snapping_method, square_opts, downstream_opts);
+        const lsdtt::lsdtt_snap_result& snapped = snaps[i];
         if (snapped.status != lsdtt::lsdtt_snap_status::success)
         {
             std::cerr << "Warning: basin outlet " << pt.point_id

@@ -90,6 +90,25 @@ struct outlet_resolution_report
 };
 
 // -----------------------------------------------------------------------------
+// snap_outlet_points
+//
+// Snap already-loaded outlet points with the basin_outlet_* options, through
+// the sample-basin layer's snap stage (lsdtt_sample_basins_cpu). One result per
+// point, in input order; a point whose input status is not success gets a
+// default result (status input_out_of_bounds) -- callers report those from the
+// point's own status. Every method, "none" included, validates the cell, so a
+// result with status success always has a valid snapped_flat.
+//
+// Throws std::invalid_argument for an unknown method, or a minimum search
+// radius above the maximum with expanding_square.
+// -----------------------------------------------------------------------------
+[[nodiscard]] std::vector<lsdtt_snap_result> snap_outlet_points(
+    const lsdtt_flow_base&                flow,
+    const std::vector<lsdtt_input_point>& points,
+    const outlet_resolution_options&      options
+);
+
+// -----------------------------------------------------------------------------
 // resolve_outlet_flats_from_file
 //
 // `outlet_file_path` must already be resolved against the read path.

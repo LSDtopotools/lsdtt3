@@ -1007,6 +1007,36 @@ add_lsdtt_cli_smoke_test(
 lsdtt_set_tests_properties(smoke_basin_extraction_outlets_off_network PROPERTIES
     FIXTURES_REQUIRED basin_stats_fixture)
 
+# The outlet-file path of two CLIs that had no test feeding them points
+# (plan_sample_basin_consolidation S4): which basins / junctions the snapped
+# outlets select.
+add_lsdtt_cli_smoke_test(
+    smoke_ridgeline_outlets_expanding_square
+    lsdtt-ridgeline-analysis
+    ridgeline_outlets_expanding_square.param.in
+    rlo_paired_flowpaths_summary.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Read 29 requested outlet points."
+    --stdout-contains "Basin filtering complete. 29 left."
+    --stdout-contains "Interfluvial divide detected between basin 36 and basin 83!"
+    --expect-sha256 rlo_paired_flowpaths_summary.csv:3ddad5a0f818925f8b748bfd26ac4ccc9c3bc68f53fac0798f2c2432ed4885f0
+)
+lsdtt_set_tests_properties(smoke_ridgeline_outlets_expanding_square PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_channel_network_analysis_outlets_downstream
+    lsdtt-channel-network-analysis
+    channel_network_analysis_outlets_downstream.param.in
+    cnao_junction_angles.fgb
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Reading outlet file"
+    --stdout-contains "Complete-basin filter: kept 83 of 124 junctions."
+    --stdout-contains "Selected analysis junctions: 83"
+)
+lsdtt_set_tests_properties(smoke_channel_network_analysis_outlets_downstream PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
 add_lsdtt_cli_smoke_test(
     rigorous_basin_extraction_legacy_threshold
     lsdtt-basin-extraction
