@@ -193,6 +193,11 @@ struct lsdtt_sample_basin_options
     int coarse_coordinate_decimals = -1;              // -1 = off
     double coarse_snap_max_distance_m = 2000.0;       // used only when coarse_coordinate_decimals >= 0
     std::uint64_t channel_threshold_pixels = 1000;    // snapping candidates
+    // First ring of the expanding-square search (0 = the sample's own pixel).
+    // Not a user parameter: it exists so callers that start at ring 1 today
+    // (lsdtt-cosmo-tool, -prediction, -storage) keep their behaviour until
+    // plan_sample_basin_consolidation D4 moves every caller to 0.
+    int snap_min_search_radius_pixels = 0;
     double area_ratio_tolerance = 1.25;               // > 1
     bool area_mismatch_excludes = true;               // false = flag only
     std::string nested_policy = "keep";               // keep | outermost | innermost
@@ -219,7 +224,11 @@ struct lsdtt_sample_basin              // one per sample, in input order
     double snap_distance_m = nan;
     double dem_area_m2 = nan, area_ratio = nan;
     std::string area_check;                    // ok | mismatch | no_reported_area | "" (no basin)
-    bool complete = false;
+    bool complete = false;                     // set by check_sample_basin_completeness
+    // Taken out by a stage (outside_dem, too_small_for_dem, snap_failed,
+    // incomplete_basin, an excluding status on entry, area_mismatch,
+    // nested_excluded); later stages skip it.
+    bool excluded = false;
     int nesting_group = -1;
     std::vector<int> nested_in;                // samples whose basin holds this outlet
     std::vector<int> duplicates;               // other samples on this outlet
@@ -237,6 +246,7 @@ struct lsdtt_sample_basins_result
     int search_radius_pixels = 0;              // snap_max_distance_m in pixels
     int coarse_search_radius_pixels = -1;      // coarse_snap_max_distance_m in pixels; -1 off
     bool has_lithology = false;
+    bool completeness_checked = false;         // check_sample_basin_completeness has run
     std::vector<lsdtt_sample_basin> basins;    // one per sample
     std::vector<std::int64_t> outlets;         // distinct outlets of the samples kept, first appearance
     std::size_t n_outside = 0, n_too_small = 0, n_snap_failed = 0, n_incomplete = 0;
@@ -263,8 +273,47 @@ struct lsdtt_sample_basin_pass
 // sample_basin_* parameter for a bad method, policy, tolerance or radius.
 void check_sample_basin_options(const lsdtt_sample_basin_options& o);
 
-// The core: snap, delineate, check, nest and group the samples, setting their
-// statuses. `units` may be null (no composition).
+// ---------------------------------------------------------------------------
+// The stages. snap_sample_basin_outlets is the only one every caller needs; the
+// others are opt-in and act, in this order, on the samples still in (snapped
+// and not excluded by an earlier stage). Each sets statuses and counts on the
+// result, and throws std::invalid_argument if `samples` is not the vector the
+// result was built from.
+//
+//   snap_sample_basin_outlets           outside_dem, too_small_for_dem (with
+//                                       pass.mark_too_small_for_dem),
+//                                       snap_failed; the outlet, the snap
+//                                       distance and the basin area
+//   check_sample_basin_completeness     incomplete_basin (the basin reaches the
+//                                       DEM edge or nodata)
+//   exclude_sample_basins_by_entry_status  a sample that arrived with a status
+//                                       not in pass.statuses_kept_on_entry is
+//                                       kept out of the rest (n_bad_rate); its
+//                                       status is left as it was
+//   check_sample_basin_areas            area_ratio and area_check for every
+//                                       snapped basin; area_mismatch (if the
+//                                       options exclude) for a sample still in
+//   nest_sample_basins                  duplicates, nesting, the nesting
+//                                       policy (nested_excluded), nesting
+//                                       groups, the distinct outlets, and
+//                                       pass.kept_status on the samples left
+//   add_sample_basin_lithology          the composition of every complete
+//                                       basin (needs the completeness stage)
+// ---------------------------------------------------------------------------
+[[nodiscard]] lsdtt_sample_basins_result snap_sample_basin_outlets(
+    const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
+    const lsdtt_sample_basin_options& opts, const lsdtt_sample_basin_pass& pass);
+void check_sample_basin_completeness(const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
+                                     lsdtt_sample_basins_result& res);
+void exclude_sample_basins_by_entry_status(const std::vector<lsdtt_basin_sample*>& samples,
+                                           lsdtt_sample_basins_result& res, const lsdtt_sample_basin_pass& pass);
+void check_sample_basin_areas(const std::vector<lsdtt_basin_sample*>& samples, lsdtt_sample_basins_result& res);
+void nest_sample_basins(const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
+                        lsdtt_sample_basins_result& res, const lsdtt_sample_basin_pass& pass);
+void add_sample_basin_lithology(const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
+                                lsdtt_sample_basins_result& res, const lsdtt_lithology_units_on_grid& units);
+
+// All the stages in order (`units` may be null: no composition).
 [[nodiscard]] lsdtt_sample_basins_result delineate_sample_basin_pointers(
     const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
     const lsdtt_sample_basin_options& opts, const lsdtt_lithology_units_on_grid* units,

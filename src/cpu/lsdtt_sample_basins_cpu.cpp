@@ -326,44 +326,70 @@ void check_sample_basin_options(const lsdtt_sample_basin_options& o)
         throw std::invalid_argument("sample_basin_coarse_coordinate_snap_max_search_radius_metres must be >= 0");
     if (o.channel_threshold_pixels == 0)
         throw std::invalid_argument("the channel threshold must be > 0 pixels");
+    if (o.snap_min_search_radius_pixels < 0)
+        throw std::invalid_argument("the minimum snap search radius must be >= 0 pixels");
 }
 
-lsdtt_sample_basins_result delineate_sample_basin_pointers(const lsdtt_flow_base& flow,
-                                                           const std::vector<lsdtt_basin_sample*>& samples,
-                                                           const lsdtt_sample_basin_options& o,
-                                                           const lsdtt_lithology_units_on_grid* units,
-                                                           const lsdtt_sample_basin_pass& pass)
+namespace
+{
+bool sb_kept_on_entry(const lsdtt_sample_basin_pass& pass, const std::string& st)
+{
+    return st.empty() ||
+           std::find(pass.statuses_kept_on_entry.begin(), pass.statuses_kept_on_entry.end(), st) !=
+               pass.statuses_kept_on_entry.end();
+}
+
+// A sample a stage still acts on: snapped, and not taken out by an earlier stage.
+bool sb_in(const lsdtt_sample_basins_result& res, std::size_t i)
+{
+    const auto& b = res.basins[i];
+    return b.outlet_flat >= 0 && !b.excluded;
+}
+
+void sb_check_sizes(const std::vector<lsdtt_basin_sample*>& samples, const lsdtt_sample_basins_result& res,
+                    const char* stage)
+{
+    if (res.basins.size() != samples.size())
+        throw std::invalid_argument(std::string(stage) +
+                                    ": the samples and the result differ in size (run snap_sample_basin_outlets "
+                                    "on the same samples first)");
+}
+} // namespace
+
+lsdtt_sample_basins_result snap_sample_basin_outlets(const lsdtt_flow_base& flow,
+                                                     const std::vector<lsdtt_basin_sample*>& samples,
+                                                     const lsdtt_sample_basin_options& o,
+                                                     const lsdtt_sample_basin_pass& pass)
 {
     check_sample_basin_options(o);
     const std::string& method = o.snapping_method;
 
     lsdtt_sample_basins_result res;
     res.options = o;
-    res.has_lithology = units != nullptr;
     const lsdtt_raster_meta& meta = flow.meta();
     const double dx = flow.cell_size();
     auto to_pixels = [&](double m) { return static_cast<int>(std::ceil(m / dx - 1e-9)); };
     res.search_radius_pixels = to_pixels(o.snap_max_distance_m);
     const bool coarse_on = o.coarse_coordinate_decimals >= 0;
     if (coarse_on) res.coarse_search_radius_pixels = to_pixels(o.coarse_snap_max_distance_m);
+    if (res.search_radius_pixels < o.snap_min_search_radius_pixels ||
+        (coarse_on && res.coarse_search_radius_pixels < o.snap_min_search_radius_pixels))
+        throw std::invalid_argument("the sample snap radius (" + sb_num(o.snap_max_distance_m, 6) + " m = " +
+                                    std::to_string(res.search_radius_pixels) +
+                                    " px) is below the minimum search radius of " +
+                                    std::to_string(o.snap_min_search_radius_pixels) + " px");
     res.basins.resize(samples.size());
 
     lsdtt_square_snap_options sq;
     sq.contributing_pixels_threshold = o.channel_threshold_pixels;
-    sq.min_search_radius_pixels = 0;
+    sq.min_search_radius_pixels = o.snap_min_search_radius_pixels;
     lsdtt_downstream_snap_options ds;
     ds.contributing_pixels_threshold = o.channel_threshold_pixels;
     lsdtt_reported_area_snap_options ao;
     ao.contributing_pixels_threshold = o.channel_threshold_pixels;
     ao.area_ratio_tolerance = o.area_ratio_tolerance;
 
-    auto kept_on_entry = [&](const std::string& st) {
-        return st.empty() ||
-               std::find(pass.statuses_kept_on_entry.begin(), pass.statuses_kept_on_entry.end(), st) !=
-                   pass.statuses_kept_on_entry.end();
-    };
     const double min_area_m2 = static_cast<double>(o.channel_threshold_pixels) * dx * dx;
-    const double tol_ln = std::log(o.area_ratio_tolerance);
     for (std::size_t i = 0; i < samples.size(); ++i)
     {
         auto& smp = *samples[i];
@@ -372,6 +398,7 @@ lsdtt_sample_basins_result delineate_sample_basin_pointers(const lsdtt_flow_base
         {
             smp.status = "outside_dem";
             smp.status_detail = "the point is not on the DEM grid";
+            b.excluded = true;
             ++res.n_outside;
             continue;
         }
@@ -384,6 +411,7 @@ lsdtt_sample_basins_result delineate_sample_basin_pointers(const lsdtt_flow_base
               << "threshold area " << sb_num(min_area_m2 / 1e6, 6) << " km^2 ("
               << o.channel_threshold_pixels << " pixels)";
             smp.status_detail = d.str();
+            b.excluded = true;
             ++res.n_too_small;
             continue;
         }
@@ -403,6 +431,7 @@ lsdtt_sample_basins_result delineate_sample_basin_pointers(const lsdtt_flow_base
         {
             smp.status = "snap_failed";
             smp.status_detail = std::string("snapping: ") + snap_status_to_string(snap.status);
+            b.excluded = true;
             ++res.n_snap_failed;
             continue;
         }
@@ -414,8 +443,53 @@ lsdtt_sample_basins_result delineate_sample_basin_pointers(const lsdtt_flow_base
         b.snap_distance_m = std::hypot(b.snapped_x - smp.point.x, b.snapped_y - smp.point.y);
         const lsdtt_basin_cpu basin(b.outlet_flat, flow);
         b.dem_area_m2 = static_cast<double>(basin.get_number_of_basin_pixels()) * dx * dx;
-        b.complete = basin.check_basin_completeness();
-        if (has_area)
+    }
+    return res;
+}
+
+void check_sample_basin_completeness(const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
+                                     lsdtt_sample_basins_result& res)
+{
+    sb_check_sizes(samples, res, "check_sample_basin_completeness");
+    res.completeness_checked = true;
+    for (std::size_t i = 0; i < samples.size(); ++i)
+    {
+        if (!sb_in(res, i)) continue;
+        auto& b = res.basins[i];
+        b.complete = lsdtt_basin_cpu(b.outlet_flat, flow).check_basin_completeness();
+        if (b.complete) continue;
+        samples[i]->status = "incomplete_basin";
+        samples[i]->status_detail = "the basin reaches the DEM edge or nodata";
+        b.excluded = true;
+        ++res.n_incomplete;
+    }
+}
+
+void exclude_sample_basins_by_entry_status(const std::vector<lsdtt_basin_sample*>& samples,
+                                           lsdtt_sample_basins_result& res, const lsdtt_sample_basin_pass& pass)
+{
+    sb_check_sizes(samples, res, "exclude_sample_basins_by_entry_status");
+    for (std::size_t i = 0; i < samples.size(); ++i)
+    {
+        if (!sb_in(res, i) || sb_kept_on_entry(pass, samples[i]->status)) continue;
+        res.basins[i].excluded = true;
+        ++res.n_bad_rate;
+    }
+}
+
+void check_sample_basin_areas(const std::vector<lsdtt_basin_sample*>& samples, lsdtt_sample_basins_result& res)
+{
+    sb_check_sizes(samples, res, "check_sample_basin_areas");
+    const lsdtt_sample_basin_options& o = res.options;
+    const double tol_ln = std::log(o.area_ratio_tolerance);
+    for (std::size_t i = 0; i < samples.size(); ++i)
+    {
+        auto& smp = *samples[i];
+        auto& b = res.basins[i];
+        if (b.outlet_flat < 0) continue;
+        // The ratio and the check are reported for every snapped basin, also
+        // one an earlier stage took out; only a sample still in is excluded.
+        if (std::isfinite(smp.reported_area_m2) && smp.reported_area_m2 > 0.0)
         {
             b.area_ratio = b.dem_area_m2 / smp.reported_area_m2;
             b.area_check = std::fabs(std::log(b.area_ratio)) <= tol_ln + 1e-12 ? "ok" : "mismatch";
@@ -425,37 +499,30 @@ lsdtt_sample_basins_result delineate_sample_basin_pointers(const lsdtt_flow_base
             b.area_check = "no_reported_area";
             ++res.n_no_reported_area;
         }
-        if (!b.complete)
+        if (b.excluded || b.area_check != "mismatch") continue;
+        if (!o.area_mismatch_excludes)
         {
-            smp.status = "incomplete_basin";
-            smp.status_detail = "the basin reaches the DEM edge or nodata";
-            ++res.n_incomplete;
-            continue;
-        }
-        if (!kept_on_entry(smp.status))
-        {
-            ++res.n_bad_rate;
-            continue;
-        }
-        if (b.area_check == "mismatch")
-        {
-            if (o.area_mismatch_excludes)
-            {
-                smp.status = "area_mismatch";
-                smp.status_detail = "DEM area / reported area = " + sb_num(b.area_ratio, 6) +
-                                    ", outside 1/" + sb_num(o.area_ratio_tolerance, 6) + ".." +
-                                    sb_num(o.area_ratio_tolerance, 6);
-                ++res.n_area_mismatch;
-                continue;
-            }
             ++res.n_area_flagged;
+            continue;
         }
+        smp.status = "area_mismatch";
+        smp.status_detail = "DEM area / reported area = " + sb_num(b.area_ratio, 6) + ", outside 1/" +
+                            sb_num(o.area_ratio_tolerance, 6) + ".." + sb_num(o.area_ratio_tolerance, 6);
+        b.excluded = true;
+        ++res.n_area_mismatch;
     }
+}
 
-    // Nesting among the samples still kept.
+void nest_sample_basins(const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
+                        lsdtt_sample_basins_result& res, const lsdtt_sample_basin_pass& pass)
+{
+    sb_check_sizes(samples, res, "nest_sample_basins");
+    const lsdtt_sample_basin_options& o = res.options;
+
+    // Duplicates and nesting among the samples still in.
     std::vector<int> kept;
     for (std::size_t i = 0; i < samples.size(); ++i)
-        if (kept_on_entry(samples[i]->status) && res.basins[i].complete) kept.push_back(static_cast<int>(i));
+        if (sb_in(res, i)) kept.push_back(static_cast<int>(i));
     std::unordered_map<std::int64_t, std::vector<int>> samples_at;
     std::vector<std::int64_t> distinct;
     for (int i : kept)
@@ -498,21 +565,22 @@ lsdtt_sample_basins_result delineate_sample_basin_pointers(const lsdtt_flow_base
     if (o.nested_policy != "keep")
         for (int i : kept)
         {
-            const auto& b = res.basins[i];
+            auto& b = res.basins[i];
             const bool drop = o.nested_policy == "outermost" ? !b.nested_in.empty() : b.n_samples_inside > 0;
             if (!drop) continue;
             samples[i]->status = "nested_excluded";
             samples[i]->status_detail = o.nested_policy == "outermost"
                                             ? "nested in another sample (sample_basin_nesting_policy: outermost)"
                                             : "holds another sample (sample_basin_nesting_policy: innermost)";
+            b.excluded = true;
             ++res.n_nested_excluded;
         }
 
-    // Nesting groups over the samples still kept.
+    // Nesting groups over the samples still in.
     sb_union_find uf(samples.size());
     std::vector<int> final_kept;
     for (int i : kept)
-        if (kept_on_entry(samples[i]->status)) final_kept.push_back(i);
+        if (!res.basins[i].excluded) final_kept.push_back(i);
     std::vector<std::uint8_t> is_final(samples.size(), 0);
     for (int i : final_kept) is_final[static_cast<std::size_t>(i)] = 1;
     for (int i : final_kept)
@@ -537,52 +605,75 @@ lsdtt_sample_basins_result delineate_sample_basin_pointers(const lsdtt_flow_base
     if (!pass.kept_status.empty())
         for (int i : final_kept)
             if (samples[i]->status.empty()) samples[i]->status = pass.kept_status;
+}
 
-    // Lithologic composition of every complete basin.
-    if (units != nullptr)
+void add_sample_basin_lithology(const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
+                                lsdtt_sample_basins_result& res, const lsdtt_lithology_units_on_grid& units)
+{
+    sb_check_sizes(samples, res, "add_sample_basin_lithology");
+    if (!res.completeness_checked)
+        throw std::invalid_argument("add_sample_basin_lithology: run check_sample_basin_completeness first "
+                                    "(the composition is reported for complete basins only)");
+    const lsdtt_raster_meta& meta = flow.meta();
+    const double dx = flow.cell_size();
+    if (units.code_of_pixel.size() != static_cast<std::size_t>(meta.n_rows) * meta.n_cols)
+        throw std::invalid_argument("the lithologic units are not on the flow grid");
+    res.has_lithology = true;
+    // Every complete basin, whatever later stages decided (an excluded
+    // sample's composition is still written).
+    for (std::size_t i = 0; i < samples.size(); ++i)
     {
-        if (units->code_of_pixel.size() != static_cast<std::size_t>(meta.n_rows) * meta.n_cols)
-            throw std::invalid_argument("the lithologic units are not on the flow grid");
-        for (std::size_t i = 0; i < samples.size(); ++i)
+        auto& b = res.basins[i];
+        if (!b.complete || b.outlet_flat < 0) continue;
+        std::map<std::int32_t, lsdtt_sample_basin_unit> by;
+        std::vector<std::int64_t> channel;
+        double total_area = 0.0;
+        for (const std::int64_t f : flow.upslope_nodes(b.outlet_flat))
         {
-            auto& b = res.basins[i];
-            if (!b.complete || b.outlet_flat < 0) continue;
-            std::map<std::int32_t, lsdtt_sample_basin_unit> by;
-            std::vector<std::int64_t> channel;
-            double total_area = 0.0;
-            for (const std::int64_t f : flow.upslope_nodes(b.outlet_flat))
-            {
-                const std::int32_t c = units->code_of_pixel[static_cast<std::size_t>(f)];
-                auto& u = by[c];
-                u.code = c;
-                u.area_m2 += dx * dx;
-                total_area += dx * dx;
-                if (flow.s_vector_size(f) >= o.channel_threshold_pixels) channel.push_back(f);
-            }
-            const std::vector<double> len = lithology_node_step_lengths(flow, channel);
-            for (std::size_t k = 0; k < channel.size(); ++k)
-            {
-                auto& u = by[units->code_of_pixel[static_cast<std::size_t>(channel[k])]];
-                u.channel_length_m += len[k];
-                b.channel_length_m += len[k];
-            }
-            double best = -1.0;
-            for (const auto& kv : by)
-            {
-                b.units.push_back(kv.second);
-                if (kv.first >= 0 && kv.second.area_m2 > best)
-                {
-                    best = kv.second.area_m2;
-                    b.dominant_code = kv.first;
-                    b.dominant_area_fraction = kv.second.area_m2 / total_area;
-                    b.dominant_channel_length_fraction =
-                        b.channel_length_m > 0.0 ? kv.second.channel_length_m / b.channel_length_m : k_sb_nan;
-                }
-            }
-            const auto un = by.find(-1);
-            b.unmapped_area_fraction = un == by.end() ? 0.0 : un->second.area_m2 / total_area;
+            const std::int32_t c = units.code_of_pixel[static_cast<std::size_t>(f)];
+            auto& u = by[c];
+            u.code = c;
+            u.area_m2 += dx * dx;
+            total_area += dx * dx;
+            if (flow.s_vector_size(f) >= res.options.channel_threshold_pixels) channel.push_back(f);
         }
+        const std::vector<double> len = lithology_node_step_lengths(flow, channel);
+        for (std::size_t k = 0; k < channel.size(); ++k)
+        {
+            auto& u = by[units.code_of_pixel[static_cast<std::size_t>(channel[k])]];
+            u.channel_length_m += len[k];
+            b.channel_length_m += len[k];
+        }
+        double best = -1.0;
+        for (const auto& kv : by)
+        {
+            b.units.push_back(kv.second);
+            if (kv.first >= 0 && kv.second.area_m2 > best)
+            {
+                best = kv.second.area_m2;
+                b.dominant_code = kv.first;
+                b.dominant_area_fraction = kv.second.area_m2 / total_area;
+                b.dominant_channel_length_fraction =
+                    b.channel_length_m > 0.0 ? kv.second.channel_length_m / b.channel_length_m : k_sb_nan;
+            }
+        }
+        const auto un = by.find(-1);
+        b.unmapped_area_fraction = un == by.end() ? 0.0 : un->second.area_m2 / total_area;
     }
+}
+
+lsdtt_sample_basins_result delineate_sample_basin_pointers(const lsdtt_flow_base& flow,
+                                                           const std::vector<lsdtt_basin_sample*>& samples,
+                                                           const lsdtt_sample_basin_options& o,
+                                                           const lsdtt_lithology_units_on_grid* units,
+                                                           const lsdtt_sample_basin_pass& pass)
+{
+    lsdtt_sample_basins_result res = snap_sample_basin_outlets(flow, samples, o, pass);
+    check_sample_basin_completeness(flow, samples, res);
+    exclude_sample_basins_by_entry_status(samples, res, pass);
+    check_sample_basin_areas(samples, res);
+    nest_sample_basins(flow, samples, res, pass);
+    if (units != nullptr) add_sample_basin_lithology(flow, samples, res, *units);
     return res;
 }
 

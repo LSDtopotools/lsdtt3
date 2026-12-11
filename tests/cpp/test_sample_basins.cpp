@@ -296,6 +296,89 @@ void test_delineation(const std::string& work)
 }
 
 // The reader: id columns verbatim, passthrough, decimals, the area column.
+// The stages of the core run separately (plan_sample_basin_consolidation S1).
+void test_stages()
+{
+    const lsdtt::lsdtt_raster_cpu dem = make_valley(500000.0, 5000000.0);
+    const lsdtt::lsdtt_flowinfo flow = valley_flow(dem);
+    const lsdtt::lsdtt_sample_basin_options o = valley_options();
+    lsdtt::lsdtt_sample_basin_pass pass;
+    pass.mark_too_small_for_dem = true;
+    pass.kept_status = "ok";
+
+    // Snap only: the failures of snapping and nothing else.
+    std::vector<lsdtt::lsdtt_basin_sample> a = valley_samples(flow);
+    const auto pa = lsdtt::basin_sample_pointers(a);
+    lsdtt::lsdtt_sample_basins_result ra = lsdtt::snap_sample_basin_outlets(flow, pa, o, pass);
+    check("stages: snap alone sets only outside_dem / too_small_for_dem / snap_failed",
+          a[8].status == "outside_dem" && a[4].status == "too_small_for_dem" && a[6].status == "snap_failed" &&
+              a[0].status.empty() && a[9].status.empty() && a[7].status.empty() && a[3].status.empty());
+    check("stages: snap alone gives the outlet and DEM area, no completeness, area check or nesting",
+          ra.basins[9].outlet_flat == flow.flat_index(k_floor, 0) &&
+              rel_close(ra.basins[9].dem_area_m2, floor_area_m2(0)) && !ra.basins[9].complete &&
+              !ra.basins[9].excluded && ra.basins[0].area_check.empty() && ra.basins[0].nesting_group == -1 &&
+              ra.outlets.empty() && !ra.completeness_checked);
+    check("stages: lithology before the completeness stage throws",
+          contains(thrown_message([&] { lsdtt::add_sample_basin_lithology(flow, pa, ra, valley_units()); }),
+                   "check_sample_basin_completeness first"));
+    std::vector<lsdtt::lsdtt_basin_sample> fewer(a.begin(), a.begin() + 3);
+    check("stages: a stage given other samples than the result's throws",
+          contains(thrown_message([&] {
+                       lsdtt::check_sample_basin_completeness(flow, lsdtt::basin_sample_pointers(fewer), ra);
+                   }),
+                   "differ in size"));
+
+    // The stages run one by one equal the composite (statuses, groups,
+    // outlets, areas, lithology).
+    lsdtt::check_sample_basin_completeness(flow, pa, ra);
+    lsdtt::exclude_sample_basins_by_entry_status(pa, ra, pass);
+    lsdtt::check_sample_basin_areas(pa, ra);
+    lsdtt::nest_sample_basins(flow, pa, ra, pass);
+    const lsdtt::lsdtt_lithology_units_on_grid units = valley_units();
+    lsdtt::add_sample_basin_lithology(flow, pa, ra, units);
+    std::vector<lsdtt::lsdtt_basin_sample> b = valley_samples(flow);
+    const lsdtt::lsdtt_sample_basins_result rb = lsdtt::delineate_sample_basins(flow, b, o, &units);
+    bool same = ra.outlets == rb.outlets && ra.n_groups == rb.n_groups && ra.n_incomplete == rb.n_incomplete &&
+                ra.n_area_flagged == rb.n_area_flagged && ra.n_no_reported_area == rb.n_no_reported_area &&
+                ra.n_nested == rb.n_nested && ra.n_duplicates == rb.n_duplicates;
+    for (std::size_t i = 0; i < a.size(); ++i)
+    {
+        const auto& x = ra.basins[i];
+        const auto& y = rb.basins[i];
+        same = same && a[i].status == b[i].status && a[i].status_detail == b[i].status_detail &&
+               x.outlet_flat == y.outlet_flat && x.complete == y.complete && x.area_check == y.area_check &&
+               x.nesting_group == y.nesting_group && x.nested_in == y.nested_in && x.duplicates == y.duplicates &&
+               x.dominant_code == y.dominant_code && x.units.size() == y.units.size();
+    }
+    check("stages: run one by one == delineate_sample_basins (every status, outlet, group, composition)", same);
+    check("stages: EDGE becomes incomplete_basin only at the completeness stage", a[9].status == "incomplete_basin");
+
+    // The minimum search radius: 0 keeps a floor sample on its cell, 1 moves
+    // it one column downstream (the ring-1 neighbour of larger area).
+    lsdtt::lsdtt_sample_basin_options e = o;
+    e.snapping_method = "expanding_square";
+    e.snap_max_distance_m = 300.0;
+    std::vector<lsdtt::lsdtt_basin_sample> c0 = valley_samples(flow), c1 = valley_samples(flow);
+    const auto r0 = lsdtt::snap_sample_basin_outlets(flow, lsdtt::basin_sample_pointers(c0), e, pass);
+    e.snap_min_search_radius_pixels = 1;
+    const auto r1 = lsdtt::snap_sample_basin_outlets(flow, lsdtt::basin_sample_pointers(c1), e, pass);
+    check("stages: min search radius 0 keeps C20 at (10, 20); 1 moves it to (10, 19)",
+          r0.basins[1].outlet_flat == flow.flat_index(k_floor, 20) &&
+              r1.basins[1].outlet_flat == flow.flat_index(k_floor, 19) &&
+              rel_close(r1.basins[1].dem_area_m2, floor_area_m2(19)));
+    lsdtt::lsdtt_sample_basin_options z = o;   // radius 0 m = 0 px
+    z.snap_min_search_radius_pixels = 1;
+    std::vector<lsdtt::lsdtt_basin_sample> d = valley_samples(flow);
+    check("stages: a snap radius below the minimum search radius throws",
+          contains(thrown_message([&] {
+                       (void)lsdtt::snap_sample_basin_outlets(flow, lsdtt::basin_sample_pointers(d), z, pass);
+                   }),
+                   "below the minimum search radius"));
+    z.snap_min_search_radius_pixels = -1;
+    check("stages: a negative minimum search radius is refused",
+          contains(thrown_message([&] { lsdtt::check_sample_basin_options(z); }), "minimum snap search radius"));
+}
+
 void test_reader(const std::string& work)
 {
     std::filesystem::create_directories(work);
@@ -510,6 +593,8 @@ int main(int argc, char* argv[])
     test_decimals();
     try { test_delineation(work); }
     catch (const std::exception& e) { check("delineation tests ran without an exception", false, e.what()); }
+    try { test_stages(); }
+    catch (const std::exception& e) { check("stage tests ran without an exception", false, e.what()); }
     try { test_reader(work); }
     catch (const std::exception& e) { check("reader tests ran without an exception", false, e.what()); }
     std::cout << g_n_checks - g_n_failed << " / " << g_n_checks << " checks passed\n"
