@@ -186,6 +186,7 @@ int main(int argc, char* argv[])
     // one declaration for every CLI that reads outlet points.
     lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map,
                                            float_default_map, string_default_map, help_map);
+    lsdtt::declare_basin_outlet_snap_csv_parameter(bool_default_map, help_map);
 
     string_default_map["boundary_conditions"] = "oooo";
     help_map["boundary_conditions"] = {"string", "oooo", 
@@ -577,6 +578,19 @@ int main(int argc, char* argv[])
         snaps = lsdtt::snap_outlet_points(*flow, requested_outlets, snap_opts);
     } catch (const std::exception& e) {
         std::cerr << "FATAL: " << e.what() << "\n"; return 1;
+    }
+    if (bf["write_basin_outlet_snap_csv"])
+    {
+        const std::string snap_csv = pp.make_output_path("_basin_outlet_snap.csv");
+        try
+        {
+            lsdtt::write_outlet_snap_csv(snap_csv, *flow, requested_outlets, snaps, snap_method);
+            std::cout << "Writing: " << snap_csv << "\n";
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "Warning: " << e.what() << "\n";
+        }
     }
 
     // An outlet must end up ON THE CHANNEL NETWORK, not merely on a valid cell.

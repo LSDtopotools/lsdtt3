@@ -10,6 +10,9 @@
 #include "lsdtt_outlet_resolution_cpu.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
 #include <stdexcept>
 
 #include "lsdtt_flowinfo_cpu.hpp"
@@ -120,6 +123,89 @@ std::vector<lsdtt_snap_result> snap_outlet_points(
     std::vector<lsdtt_snap_result> out(points.size());
     for (std::size_t i = 0; i < points.size(); ++i) out[i] = res.basins[i].snap;
     return out;
+}
+
+
+namespace
+{
+const char* point_status_name(lsdtt_point_input_status st)
+{
+    switch (st)
+    {
+        case lsdtt_point_input_status::success:                     return "success";
+        case lsdtt_point_input_status::outside_raster_extent:       return "outside_raster_extent";
+        case lsdtt_point_input_status::coordinate_transform_failed: return "coordinate_transform_failed";
+        case lsdtt_point_input_status::unsupported_geometry_type:   return "unsupported_geometry_type";
+        case lsdtt_point_input_status::empty_geometry:              return "empty_geometry";
+        case lsdtt_point_input_status::missing_source_crs:          return "missing_source_crs";
+    }
+    return "unknown";
+}
+} // namespace
+
+void write_outlet_snap_csv(
+    const std::string&                    path,
+    const lsdtt_flow_base&                flow,
+    const std::vector<lsdtt_input_point>& points,
+    const std::vector<lsdtt_snap_result>& snaps,
+    const std::string&                    snapping_method
+)
+{
+    if (!snaps.empty() && snaps.size() != points.size())
+        throw std::invalid_argument("write_outlet_snap_csv: the snap results and the points differ in size");
+    std::ofstream out(path);
+    if (!out) throw std::runtime_error("cannot write the basin outlet snap report: " + path);
+    const lsdtt_raster_meta& meta = flow.meta();
+    const double dx = flow.cell_size();
+    out << std::setprecision(10);
+    out << "point_id,original_x,original_y,original_is_longitude_latitude,x,y,point_status,input_row,"
+           "input_col,snapping_method,outcome,snap_status,snapped_row,snapped_col,snapped_x,snapped_y,"
+           "snap_distance_m,search_radius_pixels,downstream_steps,input_contributing_pixels,"
+           "snapped_contributing_pixels\n";
+    for (std::size_t i = 0; i < points.size(); ++i)
+    {
+        const lsdtt_input_point& p = points[i];
+        const bool on_grid = p.status == lsdtt_point_input_status::success;
+        out << p.point_id << ',';
+        if (p.has_original_coordinates) out << p.original_x << ',' << p.original_y << ',';
+        else out << ",,";
+        out << (p.original_coordinates_are_longitude_latitude ? "true" : "false") << ',';
+        if (on_grid) out << p.x << ',' << p.y << ',';
+        else out << ",,";
+        out << point_status_name(p.status) << ',';
+        if (on_grid) out << p.row << ',' << p.col << ',';
+        else out << ",,";
+        out << snapping_method << ',';
+        if (!on_grid)
+        {
+            out << "not_on_grid,,,,,,,,,,\n";
+            continue;
+        }
+        if (snaps.empty())
+        {
+            out << "not_snapped,,,,,,,,,,\n";
+            continue;
+        }
+        const lsdtt_snap_result& s = snaps[i];
+        const bool ok = s.status == lsdtt_snap_status::success;
+        out << (ok ? "snapped" : "snap_failed") << ',' << snap_status_to_string(s.status) << ',';
+        if (ok)
+        {
+            const double sx = meta.x_min + (s.snapped_col + 0.5) * dx;
+            const double sy = meta.y_min + (meta.n_rows - s.snapped_row - 0.5) * dx;
+            out << s.snapped_row << ',' << s.snapped_col << ',' << sx << ',' << sy << ','
+                << std::hypot(sx - p.x, sy - p.y) << ',';
+        }
+        else
+            out << ",,,,,";
+        if (s.search_radius_pixels >= 0) out << s.search_radius_pixels;
+        out << ',';
+        if (s.downstream_steps >= 0) out << s.downstream_steps;
+        out << ',' << s.input_contributing_pixels << ',';
+        if (ok) out << s.snapped_contributing_pixels;
+        out << '\n';
+    }
+    if (!out) throw std::runtime_error("writing the basin outlet snap report failed: " + path);
 }
 
 

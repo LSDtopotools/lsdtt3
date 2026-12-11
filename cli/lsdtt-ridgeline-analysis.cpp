@@ -567,6 +567,7 @@ int main(int argc, char* argv[])
     // one declaration for every CLI that reads outlet points.
     lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map,
                                            float_default_map, string_default_map, help_map);
+    lsdtt::declare_basin_outlet_snap_csv_parameter(bool_default_map, help_map);
 
     bool_default_map["select_basins_from_outlets"] = false;
     help_map["select_basins_from_outlets"] = {"bool","false",
@@ -1642,6 +1643,19 @@ int main(int argc, char* argv[])
                     basin_outlet_snapping_method != "none"
                         ? lsdtt::snap_outlet_points(*flow, req_outlets, snap_opts)
                         : std::vector<lsdtt::lsdtt_snap_result>{};
+                if (bf["write_basin_outlet_snap_csv"])
+                {
+                    const std::string snap_csv = pp.make_output_path("_basin_outlet_snap.csv");
+                    try
+                    {
+                        lsdtt::write_outlet_snap_csv(snap_csv, *flow, req_outlets, snaps, basin_outlet_snapping_method);
+                        std::cout << "Writing: " << snap_csv << "\n";
+                    }
+                    catch (const std::exception& e)
+                    {
+                        std::cerr << "Warning: " << e.what() << "\n";
+                    }
+                }
 
                 std::vector<std::int64_t> out_flats;
                 for (std::size_t i_pt = 0; i_pt < req_outlets.size(); ++i_pt) {

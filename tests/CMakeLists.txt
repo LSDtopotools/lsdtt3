@@ -1003,6 +1003,8 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "is not on the channel network"
     --stderr-contains "Set basin_outlet_contributing_pixels_threshold to at least threshold_contributing_pixels."
     --stdout-contains "Selected basins: 4"
+    --expect-file-contains "bx_basin_outlet_snap.csv:point_id,original_x,original_y,original_is_longitude_latitude,x,y,point_status,input_row,input_col,snapping_method,outcome,snap_status,snapped_row,snapped_col,snapped_x,snapped_y,snap_distance_m,search_radius_pixels,downstream_steps,input_contributing_pixels,snapped_contributing_pixels"
+    --expect-file-contains "bx_basin_outlet_snap.csv:,downstream,snap_failed,outlet_reached_before_threshold,"
 )
 lsdtt_set_tests_properties(smoke_basin_extraction_outlets_off_network PROPERTIES
     FIXTURES_REQUIRED basin_stats_fixture)
@@ -1019,6 +1021,7 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Read 29 requested outlet points."
     --stdout-contains "Basin filtering complete. 29 left."
     --stdout-contains "Interfluvial divide detected between basin 36 and basin 83!"
+    --expect-file-contains "rlo_basin_outlet_snap.csv:,expanding_square,snapped,success,"
     --expect-sha256 rlo_paired_flowpaths_summary.csv:3ddad5a0f818925f8b748bfd26ac4ccc9c3bc68f53fac0798f2c2432ed4885f0
 )
 lsdtt_set_tests_properties(smoke_ridgeline_outlets_expanding_square PROPERTIES
@@ -1033,6 +1036,7 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Reading outlet file"
     --stdout-contains "Complete-basin filter: kept 83 of 124 junctions."
     --stdout-contains "Selected analysis junctions: 83"
+    --expect-file-contains "cnao_basin_outlet_snap.csv:,downstream,snapped,success,"
 )
 lsdtt_set_tests_properties(smoke_channel_network_analysis_outlets_downstream PROPERTIES
     FIXTURES_REQUIRED basin_stats_fixture)
@@ -1776,6 +1780,8 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Outlet 2: row=50 col=30"
     --stdout-contains "Sub-basins         : 2"
     --expect-file-contains "hypesnapsq_hype_subbasins.csv:,45300,"
+    --expect-file-contains "hypesnapsq_basin_outlet_snap.csv:,expanding_square,snapped,success,16,21,"
+    --expect-file-contains "hypesnapsq_basin_outlet_snap.csv:,expanding_square,snapped,success,50,30,"
     --expect-file-not-contains "hypesnapsq_hype_discharge.csv:nan"
 )
 lsdtt_set_tests_properties(smoke_distributed_hydrology_hype_snap_square PROPERTIES
@@ -1976,7 +1982,8 @@ if(LSDTT_ENABLE_PYTHON_TESTS)
             --param-template "${LSDTT_TEST_PARAM_DIR}/basin_surface_metrics_expanding_square.param.in"
             --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
             --work-dir "${CMAKE_CURRENT_BINARY_DIR}/smoke_basin_surface_metrics_expanding_square"
-            --expect bsm_square_outline_curvature_flips.csv)
+            --expect bsm_square_outline_curvature_flips.csv
+            --expect-file-contains "bsm_square_basin_outlet_snap.csv:,expanding_square,snapped,success,")
 else()
     lsdtt_mark_test_unregistered(python smoke_basin_surface_metrics_expanding_square)
 endif()
@@ -4466,6 +4473,7 @@ add_lsdtt_cli_smoke_test(
     --expect divmig_nocluster_divide_migration_metrics.csv
     --expect-vector-feature-min divmig_nocluster_divides.fgb:2
     --expect-vector-feature-min divmig_nocluster_channel_heads.fgb:69
+    --expect-file-contains "divmig_nocluster_basin_outlet_snap.csv:,none,not_snapped,"
     --expect-file-contains "divmig_nocluster_divide_migration_metrics.csv:head_id,outlet_id,unit_id,pair_id_nearest,head_x,head_y,head_elevation_m,chi,nearest_divide_x,nearest_divide_y,divide_elevation_m,distance_to_divide_m,relief_m,gradient_to_divide"
     --stdout-contains "mapped units     : 3"
     --stdout-contains "selected basins  : 3"

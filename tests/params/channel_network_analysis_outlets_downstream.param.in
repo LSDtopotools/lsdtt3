@@ -16,3 +16,6 @@ basin_outlet_contributing_pixels_threshold: 100
 
 write_junction_angles: true
 calculate_spatial_index: false
+
+# The per-point snap report (D6).
+write_basin_outlet_snap_csv: true

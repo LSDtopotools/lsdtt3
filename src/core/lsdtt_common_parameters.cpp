@@ -1108,6 +1108,25 @@ void declare_basin_outlet_parameters(
         group, "param", ""};
 }
 
+void declare_basin_outlet_snap_csv_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix)
+{
+    const std::string key = prefixed_parameter_key(prefix, "write_basin_outlet_snap_csv");
+    bool_default_map[key] = false;
+    help_map[key] = {"bool", "false",
+        "Write a per-point report of the basin outlet snapping (<write_fname>_basin_outlet_snap.csv).",
+        "One row per point read from basin_outlet_fname, in file order: the point as read, "
+        "whether it mapped onto the grid, the snapping method and its result (snapped "
+        "row/col/x/y, distance moved, search radius or downstream steps, contributing "
+        "pixels). outcome is snapped, not_on_grid, snap_failed or not_snapped (method none, "
+        "mapped pixel used as it is). It reports snapping only; a snapped outlet the "
+        "analysis later leaves out (for example one that is off the channel network) is "
+        "reported in the log.",
+        prefixed_group_label(prefix, "Basin outlets"), "param", "basin_outlet_fname"};
+}
+
 // -----------------------------------------------------------------------------
 // Carve before fill
 // -----------------------------------------------------------------------------

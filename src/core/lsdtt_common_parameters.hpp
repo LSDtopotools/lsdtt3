@@ -506,6 +506,14 @@ void declare_basin_outlet_parameters(
     lsdtt_help_registry&                help_map,
     const std::string&                  prefix = "");
 
+// write_basin_outlet_snap_csv (bool, false), group "Basin outlets": the
+// per-point snap report (write_outlet_snap_csv) of the CLIs that snap
+// basin_outlet_fname points and skip the ones that fail.
+void declare_basin_outlet_snap_csv_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix = "");
+
 // -----------------------------------------------------------------------------
 // Carve before fill: breach_before_fill (bool, true), breach_algorithm_choice
 // (least_cost | lindsay2016) and the breach_lc_* options, group "DEM preparation".

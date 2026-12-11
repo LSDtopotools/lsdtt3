@@ -510,6 +510,74 @@ void outlet_resolution_checks(const fixture& v, const std::string& work_dir)
               message("largest_area", 5, 2).empty() && resolve("downstream", 5, 2) == resolve("downstream", 0, 2));
     check("outlet resolution: ... but is refused for expanding_square",
           message("expanding_square", 3, 2).find("below the minimum search radius") != std::string::npos);
+
+    // The per-point snap report (write_basin_outlet_snap_csv, D6).
+    std::vector<lsdtt::lsdtt_input_point> pts;
+    for (std::size_t i = 0; i < v.samples.size(); ++i)
+    {
+        pts.push_back(input_point(v, v.samples[i]));
+        pts.back().point_id = static_cast<std::int32_t>(i);
+    }
+    lsdtt::outlet_resolution_options ro;
+    ro.snapping_method = "expanding_square";
+    ro.square_snap.contributing_pixels_threshold = 100;
+    ro.square_snap.max_search_radius_pixels = 2;
+    const std::vector<lsdtt::lsdtt_snap_result> snaps = lsdtt::snap_outlet_points(v.flow, pts, ro);
+    auto read_rows = [](const std::string& path) {
+        std::vector<std::vector<std::string>> rows;
+        std::ifstream in(path);
+        std::string line;
+        while (std::getline(in, line))
+        {
+            std::vector<std::string> f;
+            std::stringstream ss(line);
+            std::string c;
+            while (std::getline(ss, c, ',')) f.push_back(c);
+            if (!line.empty() && line.back() == ',') f.emplace_back();
+            rows.push_back(f);
+        }
+        return rows;
+    };
+    const std::string rpath = work_dir + "/snap_report.csv";
+    lsdtt::write_outlet_snap_csv(rpath, v.flow, pts, snaps, "expanding_square");
+    const auto rows = read_rows(rpath);
+    bool shape = rows.size() == pts.size() + 1;
+    for (const auto& r : rows) shape = shape && r.size() == 21;
+    check("snap report: a header and one 21-column row per point", shape);
+    bool outcomes = shape;
+    bool snapped_ok = shape;
+    for (std::size_t i = 0; shape && i < pts.size(); ++i)
+    {
+        const auto& r = rows[i + 1];
+        const std::string want =
+            pts[i].status != lsdtt::lsdtt_point_input_status::success ? "not_on_grid"
+            : snaps[i].status == lsdtt::lsdtt_snap_status::success  ? "snapped"
+                                                                     : "snap_failed";
+        outcomes = outcomes && r[0] == std::to_string(i) && r[10] == want &&
+                   (want == "snapped") == !r[12].empty() && (want == "not_on_grid") == r[7].empty();
+        if (want == "snapped")
+        {
+            const double sx = v.dem.get_meta().x_min + (snaps[i].snapped_col + 0.5) * 100.0;
+            const double sy = v.dem.get_meta().y_min + (v.dem.get_meta().n_rows - snaps[i].snapped_row - 0.5) * 100.0;
+            snapped_ok = snapped_ok && std::stoi(r[12]) == snaps[i].snapped_row &&
+                         std::stoi(r[13]) == snaps[i].snapped_col &&
+                         std::fabs(std::stod(r[16]) - std::hypot(sx - pts[i].x, sy - pts[i].y)) < 1e-6;
+        }
+    }
+    check("snap report: outcome per point (snapped / snap_failed / not_on_grid), snapped cells blank unless snapped",
+          outcomes);
+    check("snap report: snapped row/col and the distance moved", snapped_ok);
+    lsdtt::write_outlet_snap_csv(rpath, v.flow, pts, {}, "none");
+    const auto none_rows = read_rows(rpath);
+    bool not_snapped = none_rows.size() == pts.size() + 1;
+    for (std::size_t i = 0; not_snapped && i < pts.size(); ++i)
+        not_snapped = none_rows[i + 1][10] == (pts[i].status == lsdtt::lsdtt_point_input_status::success
+                                                   ? "not_snapped" : "not_on_grid");
+    check("snap report: no snap results = not_snapped (method none, mapped pixel used)", not_snapped);
+    bool threw = false;
+    try { lsdtt::write_outlet_snap_csv(rpath, v.flow, pts, {snaps[0]}, "expanding_square"); }
+    catch (const std::invalid_argument&) { threw = true; }
+    check("snap report: snap results not matching the points are refused", threw);
 }
 
 // ---------------------------------------------------------------------------

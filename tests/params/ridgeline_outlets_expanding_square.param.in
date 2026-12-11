@@ -18,3 +18,6 @@ basin_outlet_snap_min_search_radius_pixels: 0
 basin_outlet_snap_max_search_radius_pixels: 25
 
 write_paired_flowpath_statistics: true
+
+# The per-point snap report (D6).
+write_basin_outlet_snap_csv: true

@@ -109,6 +109,29 @@ struct outlet_resolution_report
 );
 
 // -----------------------------------------------------------------------------
+// write_outlet_snap_csv
+//
+// The per-point snap report (write_basin_outlet_snap_csv). One row per point,
+// in input order. `snaps` is snap_outlet_points' answer for these points, or
+// empty when the caller does not snap (method "none" used as the mapped
+// pixel): those rows say not_snapped. Columns:
+//   point_id, original_x, original_y, original_is_longitude_latitude, x, y,
+//   point_status, input_row, input_col, snapping_method, outcome, snap_status,
+//   snapped_row, snapped_col, snapped_x, snapped_y, snap_distance_m,
+//   search_radius_pixels, downstream_steps, input_contributing_pixels,
+//   snapped_contributing_pixels
+// outcome: snapped | not_on_grid | snap_failed | not_snapped. Throws
+// std::runtime_error if the file cannot be written.
+// -----------------------------------------------------------------------------
+void write_outlet_snap_csv(
+    const std::string&                    path,
+    const lsdtt_flow_base&                flow,
+    const std::vector<lsdtt_input_point>& points,
+    const std::vector<lsdtt_snap_result>& snaps,
+    const std::string&                    snapping_method
+);
+
+// -----------------------------------------------------------------------------
 // resolve_outlet_flats_from_file
 //
 // `outlet_file_path` must already be resolved against the read path.

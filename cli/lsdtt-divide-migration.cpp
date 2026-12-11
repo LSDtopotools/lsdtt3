@@ -180,6 +180,7 @@ int main(int argc, char* argv[])
     // one declaration for every CLI that reads outlet points.
     lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map,
                                            float_default_map, string_default_map, help_map);
+    lsdtt::declare_basin_outlet_snap_csv_parameter(bool_default_map, help_map);
 
     string_default_map["outlet_cluster_field"] = "NULL";
     help_map["outlet_cluster_field"] = {"string","NULL",
@@ -605,6 +606,30 @@ int main(int argc, char* argv[])
     const std::vector<lsdtt::lsdtt_snap_result> snaps =
         snap_method != "none" ? lsdtt::snap_outlet_points(*flow, mapped_outlets, snap_opts)
                               : std::vector<lsdtt::lsdtt_snap_result>{};
+    if (bf.at("write_basin_outlet_snap_csv"))
+    {
+        // The report covers every point read; `snaps` follows mapped_outlets,
+        // which keeps the on-grid points in file order.
+        std::vector<lsdtt::lsdtt_snap_result> all_snaps;
+        if (!snaps.empty())
+        {
+            all_snaps.resize(requested_outlets.size());
+            std::size_t k = 0;
+            for (std::size_t i = 0; i < requested_outlets.size(); ++i)
+                if (requested_outlets[i].status == lsdtt::lsdtt_point_input_status::success)
+                    all_snaps[i] = snaps[k++];
+        }
+        const std::string snap_csv = pp.make_output_path("_basin_outlet_snap.csv");
+        try
+        {
+            lsdtt::write_outlet_snap_csv(snap_csv, *flow, requested_outlets, all_snaps, snap_method);
+            std::cout << "Writing: " << snap_csv << "\n";
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "Warning: " << e.what() << "\n";
+        }
+    }
 
     std::cout << "Outlet snapping method: " << snap_method << "\n";
     for (std::size_t i_pt = 0; i_pt < mapped_outlets.size(); ++i_pt)

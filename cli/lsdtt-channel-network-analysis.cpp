@@ -188,6 +188,7 @@ int main(int argc, char* argv[])
     // one declaration for every CLI that reads outlet points.
     lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map,
                                            float_default_map, string_default_map, help_map);
+    lsdtt::declare_basin_outlet_snap_csv_parameter(bool_default_map, help_map);
 
 
 
@@ -1906,6 +1907,19 @@ int main(int argc, char* argv[])
             catch (const std::exception& e)
             {
                 snap_error = e.what();
+            }
+            if (bf["write_basin_outlet_snap_csv"] && snap_error.empty())
+            {
+                const std::string snap_csv = pp.make_output_path("_basin_outlet_snap.csv");
+                try
+                {
+                    lsdtt::write_outlet_snap_csv(snap_csv, *flow, requested_outlets, snaps, basin_outlet_snapping_method);
+                    std::cout << "Writing: " << snap_csv << "\n";
+                }
+                catch (const std::exception& e)
+                {
+                    std::cerr << "Warning: " << e.what() << "\n";
+                }
             }
 
             std::vector<std::int32_t> outlet_junctions;
