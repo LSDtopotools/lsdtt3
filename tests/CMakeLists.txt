@@ -8505,6 +8505,14 @@ target_link_libraries(lsdtt-test-chi-step-changes PRIVATE lsdtt3_cpu)
 add_test(NAME unit_chi_step_changes COMMAND lsdtt-test-chi-step-changes)
 lsdtt_set_tests_properties(unit_chi_step_changes PROPERTIES LABELS "chi")
 
+# Steady-state (single linear chi-z fit) metrics of sample basins over an m/n
+# sweep: synthetic steady-state network at a known m/n, a propagating
+# knickpoint, a two-lithology basin and a short network.
+add_executable(lsdtt-test-chi-steady-state cpp/test_chi_steady_state.cpp)
+target_link_libraries(lsdtt-test-chi-steady-state PRIVATE lsdtt3_cpu)
+add_test(NAME unit_chi_steady_state COMMAND lsdtt-test-chi-steady-state)
+lsdtt_set_tests_properties(unit_chi_steady_state PROPERTIES LABELS "chi")
+
 # Erodibility calibration from basin erosion rates: the York regression
 # (Pearson's data with York's weights), the erosion-rate sample reader and its
 # units, the K formula and property-table seams shared with relative K, the
@@ -8688,6 +8696,110 @@ foreach(_f "no_units;erosion_rate_units must be one of"
     lsdtt_set_tests_properties(failure_chi_analysis_erodibility_calibration_${_name} PROPERTIES
         FIXTURES_REQUIRED chi_erodibility_calibration_cli)
 endforeach()
+
+# Sample basins (lsdtt_sample_basins_cpu): snapping, too_small_for_dem, the
+# per-sample snap radius from coordinate precision, the area check, nesting and
+# the next sample downstream, lithologic composition, the sample-points reader
+# and the writers, on a V valley whose areas follow from its construction.
+add_executable(lsdtt-test-sample-basins cpp/test_sample_basins.cpp)
+target_link_libraries(lsdtt-test-sample-basins PRIVATE lsdtt3_cpu)
+add_test(NAME unit_chi_sample_basins
+         COMMAND lsdtt-test-sample-basins "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basins_work")
+lsdtt_set_tests_properties(unit_chi_sample_basins PROPERTIES LABELS "chi")
+
+set(LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basins_cli_fixture")
+# Writes the V-valley DEM and its sample-points CSV for the lsdtt-chi-analysis
+# sample-basin tests.
+add_test(NAME fixture_chi_sample_basins_cli
+         COMMAND lsdtt-test-sample-basins --write-fixtures "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}")
+lsdtt_set_tests_properties(fixture_chi_sample_basins_cli PROPERTIES
+    LABELS "fixture;chi"
+    FIXTURES_SETUP chi_sample_basins_cli)
+
+# lsdtt-chi-analysis with sample_points_fname (no erosion rate, no
+# fit_chi_networks) writes the sample-basin table, the nesting table, the basin
+# polygons and the per-m/n k_sn table.
+add_lsdtt_cli_smoke_test(
+    smoke_chi_analysis_sample_basins
+    lsdtt-chi-analysis
+    chi_sample_basins_points.param.in
+    sbpts_sample_basins.csv
+    --read-path "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}"
+    --expect sbpts_sample_basins_nesting.csv
+    --expect sbpts_sample_basins_ksn_mn_0p450.csv
+    --expect sbpts_sample_basins.fgb
+    --expect sbpts_sample_basins_chi_steady_state.csv
+    --expect sbpts_sample_basins_chi_steady_state_sweep.csv
+    --expect-file-contains "sbpts_sample_basins.csv:dataset,gauge_id,river,input_row,input_latitude,input_longitude,coordinate_decimals,snap_max_search_radius_m,snapped_latitude,snapped_longitude,snapping_method,snap_distance_m,outlet_flat,status,status_detail,reported_area_km2,dem_area_km2,area_ratio,area_check,nesting_group,nested_in,n_samples_inside,duplicate_outlet_of"
+    --expect-file-contains "sbpts_sample_basins_nesting.csv:dataset,gauge_id,downstream_dataset,downstream_gauge_id,relation,duplicate_of,dem_area_km2,reported_area_km2,downstream_dem_area_km2,downstream_reported_area_km2,nesting_group"
+    --expect-file-contains "sbpts_sample_basins_ksn_mn_0p450.csv:dataset,gauge_id,m_over_n,A_0,k_sn,n_reaches,n_reaches_qualifying,k_sn_reach_iqr_over_median,k_sn_chi_z_slope,chi_z_r_squared,k_sn_segment_median,k_sn_chi_weighted_mean"
+    --stdout-contains "coarse coordinates (<= 2 decimals): 1 sample(s) snapped within 2000 m (20 px)"
+)
+lsdtt_set_tests_properties(smoke_chi_analysis_sample_basins PROPERTIES
+    FIXTURES_REQUIRED chi_sample_basins_cli
+    FIXTURES_SETUP smoke_chi_analysis_sample_basins)
+
+add_lsdtt_cli_smoke_test(
+    failure_chi_analysis_sample_basins_missing_id
+    lsdtt-chi-analysis
+    chi_sample_basins_missing_id.param.in
+    unused_expected_output
+    --read-path "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}"
+    --expect-failure
+    --stderr-contains "sample_points_id_columns: 'station' is not a column")
+lsdtt_set_tests_properties(failure_chi_analysis_sample_basins_missing_id PROPERTIES
+    FIXTURES_REQUIRED chi_sample_basins_cli)
+
+# Pin of the erodibility calibration across the sample-basin refactor: the
+# F1 and F2 runs, once with the old erosion_rate_* basin keys (deprecated
+# aliases) and once with the new sample_basin_* keys, must reproduce the
+# reference outputs captured from the binary before the refactor
+# (tests/data/sample_basin_pin/), byte for byte.
+set(LSDTT_SAMPLE_BASIN_PIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data/sample_basin_pin")
+set(_sbpin_f1 "_erodibility_calibration_samples_mn_0p450.csv;_erodibility_calibration_basin_K_mn_0p450.csv;_erodibility_calibration_fit_mn_0p450.csv")
+set(_sbpin_f2 "${_sbpin_f1};_erodibility_calibration_by_lithology_mn_0p450.csv;_erodibility_calibration_basin_lithology.csv;_erodibility_calibration_property_table_mn_0p450_n_1.txt")
+foreach(_run "old_keys;sbpinold;ercal;f1" "new_keys;sbpinnew;ercal;f1"
+             "lithology_old_keys;sbpinlithold;ercallith;f2" "lithology_new_keys;sbpinlithnew;ercallith;f2")
+    list(GET _run 0 _name)
+    list(GET _run 1 _w)
+    list(GET _run 2 _ref)
+    list(GET _run 3 _f)
+    add_lsdtt_cli_smoke_test(
+        smoke_chi_sample_basin_pin_${_name}
+        lsdtt-chi-analysis
+        chi_sample_basin_pin_${_name}.param.in
+        ${_w}_erodibility_calibration_fit_mn_0p450.csv
+        --read-path "${LSDTT_CHI_ERODIBILITY_CALIBRATION_FIXTURE_DIR}")
+    lsdtt_set_tests_properties(smoke_chi_sample_basin_pin_${_name} PROPERTIES
+        FIXTURES_REQUIRED chi_erodibility_calibration_cli
+        FIXTURES_SETUP smoke_chi_sample_basin_pin_${_name})
+    if(TEST smoke_chi_sample_basin_pin_${_name})
+        add_test(NAME rigorous_chi_sample_basin_pin_${_name}
+                 COMMAND ${CMAKE_COMMAND}
+                     "-DPREFIX_A=${LSDTT_SAMPLE_BASIN_PIN_DIR}/${_ref}"
+                     "-DPREFIX_B=${CMAKE_CURRENT_BINARY_DIR}/smoke_chi_sample_basin_pin_${_name}/out/${_w}"
+                     "-DSUFFIXES=${_sbpin_${_f}}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/compare_output_sets.cmake")
+        lsdtt_set_tests_properties(rigorous_chi_sample_basin_pin_${_name} PROPERTIES
+            LABELS "cli;chi"
+            FIXTURES_REQUIRED smoke_chi_sample_basin_pin_${_name})
+    else()
+        lsdtt_mark_test_unregistered(python rigorous_chi_sample_basin_pin_${_name})
+    endif()
+endforeach()
+
+if(TEST smoke_chi_analysis_sample_basins)
+    # The sample-basin table, nesting table and k_sn table against the values
+    # that follow from the V valley's construction.
+    add_test(NAME rigorous_chi_sample_basins_cli
+             COMMAND lsdtt-test-sample-basins --check-cli
+                     "${CMAKE_CURRENT_BINARY_DIR}/smoke_chi_analysis_sample_basins/out/sbpts")
+    lsdtt_set_tests_properties(rigorous_chi_sample_basins_cli PROPERTIES
+        LABELS "chi"
+        FIXTURES_REQUIRED smoke_chi_analysis_sample_basins)
+else()
+    lsdtt_mark_test_unregistered(python rigorous_chi_sample_basins_cli)
+endif()
 
 # lsdtt-chi-analysis with a lithology map. The fixture writer produces the
 # steady-state landscape (two units, k_sn about 20 and 5) with its unit polygons,

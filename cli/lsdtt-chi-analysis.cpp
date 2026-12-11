@@ -44,6 +44,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../src/core/lsdtt_data_loader.hpp"
@@ -65,6 +66,8 @@
 #endif
 #include "../src/cpu/lsdtt_chi_network_analysis_cpu.hpp"
 #include "../src/cpu/lsdtt_erodibility_calibration_cpu.hpp"
+#include "../src/cpu/lsdtt_sample_basins_cpu.hpp"
+#include "../src/cpu/lsdtt_chi_steady_state_cpu.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
 #include "../src/cpu/lsdtt_lithology_channel_stats_cpu.hpp"
 #include "../src/cpu/lsdtt_lithology_map_cpu.hpp"
@@ -710,7 +713,75 @@ int main(int argc, char* argv[])
         "m/n: <write_fname>_erodibility_calibration_samples_mn_*.csv, _basin_K_mn_*.csv, "
         "_fit_mn_*.csv and, with a map, _by_lithology_mn_*.csv and "
         "_property_table_mn_*_n_*.txt; once: _erodibility_calibration_basins.<fgb|gpkg> and, with "
-        "a map, _erodibility_calibration_basin_lithology.csv. The main chi outputs do not change.";
+        "a map, _erodibility_calibration_basin_lithology.csv. The main chi outputs do not change. "
+        "Snapping, the area check and nesting use the sample_basin_* parameters.";
+
+    // --- Sample basins (shared with the erosion-rate samples) and the
+    //     sample-points table ---
+    lsdtt::declare_sample_basin_parameters(int_default_map, float_default_map, string_default_map,
+                                           help_map);
+    lsdtt::declare_sample_points_input_parameters(bool_default_map, string_default_map, help_map);
+    help_map["sample_points_fname"][3] =
+        "One row per sample: an outlet (e.g. a gauge) and optionally its reported drainage area "
+        "in km^2; no erosion rate. Each sample is snapped to the channel network "
+        "(threshold_contributing_pixels), its basin delineated, checked for completeness and "
+        "against the reported area, and the samples are nested (sample_basin_* parameters). "
+        "Status, first that applies: outside_dem, too_small_for_dem (reported area below "
+        "threshold_contributing_pixels pixels; not snapped), snap_failed, incomplete_basin, "
+        "area_mismatch (sample_basin_area_mismatch_action: exclude), nested_excluded, ok. Outputs "
+        "once: <write_fname>_sample_basins.csv (one row per input sample: the id and passthrough "
+        "columns, input_row, input_latitude, input_longitude, coordinate_decimals, "
+        "snap_max_search_radius_m, snapped_latitude, snapped_longitude, snapping_method, "
+        "snap_distance_m, outlet_flat, status, status_detail, reported_area_km2, dem_area_km2, "
+        "area_ratio, area_check, nesting_group, nested_in, n_samples_inside, duplicate_outlet_of "
+        "and, with lithology_fname, dominant_lith_code, dominant_lith_name, "
+        "dominant_area_fraction, dominant_channel_length_fraction, unmapped_area_fraction), "
+        "_sample_basins_nesting.csv (one row per snapped sample: its id columns, "
+        "downstream_<id column> of the enclosing sample with the smallest DEM area, relation, "
+        "duplicate_of, dem_area_km2, reported_area_km2, downstream_dem_area_km2, "
+        "downstream_reported_area_km2, nesting_group) and _sample_basins.<fgb|gpkg>; per m/n "
+        "_sample_basins_ksn_mn_*.csv. May be set together with erosion_rate_fname. fit_chi_networks "
+        "is not needed. The main chi outputs do not change.";
+
+    // --- Steady-state (chi linearity) score of the sample basins ---
+    bool_default_map["write_sample_basin_chi_steady_state_tables"] = true;
+    help_map["write_sample_basin_chi_steady_state_tables"] = {"bool","true",
+        "Score every ok sample basin for steady state: R^2 of ONE straight z-chi line over its whole "
+        "channel network, at every m/n tested.",
+        "m/n from m_over_n, else mn_min/mn_max/mn_step; chi_A0 as for every chi output. Per basin: "
+        "z - z_outlet = k_sn chi fitted through the outlet over every channel node "
+        "(threshold_contributing_pixels); mn_best = the m/n of highest R^2 (ties to the lower). No "
+        "segment fitting and no knickpoint detection: a knickpoint or a lithological contrast shows "
+        "only as a low R^2. Outputs once: <write_fname>_sample_basins_chi_steady_state.csv (one row "
+        "per ok sample: id columns, A_0, status, n_channel_nodes, n_sources, z_outlet, "
+        "channel_relief, mn_best, r2_linear_best, ksn_best, rmse_linear_best, nrmse_linear_best, "
+        "mn_near_best_min, mn_near_best_max, n_mn_near_best, mn_at_sweep_edge, reference_m_over_n, "
+        "r2_linear_at_reference_mn, r2_free_intercept_at_mn_best, max_abs_residual_over_relief, "
+        "mn_best_upper, r2_linear_best_upper, ksn_best_upper, mn_upper_at_sweep_edge) and "
+        "_sample_basins_chi_steady_state_sweep.csv (one row per ok sample per m/n). fit_chi_networks "
+        "is not needed.",
+        "Sample points", "param", "sample_points_fname"};
+
+    float_default_map["chi_steady_state_upper_network_fraction"] = 0.1f;
+    help_map["chi_steady_state_upper_network_fraction"] = {"float","0.1",
+        "Fraction of the basin's chi range removed from the bottom for the upper-network score.",
+        "The upper network is the channel nodes with chi > fraction * chi_max, fitted with a free "
+        "intercept (its base is not at the outlet elevation): r2_linear_best_upper, mn_best_upper. "
+        "Must be in [0, 1).",
+        "Sample points", "param", "write_sample_basin_chi_steady_state_tables"};
+
+    float_default_map["chi_steady_state_near_best_r2_tolerance"] = 0.01f;
+    help_map["chi_steady_state_near_best_r2_tolerance"] = {"float","0.01",
+        "R^2 below the best within which an m/n counts as near-best.",
+        "mn_near_best_min / mn_near_best_max / n_mn_near_best are the m/n values with "
+        "R^2 >= r2_linear_best - tolerance: a wide range means m/n is poorly constrained. Must be >= 0.",
+        "Sample points", "param", "write_sample_basin_chi_steady_state_tables"};
+
+    float_default_map["chi_steady_state_reference_m_over_n"] = 0.45f;
+    help_map["chi_steady_state_reference_m_over_n"] = {"float","0.45",
+        "m/n at which r2_linear_at_reference_mn is also reported.",
+        "Computed with one extra chi extraction when it is not among the m/n tested. Must be > 0.",
+        "Sample points", "param", "write_sample_basin_chi_steady_state_tables"};
 
     bool_default_map["write_chi_fit_segment_lines"] = false;
     help_map["write_chi_fit_segment_lines"] = {"bool","false",
@@ -783,7 +854,13 @@ int main(int argc, char* argv[])
         {"minimum_channel_pixels", "min_channel_pixels"},
         {"fit_critical_divergence_m", "fit_critical_divergence_metres"},
         {"chi_data_maps_output_format", "chi_data_maps_write_vector_format"},
-        {"relative_erodibility_n_values", "stream_power_n_values"} });
+        {"relative_erodibility_n_values", "stream_power_n_values"},
+        {"erosion_rate_snapping_method", "sample_basin_snapping_method"},
+        {"erosion_rate_snap_max_distance_metres", "sample_basin_snap_max_search_radius_metres"},
+        {"erosion_rate_area_mismatch_tolerance", "sample_basin_area_mismatch_tolerance"},
+        {"erosion_rate_area_mismatch_action", "sample_basin_area_mismatch_action"},
+        {"erosion_rate_nested_basins", "sample_basin_nesting_policy"},
+        {"erosion_rate_min_reach_pixels", "sample_basin_min_reach_pixels"} });
     pp.set_deprecated_compatibility_aliases({
         {"chi_data_map_lines_output_format",
          {"legacy_chi_data_map_lines_write_vector_format", "write_vector_format"}},
@@ -963,9 +1040,77 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    // Erodibility calibration from basin erosion rates: checked here, before
+    // Sample basins: the options shared by erosion_rate_fname and
+    // sample_points_fname, and the sample-points input. Checked here, before
     // any raster work; the samples are read after the DEM is opened.
     const bool calibration_on = !sf["erosion_rate_fname"].empty();
+    const bool samples_on = !sf["sample_points_fname"].empty();
+    lsdtt::lsdtt_sample_basin_options sb_opts;
+    lsdtt::lsdtt_sample_points_input_options sp_in;
+    lsdtt::lsdtt_chi_steady_state_options ss_opts;   // m/n list set once tested_mn is known
+    if (calibration_on || samples_on)
+    {
+        try
+        {
+            sb_opts.snapping_method = lsdtt::to_lower_ascii(sf["sample_basin_snapping_method"]);
+            sb_opts.snap_max_distance_m = ff["sample_basin_snap_max_search_radius_metres"];
+            sb_opts.coarse_coordinate_decimals = ifs["sample_basin_coarse_coordinate_decimals"];
+            sb_opts.coarse_snap_max_distance_m =
+                ff["sample_basin_coarse_coordinate_snap_max_search_radius_metres"];
+            sb_opts.channel_threshold_pixels =
+                static_cast<std::uint64_t>(std::max(1, ifs["threshold_contributing_pixels"]));
+            sb_opts.area_ratio_tolerance = ff["sample_basin_area_mismatch_tolerance"];
+            const std::string action = lsdtt::to_lower_ascii(sf["sample_basin_area_mismatch_action"]);
+            if (action != "exclude" && action != "flag")
+                throw std::invalid_argument("sample_basin_area_mismatch_action must be exclude or flag "
+                                            "(got '" + action + "')");
+            sb_opts.area_mismatch_excludes = action == "exclude";
+            sb_opts.nested_policy = lsdtt::to_lower_ascii(sf["sample_basin_nesting_policy"]);
+            lsdtt::check_sample_basin_options(sb_opts);
+            if (ifs["sample_basin_min_reach_pixels"] < 2)
+                throw std::invalid_argument("sample_basin_min_reach_pixels must be >= 2");
+            if (samples_on)
+            {
+                sp_in.path = pp.add_read_path_if_needed(sf["sample_points_fname"]);
+                sp_in.layer_name = sf["sample_points_layer_name"];
+                sp_in.id_columns = lsdtt::split_sample_column_list(sf["sample_points_id_columns"]);
+                sp_in.latitude_column = sf["sample_points_latitude_column"];
+                sp_in.longitude_column = sf["sample_points_longitude_column"];
+                sp_in.reported_area_column = sf["sample_points_reported_area_column"];
+                sp_in.passthrough_columns =
+                    lsdtt::split_sample_column_list(sf["sample_points_passthrough_columns"]);
+                if (sp_in.id_columns.empty())
+                    throw std::invalid_argument("sample_points_id_columns is empty; give at least one column");
+                if (!std::filesystem::exists(sp_in.path))
+                    throw std::invalid_argument("sample_points_fname does not exist: " + sp_in.path);
+                ss_opts.A_0 = static_cast<double>(ff["chi_A0"]);
+                ss_opts.upper_network_fraction =
+                    static_cast<double>(ff["chi_steady_state_upper_network_fraction"]);
+                ss_opts.near_best_tolerance = static_cast<double>(ff["chi_steady_state_near_best_r2_tolerance"]);
+                {
+                    // The float parameter as typed (0.45, not 0.4499999881):
+                    // 7 significant digits recover any decimal a float holds.
+                    std::ostringstream ref;
+                    ref << std::setprecision(7) << ff["chi_steady_state_reference_m_over_n"];
+                    ss_opts.reference_m_over_n = std::stod(ref.str());
+                }
+                if (!(ss_opts.upper_network_fraction >= 0.0 && ss_opts.upper_network_fraction < 1.0))
+                    throw std::invalid_argument("chi_steady_state_upper_network_fraction must be in [0, 1)");
+                if (!(ss_opts.near_best_tolerance >= 0.0))
+                    throw std::invalid_argument("chi_steady_state_near_best_r2_tolerance must be >= 0");
+                if (!(ss_opts.reference_m_over_n > 0.0))
+                    throw std::invalid_argument("chi_steady_state_reference_m_over_n must be > 0");
+                lsdtt::validate_chi_steady_state_options(ss_opts);
+            }
+        }
+        catch (const std::invalid_argument& e)
+        {
+            std::cerr << "FATAL: " << e.what() << "\n";
+            return 1;
+        }
+    }
+
+    // Erodibility calibration from basin erosion rates.
     lsdtt::lsdtt_erosion_rate_input_options er_in;
     lsdtt::lsdtt_erosion_rate_basin_options er_basin;
     lsdtt::lsdtt_erodibility_calibration_options er_cal;
@@ -990,38 +1135,14 @@ int main(int argc, char* argv[])
             if (!std::filesystem::exists(er_in.path))
                 throw std::invalid_argument("erosion_rate_fname does not exist: " + er_in.path);
 
-            er_basin.snapping_method = lsdtt::to_lower_ascii(sf["erosion_rate_snapping_method"]);
-            er_basin.snap_max_distance_m = ff["erosion_rate_snap_max_distance_metres"];
-            er_basin.channel_threshold_pixels =
-                static_cast<std::uint64_t>(std::max(1, ifs["threshold_contributing_pixels"]));
-            er_basin.area_ratio_tolerance = ff["erosion_rate_area_mismatch_tolerance"];
-            const std::string action = lsdtt::to_lower_ascii(sf["erosion_rate_area_mismatch_action"]);
-            if (action != "exclude" && action != "flag")
-                throw std::invalid_argument("erosion_rate_area_mismatch_action must be exclude or flag "
-                                            "(got '" + action + "')");
-            er_basin.area_mismatch_excludes = action == "exclude";
-            er_basin.nested_policy = lsdtt::to_lower_ascii(sf["erosion_rate_nested_basins"]);
-            const std::string& sm = er_basin.snapping_method;
-            if (sm != "reported_area" && sm != "expanding_square" && sm != "downstream" &&
-                sm != "largest_area" && sm != "none")
-                throw std::invalid_argument("erosion_rate_snapping_method must be one of reported_area, "
-                                            "expanding_square, downstream, largest_area, none (got '" +
-                                            sm + "')");
-            const std::string& np = er_basin.nested_policy;
-            if (np != "keep" && np != "outermost" && np != "innermost")
-                throw std::invalid_argument("erosion_rate_nested_basins must be one of keep, outermost, "
-                                            "innermost (got '" + np + "')");
-            if (!(er_basin.area_ratio_tolerance > 1.0))
-                throw std::invalid_argument("erosion_rate_area_mismatch_tolerance must be > 1");
-            if (!(er_basin.snap_max_distance_m >= 0.0))
-                throw std::invalid_argument("erosion_rate_snap_max_distance_metres must be >= 0");
+            er_basin = sb_opts;
 
             er_cal.ksn_statistic = lsdtt::to_lower_ascii(sf["erosion_rate_ksn_statistic"]);
             const std::string& ks = er_cal.ksn_statistic;
             if (ks != "reach_median" && ks != "chi_z_slope" && ks != "segment_median")
                 throw std::invalid_argument("erosion_rate_ksn_statistic must be one of reach_median, "
                                             "chi_z_slope, segment_median (got '" + ks + "')");
-            er_cal.min_reach_pixels = ifs["erosion_rate_min_reach_pixels"];
+            er_cal.min_reach_pixels = ifs["sample_basin_min_reach_pixels"];
             er_cal.min_reaches_per_basin = ifs["erosion_rate_min_reaches_per_basin"];
             er_cal.fit_n = bf["erosion_rate_fit_n"];
             er_cal.min_groups_for_n_fit = ifs["erosion_rate_min_groups_for_n_fit"];
@@ -1030,8 +1151,6 @@ int main(int argc, char* argv[])
             er_cal.min_unit_reaches_per_basin = ifs["erosion_rate_min_unit_reaches_per_basin"];
             er_cal.systematic_relative_uncertainty = ff["erosion_rate_systematic_relative_uncertainty"];
             er_cal.bootstrap_replicates = ifs["erosion_rate_bootstrap_replicates"];
-            if (er_cal.min_reach_pixels < 2)
-                throw std::invalid_argument("erosion_rate_min_reach_pixels must be >= 2");
             if (er_cal.min_reaches_per_basin < 1 || er_cal.min_unit_reaches_per_basin < 1)
                 throw std::invalid_argument("erosion_rate_min_reaches_per_basin and "
                                             "erosion_rate_min_unit_reaches_per_basin must be >= 1");
@@ -1296,6 +1415,21 @@ int main(int argc, char* argv[])
             return 1;
         }
     }
+    std::vector<lsdtt::lsdtt_basin_sample> sp_samples;
+    lsdtt::lsdtt_sample_points_read_result sp_read;
+    if (samples_on)
+    {
+        try
+        {
+            sp_read = lsdtt::read_sample_points(dem.get_meta(), sp_in);
+            sp_samples = sp_read.samples;
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "\nFATAL: " << e.what() << "\n";
+            return 1;
+        }
+    }
 
     // -------------------------------------------------------------------------
     // Optional fill
@@ -1524,35 +1658,8 @@ int main(int argc, char* argv[])
                                                              lithology_on ? &lith_units : nullptr);
             er_drainage_area = flow->get_drainage_area_raster().data;
             // Latitude / longitude of the input points and the snapped outlets.
-            std::unique_ptr<lsdtt::lsdtt_coordinate_transform> er_to_wgs84;
-            try
-            {
-                er_to_wgs84 = std::make_unique<lsdtt::lsdtt_coordinate_transform>(
-                    lsdtt::lsdtt_coordinate_transform::from_epsg(routed_dem.get_meta().crs_wkt, 4326));
-            }
-            catch (const std::exception&) { er_to_wgs84.reset(); }
-            for (std::size_t i = 0; i < er_samples.size(); ++i)
-            {
-                const auto& pt = er_samples[i].point;
-                auto& b = er_basins.basins[i];
-                if (pt.has_original_coordinates && pt.original_coordinates_are_longitude_latitude)
-                {
-                    b.input_longitude = pt.original_x;
-                    b.input_latitude = pt.original_y;
-                }
-                else if (er_to_wgs84 && pt.status != lsdtt::lsdtt_point_input_status::coordinate_transform_failed)
-                {
-                    const lsdtt::lsdtt_lonlat ll = lsdtt::xy_to_lonlat(pt.x, pt.y, *er_to_wgs84);
-                    b.input_longitude = ll.longitude;
-                    b.input_latitude = ll.latitude;
-                }
-                if (er_to_wgs84 && b.outlet_flat >= 0)
-                {
-                    const lsdtt::lsdtt_lonlat ll = lsdtt::xy_to_lonlat(b.snapped_x, b.snapped_y, *er_to_wgs84);
-                    b.snapped_longitude = ll.longitude;
-                    b.snapped_latitude = ll.latitude;
-                }
-            }
+            lsdtt::fill_sample_basin_lonlat(er_basins, lsdtt::basin_sample_pointers(std::as_const(er_samples)),
+                                            routed_dem.get_meta().crs_wkt);
         }
         catch (const std::exception& e)
         {
@@ -1564,6 +1671,11 @@ int main(int argc, char* argv[])
                   << "  snapping: " << er_basin.snapping_method << ", max "
                   << er_basin.snap_max_distance_m << " m (" << er_basins.search_radius_pixels
                   << " px); channel threshold " << er_basin.channel_threshold_pixels << " pixels\n";
+        if (er_basin.coarse_coordinate_decimals >= 0)
+            std::cout << "  coarse coordinates (<= " << er_basin.coarse_coordinate_decimals
+                      << " decimals): " << er_basins.n_coarse_radius << " sample(s) snapped within "
+                      << er_basin.coarse_snap_max_distance_m << " m (" << er_basins.coarse_search_radius_pixels
+                      << " px)\n";
         if (er_basin.snapping_method == "reported_area" && !er_read.has_reported_area)
             std::cout << "  no reported area: snapping to the nearest channel cell; mis-snapping onto a "
                          "neighbouring channel cannot be detected\n";
@@ -1577,7 +1689,7 @@ int main(int argc, char* argv[])
                   << er_basins.n_no_reported_area << "\n"
                   << "  nested: " << er_basins.n_nested << " sample(s) in " << er_basins.n_groups
                   << " nesting group(s); duplicates of one outlet: " << er_basins.n_duplicates
-                  << "; excluded by erosion_rate_nested_basins (" << er_basin.nested_policy << "): "
+                  << "; excluded by sample_basin_nesting_policy (" << er_basin.nested_policy << "): "
                   << er_basins.n_nested_excluded << "\n";
         try
         {
@@ -1608,6 +1720,107 @@ int main(int argc, char* argv[])
         }
         std::cout.flush();
     }
+
+    // -------------------------------------------------------------------------
+    // Sample basins from sample_points_fname (m/n independent)
+    // -------------------------------------------------------------------------
+    lsdtt::lsdtt_sample_basins_result sp_basins;
+    std::vector<float> sp_drainage_area;
+    if (samples_on)
+    {
+        std::cout << "\n--- Sample basins ---\n";
+        try
+        {
+            sp_basins = lsdtt::delineate_sample_basins(*flow, sp_samples, sb_opts,
+                                                       lithology_on ? &lith_units : nullptr);
+            if (bf["write_sample_basin_ksn_tables"])
+                sp_drainage_area = flow->get_drainage_area_raster().data;
+            lsdtt::fill_sample_basin_lonlat(sp_basins, lsdtt::basin_sample_pointers(std::as_const(sp_samples)),
+                                            routed_dem.get_meta().crs_wkt);
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: sample basins: " << e.what() << "\n";
+            return 1;
+        }
+        const auto sp_ptrs = lsdtt::basin_sample_pointers(std::as_const(sp_samples));
+        std::cout << "Sample points: " << sp_samples.size() << " read from " << sp_in.path << "\n"
+                  << "  snapping: " << sb_opts.snapping_method << ", max " << sb_opts.snap_max_distance_m
+                  << " m (" << sp_basins.search_radius_pixels << " px); channel threshold "
+                  << sb_opts.channel_threshold_pixels << " pixels\n";
+        if (sb_opts.coarse_coordinate_decimals >= 0)
+            std::cout << "  coarse coordinates (<= " << sb_opts.coarse_coordinate_decimals
+                      << " decimals): " << sp_basins.n_coarse_radius << " sample(s) snapped within "
+                      << sb_opts.coarse_snap_max_distance_m << " m (" << sp_basins.coarse_search_radius_pixels
+                      << " px)\n";
+        if (sb_opts.snapping_method == "reported_area" && !sp_read.has_reported_area)
+            std::cout << "  no reported area: snapping to the nearest channel cell; mis-snapping onto a "
+                         "neighbouring channel cannot be detected\n";
+        std::cout << "  outside the DEM: " << sp_basins.n_outside << "; too small for the DEM: "
+                  << sp_basins.n_too_small << "; snap failed: " << sp_basins.n_snap_failed
+                  << "; incomplete basin (partly outside the DEM): " << sp_basins.n_incomplete << "\n"
+                  << "  area mismatch (outside 1/" << sb_opts.area_ratio_tolerance << ".."
+                  << sb_opts.area_ratio_tolerance << " of the reported area): "
+                  << (sp_basins.n_area_mismatch + sp_basins.n_area_flagged) << " ("
+                  << (sb_opts.area_mismatch_excludes ? "exclude" : "flag") << "); no reported area: "
+                  << sp_basins.n_no_reported_area << "\n"
+                  << "  nested: " << sp_basins.n_nested << " sample(s) in " << sp_basins.n_groups
+                  << " nesting group(s); duplicates of one outlet: " << sp_basins.n_duplicates
+                  << "; excluded by sample_basin_nesting_policy (" << sb_opts.nested_policy << "): "
+                  << sp_basins.n_nested_excluded << "\n"
+                  << "  ok: " << lsdtt::count_basin_samples_with_status(sp_ptrs, "ok") << "\n";
+        try
+        {
+            const std::string f_s = pp.make_output_path("_sample_basins", ".csv");
+            lsdtt::write_sample_basins_csv(f_s, sp_samples, sp_basins, sp_read.id_columns,
+                                           sp_read.passthrough_columns, lithology_on ? &lith_units : nullptr);
+            std::cout << "  Wrote " << f_s << "\n";
+            const std::string f_n = pp.make_output_path("_sample_basins_nesting", ".csv");
+            lsdtt::write_sample_basins_nesting_csv(f_n, sp_samples, sp_basins, sp_read.id_columns);
+            std::cout << "  Wrote " << f_n << "\n";
+            if (bf["write_sample_basin_polygons"])
+            {
+                const lsdtt::vector_output_format pf =
+                    lsdtt::resolve_vector_output_format(sf["write_vector_format"]) ==
+                            lsdtt::vector_output_format::gpkg
+                        ? lsdtt::vector_output_format::gpkg
+                        : lsdtt::vector_output_format::flatgeobuf;
+                const std::string f = pp.make_output_path("_sample_basins", lsdtt::output_extension(pf));
+                const std::size_t nw = lsdtt::write_sample_basin_polygons(
+                    f, *flow, sp_ptrs, sp_basins, routed_dem.get_meta().crs_wkt, pf, "sample_basins");
+                std::cout << "  Wrote " << f << " (" << nw << " basin polygon(s))\n";
+            }
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "Warning: writing the sample-basin outputs failed: " << e.what() << "\n";
+        }
+        std::cout.flush();
+    }
+
+    // The chi network and piecewise fit of every sample outlet on its own (no
+    // n_largest_basins, no min_channel_pixels), for the erosion-rate and
+    // sample-point basins. An outlet below the channel threshold (snapping
+    // none) has no channel network and is skipped.
+    auto fit_sample_outlets = [&](const std::vector<std::int64_t>& outlets,
+                                  const lsdtt::lsdtt_chi_options& co) {
+        lsdtt::lsdtt_chi_network_fit_collection_result fits;
+        std::vector<std::int64_t> channel_outlets;
+        for (const std::int64_t o : outlets)
+            if (flow->s_vector_size(o) >=
+                static_cast<std::uint64_t>(std::max(1, ifs["threshold_contributing_pixels"])))
+                channel_outlets.push_back(o);
+        if (!channel_outlets.empty())
+        {
+            const lsdtt::lsdtt_chi_collection_result chi = lsdtt::get_chi_from_outlets_zero_base_threshold(
+                *flow, channel_outlets, ifs["threshold_contributing_pixels"], co);
+            lsdtt::lsdtt_chi_network_fit_options fo;
+            fo.critical_divergence_m = ff["fit_critical_divergence_metres"];
+            fo.mainstem_choice = lsdtt::lsdtt_chi_mainstem_choice::max_flow_length;
+            for (const auto& b : chi.basins) fits.basins.push_back(lsdtt::fit_chi_network(b, routed_dem, fo));
+        }
+        return fits;
+    };
 
     // -------------------------------------------------------------------------
     // Chi data maps (diagnostic - verify chi extraction before fitting)
@@ -2349,27 +2562,9 @@ int main(int argc, char* argv[])
             {
                 try
                 {
-                    // The sample basins, each extracted and fitted on its own
-                    // (no n_largest_basins, no min_channel_pixels).
-                    lsdtt::lsdtt_chi_network_fit_collection_result er_fits;
-                    // An outlet below the channel threshold (snapping none)
-                    // has no channel network: its samples become too_few_reaches.
-                    std::vector<std::int64_t> er_outlets;
-                    for (const std::int64_t o : er_basins.outlets)
-                        if (flow->s_vector_size(o) >=
-                            static_cast<std::uint64_t>(std::max(1, ifs["threshold_contributing_pixels"])))
-                            er_outlets.push_back(o);
-                    if (!er_outlets.empty())
-                    {
-                        const lsdtt::lsdtt_chi_collection_result er_chi =
-                            lsdtt::get_chi_from_outlets_zero_base_threshold(
-                                *flow, er_outlets, ifs["threshold_contributing_pixels"], chi_opts);
-                        lsdtt::lsdtt_chi_network_fit_options er_fit_opts;
-                        er_fit_opts.critical_divergence_m = ff["fit_critical_divergence_metres"];
-                        er_fit_opts.mainstem_choice = lsdtt::lsdtt_chi_mainstem_choice::max_flow_length;
-                        for (const auto& b : er_chi.basins)
-                            er_fits.basins.push_back(lsdtt::fit_chi_network(b, routed_dem, er_fit_opts));
-                    }
+                    // The sample basins, each extracted and fitted on its own.
+                    const lsdtt::lsdtt_chi_network_fit_collection_result er_fits =
+                        fit_sample_outlets(er_basins.outlets, chi_opts);
                     std::vector<lsdtt::lsdtt_erosion_rate_sample> mn_samples = er_samples;
                     std::mt19937_64 er_rng = lsdtt::erodibility_calibration_bootstrap_engine(
                         ifs["erosion_rate_bootstrap_random_seed"], mn);
@@ -2670,6 +2865,73 @@ int main(int argc, char* argv[])
         }
 
     } // if (bf["fit_chi_networks"])
+
+    // -------------------------------------------------------------------------
+    // Sample-basin k_sn per m/n (does not need fit_chi_networks)
+    // -------------------------------------------------------------------------
+    if (samples_on && bf["write_sample_basin_ksn_tables"])
+    {
+        std::cout << "\n--- Sample-basin k_sn ---\n";
+        lsdtt::lsdtt_erodibility_calibration_options sk_opts;
+        sk_opts.ksn_statistic = "reach_median";
+        sk_opts.min_reach_pixels = ifs["sample_basin_min_reach_pixels"];
+        sk_opts.bootstrap_replicates = 0;   // no interval: the rng below is never drawn from
+        for (double mn : tested_mn)
+        {
+            try
+            {
+                lsdtt::lsdtt_chi_options sk_chi;
+                sk_chi.m_over_n = mn;
+                sk_chi.A_0 = static_cast<double>(ff["chi_A0"]);
+                const lsdtt::lsdtt_chi_network_fit_collection_result sk_fits =
+                    fit_sample_outlets(sp_basins.outlets, sk_chi);
+                std::mt19937_64 sk_rng = lsdtt::erodibility_calibration_bootstrap_engine(0, mn);
+                const std::vector<lsdtt::lsdtt_sample_basin_ksn> sk = lsdtt::compute_erosion_rate_basin_ksn(
+                    sk_fits, dem.get_meta(), sp_drainage_area, sk_opts, sk_rng);
+                const std::string f = pp.make_output_path("_sample_basins_ksn_mn_" + mn_suffix(mn), ".csv");
+                lsdtt::write_sample_basins_ksn_csv(f, sp_samples, sp_basins, sk, sp_read.id_columns, mn,
+                                                   sk_chi.A_0);
+                std::cout << "  m/n = " << mn << ": " << sk_fits.basins.size() << " sample outlet(s) fitted; Wrote "
+                          << f << "\n";
+            }
+            catch (const std::exception& e)
+            {
+                std::cerr << "Warning: sample-basin k_sn failed for m/n = " << mn << ": " << e.what() << "\n";
+            }
+        }
+        std::cout.flush();
+    }
+
+    // -------------------------------------------------------------------------
+    // Sample-basin steady-state score (does not need fit_chi_networks)
+    // -------------------------------------------------------------------------
+    if (samples_on && bf["write_sample_basin_chi_steady_state_tables"])
+    {
+        std::cout << "\n--- Sample-basin steady state (chi linearity) ---\n";
+        try
+        {
+            ss_opts.m_over_n_values = tested_mn;
+            const lsdtt::lsdtt_chi_steady_state_result ss = lsdtt::score_chi_steady_state_basins(
+                *flow, routed_dem, sp_basins.outlets, ifs["threshold_contributing_pixels"], ss_opts);
+            std::size_t n_ok = 0;
+            for (const auto& b : ss.basins) if (b.status == "ok") ++n_ok;
+            std::cout << "  " << ss.basins.size() << " sample outlet(s) scored over " << tested_mn.size()
+                      << " m/n value(s); status ok: " << n_ok << "\n";
+            const std::string f_s = pp.make_output_path("_sample_basins_chi_steady_state", ".csv");
+            lsdtt::write_sample_basins_chi_steady_state_csv(f_s, sp_samples, sp_basins, ss, sp_read.id_columns,
+                                                           ss_opts.A_0);
+            std::cout << "  Wrote " << f_s << "\n";
+            const std::string f_w = pp.make_output_path("_sample_basins_chi_steady_state_sweep", ".csv");
+            lsdtt::write_sample_basins_chi_steady_state_sweep_csv(f_w, sp_samples, sp_basins, ss,
+                                                                 sp_read.id_columns, ss_opts.A_0);
+            std::cout << "  Wrote " << f_w << "\n";
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "Warning: sample-basin steady-state scoring failed: " << e.what() << "\n";
+        }
+        std::cout.flush();
+    }
 
     // -------------------------------------------------------------------------
     // Spatial k_sn / u* inversion

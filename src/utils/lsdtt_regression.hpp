@@ -223,6 +223,57 @@ lsdtt_poisson_regression_result compute_poisson_log_linear_regression(
 );
 
 // -----------------------------------------------------------------------------
+// Least squares through the origin
+//
+//   y = slope * x,   slope = sum(x y) / sum(x^2)
+//
+// Residuals r_i = y_i - slope x_i. Reported:
+//   sse              = sum(r_i^2)
+//   sst              = sum((y_i - y_mean)^2), about the CENTRED mean of y
+//   r_squared        = 1 - sse / sst
+//   rmse             = sqrt(sse / n)
+//   max_abs_residual = max |r_i|
+//
+// r_squared uses the centred total sum of squares, NOT the uncentred sum(y^2)
+// that is sometimes quoted for a through-origin fit. It is therefore directly
+// comparable with the free-intercept R^2, and it can be NEGATIVE when a line
+// forced through the origin fits worse than the mean of y. It is not clamped.
+// This is the definition of chi_z_r_squared in lsdtt_erodibility_calibration_cpu
+// (with x = chi, y = z - z_outlet).
+//
+// has_finite_slope is false (slope, sse, r_squared, rmse and max_abs_residual
+// NaN) when n = 0 or sum(x^2) = 0. r_squared is NaN when sst = 0 (all y equal).
+// Two passes over the data (the mean of y, then the residuals); sse and the
+// maximum residual are summed from the residuals themselves, not from the
+// accumulators. Throws std::invalid_argument on mismatched lengths.
+// -----------------------------------------------------------------------------
+struct lsdtt_origin_regression_result
+{
+    std::size_t n_points = 0;
+
+    double y_mean = std::numeric_limits<double>::quiet_NaN();
+
+    bool   has_finite_slope = false;
+    double slope            = std::numeric_limits<double>::quiet_NaN();
+
+    double sse              = std::numeric_limits<double>::quiet_NaN();
+    double sst              = std::numeric_limits<double>::quiet_NaN();
+    double r_squared        = std::numeric_limits<double>::quiet_NaN();
+    double rmse             = std::numeric_limits<double>::quiet_NaN();
+    double max_abs_residual = std::numeric_limits<double>::quiet_NaN();
+
+    bool empty() const noexcept
+    {
+        return n_points == 0;
+    }
+};
+
+lsdtt_origin_regression_result compute_linear_regression_through_origin(
+    const std::vector<double>& x,
+    const std::vector<double>& y
+);
+
+// -----------------------------------------------------------------------------
 // Core double-precision vector API
 // -----------------------------------------------------------------------------
 

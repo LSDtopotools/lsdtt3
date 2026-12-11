@@ -332,6 +332,15 @@ lsdtt_evidence(unit_channel_nearest_point_snap unit exact_solution property)  # 
 lsdtt_evidence(unit_chi_knickpoints unit exact_solution)  # hand-built fit, known k_sn / areas
 lsdtt_evidence(unit_chi_split_hierarchy unit exact_solution property)  # synthetic channels: reach change ranks first, one knickzone
 lsdtt_evidence(unit_chi_step_changes unit exact_solution)  # hand-computed step reaches and step-aware fits on synthetic paths and networks
+lsdtt_evidence(unit_chi_steady_state unit exact_solution property)  # synthetic steady-state networks at a known m/n
+lsdtt_evidence(unit_chi_sample_basins unit exact_solution property negative)  # V valley: areas 21 (60 - c) px, nesting chain
+lsdtt_evidence(smoke_chi_analysis_sample_basins system smoke)
+lsdtt_evidence(rigorous_chi_sample_basins_cli system exact_solution)  # V valley: statuses, areas, next downstream
+foreach(_k old_keys new_keys lithology_old_keys lithology_new_keys)
+    lsdtt_evidence(smoke_chi_sample_basin_pin_${_k} system smoke)
+    # Byte comparison with outputs of the binary before the sample-basin refactor.
+    lsdtt_evidence(rigorous_chi_sample_basin_pin_${_k} system characterisation)
+endforeach()
 lsdtt_evidence(smoke_chi_tributaries_knickpoints system smoke characterisation)
 lsdtt_evidence(smoke_chi_step_changes system smoke)
 lsdtt_evidence(smoke_chi_lithology_ksn system smoke exact_solution)  # 9600 px per unit, k_sn 20 / 5 bins

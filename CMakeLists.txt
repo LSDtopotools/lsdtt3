@@ -573,6 +573,8 @@ set(LSDTT3_CPU_SOURCES
     src/cpu/lsdtt_lithology_channel_stats_cpu.cpp
     src/cpu/lsdtt_lithology_relative_erodibility_cpu.cpp
     src/cpu/lsdtt_erodibility_calibration_cpu.cpp
+    src/cpu/lsdtt_sample_basins_cpu.cpp
+    src/cpu/lsdtt_chi_steady_state_cpu.cpp
     src/cpu/lsdtt_steady_state_cpu.cpp
     src/cpu/lsdtt_hillslope_steady_state_cpu.cpp
     src/cpu/lsdtt_hillslope_newton_cpu.cpp

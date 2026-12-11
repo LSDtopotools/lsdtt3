@@ -2116,12 +2116,6 @@ void declare_erosion_rate_input_parameters(std::map<std::string, float>&       f
         string_default_map[k] = def;
         help_map[k] = {"string", def, text, guidance, group, "param", depends};
     };
-    auto flt = [&](const char* key, float def, const char* def_text, const char* text,
-                   const char* guidance) {
-        const std::string k = prefixed_parameter_key(prefix, key);
-        float_default_map[k] = def;
-        help_map[k] = {"float", def_text, text, guidance, group, "param", dep};
-    };
 
     str("erosion_rate_fname", "",
         "Basin-averaged erosion-rate samples: a CSV with latitude/longitude (EPSG:4326) or an "
@@ -2155,30 +2149,7 @@ void declare_erosion_rate_input_parameters(std::map<std::string, float>&       f
         "Column holding each sample's reported drainage area in km^2.",
         "Used for area-matched snapping and the DEM-vs-reported area check. Empty, or a column "
         "not in the file, skips both.", dep.c_str());
-    str("erosion_rate_snapping_method", "reported_area",
-        "How a sample is snapped to the channel network: reported_area, expanding_square, "
-        "downstream, largest_area or none.",
-        "reported_area takes the nearest channel cell whose drainage area is within "
-        "erosion_rate_area_mismatch_tolerance of the reported area, else the cell closest in "
-        "area. Without a reported area it falls back to expanding_square (nearest channel "
-        "cell). largest_area takes the cell with the most contributing pixels within "
-        "erosion_rate_snap_max_distance_metres.", dep.c_str());
-    flt("erosion_rate_snap_max_distance_metres", 300.0f, "300",
-        "Search radius for snapping a sample, in metres.",
-        "Converted to pixels with the cell size and rounded up, so a parameter file stays valid "
-        "across resolutions.");
-    flt("erosion_rate_area_mismatch_tolerance", 1.25f, "1.25",
-        "Ratio tolerance (> 1) between the DEM drainage area and the reported area.",
-        "A basin with A_dem / A_reported outside [1/tol, tol] is area_mismatch. Also the "
-        "matching tolerance of reported_area snapping.");
-    str("erosion_rate_area_mismatch_action", "exclude",
-        "What an area_mismatch basin does: exclude (written, kept out of every fit) or flag "
-        "(kept in the fits and flagged).", "", dep.c_str());
-    str("erosion_rate_nested_basins", "keep",
-        "Nested sample basins: keep, outermost or innermost.",
-        "keep uses all basins and resamples nesting groups in the bootstrap; outermost keeps "
-        "only basins nested in no other sample; innermost only basins containing no other "
-        "sample.", dep.c_str());
+    (void)float_default_map;   // the float keys moved to declare_sample_basin_parameters
 }
 
 void declare_erodibility_calibration_parameters(std::map<std::string, bool>&        bool_default_map,
@@ -2217,9 +2188,6 @@ void declare_erodibility_calibration_parameters(std::map<std::string, bool>&    
         "reach_median is the median k_sn of the basin's qualifying reaches (split at "
         "confluences only), with a bootstrap interval. The others are written as diagnostics "
         "either way.");
-    integer("erosion_rate_min_reach_pixels", 10,
-            "Minimum channel nodes for a basin reach to qualify.",
-            "Reaches run between confluences, sources and the outlet.");
     integer("erosion_rate_min_reaches_per_basin", 5,
             "Minimum qualifying reaches for a basin to enter the calibration.",
             "Basins with fewer are written with status too_few_reaches and enter no fit.");
@@ -2257,6 +2225,130 @@ void declare_erodibility_calibration_parameters(std::map<std::string, bool>&    
     flag("write_erodibility_calibration_property_table", true,
          "Write a draft lithology property table from the per-unit K.",
          "Needs lithology_fname.");
+}
+
+
+void declare_sample_basin_parameters(std::map<std::string, int>&         int_default_map,
+                                     std::map<std::string, float>&       float_default_map,
+                                     std::map<std::string, std::string>& string_default_map,
+                                     lsdtt_help_registry&                help_map,
+                                     const std::string&                  prefix)
+{
+    const std::string group = prefixed_group_label(prefix, "Sample basins");
+    auto str = [&](const char* key, const char* def, const char* text, const char* guidance) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        string_default_map[k] = def;
+        help_map[k] = {"string", def, text, guidance, group, "param", ""};
+    };
+    auto integer = [&](const char* key, int def, const char* text, const char* guidance) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        int_default_map[k] = def;
+        help_map[k] = {"int", std::to_string(def), text, guidance, group, "param", ""};
+    };
+    auto flt = [&](const char* key, float def, const char* def_text, const char* text,
+                   const char* guidance) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        float_default_map[k] = def;
+        help_map[k] = {"float", def_text, text, guidance, group, "param", ""};
+    };
+
+    str("sample_basin_snapping_method", "reported_area",
+        "How a sample (erosion_rate_fname or sample_points_fname) is snapped to the channel "
+        "network: reported_area, expanding_square, downstream, largest_area or none.",
+        "reported_area takes the nearest channel cell whose drainage area is within "
+        "sample_basin_area_mismatch_tolerance of the reported area, else the cell closest in "
+        "area. Without a reported area it falls back to expanding_square (nearest channel "
+        "cell). largest_area takes the cell with the most contributing pixels within the search "
+        "radius. Replaces erosion_rate_snapping_method (still accepted, with a warning).");
+    flt("sample_basin_snap_max_search_radius_metres", 300.0f, "300",
+        "Search radius for snapping a sample, in metres.",
+        "Converted to pixels with the cell size and rounded up, so a parameter file stays valid "
+        "across resolutions. Replaces erosion_rate_snap_max_distance_metres (still accepted, "
+        "with a warning).");
+    flt("sample_basin_area_mismatch_tolerance", 1.25f, "1.25",
+        "Ratio tolerance (> 1) between the DEM drainage area and the reported area.",
+        "A basin with A_dem / A_reported outside [1/tol, tol] has area_check mismatch. Also the "
+        "matching tolerance of reported_area snapping. Replaces "
+        "erosion_rate_area_mismatch_tolerance (still accepted, with a warning).");
+    str("sample_basin_area_mismatch_action", "exclude",
+        "What a basin with an area mismatch does: exclude (status area_mismatch, kept out of the "
+        "nesting and of every fit) or flag (kept, area_check mismatch).",
+        "Replaces erosion_rate_area_mismatch_action (still accepted, with a warning).");
+    str("sample_basin_nesting_policy", "keep",
+        "Nested sample basins: keep, outermost or innermost.",
+        "keep uses all basins (nesting groups are recorded, and are the bootstrap clusters of the "
+        "erodibility calibration); outermost keeps only basins nested in no other sample; "
+        "innermost only basins containing no other sample. Replaces erosion_rate_nested_basins "
+        "(still accepted, with a warning).");
+    integer("sample_basin_coarse_coordinate_decimals", -1,
+            "Snap samples with coarse coordinates within a wider radius: a sample whose latitude "
+            "or longitude, as written in a CSV, has at most this many decimal places. -1 = off.",
+            "Such a sample is snapped within "
+            "sample_basin_coarse_coordinate_snap_max_search_radius_metres, every other one within "
+            "sample_basin_snap_max_search_radius_metres; area matching applies either way. The "
+            "precision of a vector layer's coordinates is unknown, so its samples always use the "
+            "normal radius.");
+    flt("sample_basin_coarse_coordinate_snap_max_search_radius_metres", 2000.0f, "2000",
+        "Search radius in metres for samples with coarse coordinates.",
+        "Used only when sample_basin_coarse_coordinate_decimals >= 0. Converted to pixels with "
+        "the cell size and rounded up.");
+    integer("sample_basin_min_reach_pixels", 10,
+            "Minimum channel nodes for a basin reach to qualify for the basin k_sn.",
+            "Reaches run between confluences, sources and the outlet. Replaces "
+            "erosion_rate_min_reach_pixels (still accepted, with a warning).");
+}
+
+void declare_sample_points_input_parameters(std::map<std::string, bool>&        bool_default_map,
+                                            std::map<std::string, std::string>& string_default_map,
+                                            lsdtt_help_registry&                help_map,
+                                            const std::string&                  prefix)
+{
+    const std::string group = prefixed_group_label(prefix, "Sample points");
+    const std::string dep = "sample_points_fname";
+    auto str = [&](const char* key, const char* def, const char* text, const char* guidance,
+                   const char* depends) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        string_default_map[k] = def;
+        help_map[k] = {"string", def, text, guidance, group, "param", depends};
+    };
+    auto flag = [&](const char* key, bool def, const char* text, const char* guidance) {
+        const std::string k = prefixed_parameter_key(prefix, key);
+        bool_default_map[k] = def;
+        help_map[k] = {"bool", def ? "true" : "false", text, guidance, group, "param", dep};
+    };
+
+    str("sample_points_fname", "",
+        "Sample points (e.g. gauges) for the sample-basin table: a CSV with latitude/longitude "
+        "(EPSG:4326) or an OGR point layer in any CRS. Empty = off.",
+        "One row per sample: an outlet and optionally its reported drainage area; no erosion "
+        "rate. Each sample is snapped, its basin delineated and checked against the reported "
+        "area, and the samples are nested (sample_basin_* parameters).",
+        "");
+    str("sample_points_layer_name", "", "Layer of a vector sample-points file.",
+        "Empty takes the only (or first) layer. Not used for CSV.", dep.c_str());
+    str("sample_points_id_columns", "sample_id",
+        "Comma list of the columns that identify a sample (e.g. dataset,gauge_id).",
+        "Each is read as text and written verbatim as its own output column, so leading zeros "
+        "survive. A column not in the file is an error.", dep.c_str());
+    str("sample_points_latitude_column", "latitude", "CSV column holding the sample latitude.",
+        "WGS84 decimal degrees. Not used for vector input.", dep.c_str());
+    str("sample_points_longitude_column", "longitude", "CSV column holding the sample longitude.",
+        "WGS84 decimal degrees. Not used for vector input.", dep.c_str());
+    str("sample_points_reported_area_column", "reported_area_km2",
+        "Column holding each sample's reported drainage area in km^2.",
+        "Used for area-matched snapping, the DEM-vs-reported area check and too_small_for_dem "
+        "(a reported area below threshold_contributing_pixels pixels is not snapped). Empty, or "
+        "a column not in the file, skips all three.", dep.c_str());
+    str("sample_points_passthrough_columns", "",
+        "Comma list of columns copied verbatim to <write_fname>_sample_basins.csv.",
+        "A column not in the file is an error.", dep.c_str());
+    flag("write_sample_basin_ksn_tables", true,
+         "Write the basin k_sn of every ok sample per m/n (<write_fname>_sample_basins_ksn_mn_*.csv).",
+         "Each sample outlet gets its own chi network and fit, as in the erodibility calibration; "
+         "fit_chi_networks is not needed. Reaches qualify with sample_basin_min_reach_pixels.");
+    flag("write_sample_basin_polygons", true,
+         "Write the complete sample basins as polygons (write_vector_format).",
+         "<write_fname>_sample_basins.<fgb|gpkg>, for checking the snapping in a GIS.");
 }
 
 
