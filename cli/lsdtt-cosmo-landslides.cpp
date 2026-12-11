@@ -391,7 +391,10 @@ int main(int argc, char* argv[])
         "no-landslide control and the ratio of the apparent rate to the basin's "
         "TRUE mean erosion rate (arithmetic area mean), the latter being the "
         "error a real detrital study would incur. Filename: "
-        "<write_fname>_LS_SAMPLE_EFFECT.csv",
+        "<write_fname>_LS_SAMPLE_EFFECT.csv. Every input row appears; snap_status "
+        "is outside_dem, snap_failed, incomplete_basin, duplicate_of:<name> or ok, "
+        "and status_detail says why (it names the old failed_no_channel / "
+        "snapped_<n>_pixels strings for one release).",
         "Cosmogenics","switch",""};
 
     string_default_map["sample_points_fname"] = "NULL";
@@ -1016,7 +1019,12 @@ int main(int argc, char* argv[])
         const std::vector<lsdtt::lsdtt_snap_result> snaps =
             lsdtt::snap_outlet_points(*flow, pts, snap_opts);
 
-        std::vector<std::string> snap_status(sample_rows.size(), "failed_no_channel");
+        // The shared sample-status vocabulary (plan_sample_basin_consolidation
+        // D5): outside_dem, snap_failed, incomplete_basin, duplicate_of:<name>,
+        // ok. status_detail says why and, for one release, names the string
+        // this CLI used before (failed_no_channel, snapped_<n>_pixels).
+        std::vector<std::string> snap_status(sample_rows.size(), "snap_failed");
+        std::vector<std::string> status_detail(sample_rows.size());
         std::vector<std::uint64_t> snapped_contrib(sample_rows.size(), 0);
         std::vector<double> basin_area_km2(sample_rows.size(),
             std::numeric_limits<double>::quiet_NaN());
@@ -1030,14 +1038,19 @@ int main(int argc, char* argv[])
         {
             if (pts[i].status != lsdtt::lsdtt_point_input_status::success)
             {
-                snap_status[i] = "failed_no_channel";
+                snap_status[i] = "outside_dem";
+                status_detail[i] = "the point is not on the DEM grid (was failed_no_channel)";
                 continue;
             }
 
             const lsdtt::lsdtt_snap_result& sr = snaps[i];
             if (sr.status != lsdtt::lsdtt_snap_status::success)
             {
-                snap_status[i] = "failed_no_channel";
+                snap_status[i] = "snap_failed";
+                status_detail[i] = "no channel pixel of >= " + std::to_string(chan_thresh)
+                                 + " contributing pixels within "
+                                 + std::to_string(snap_opts.square_snap.max_search_radius_pixels)
+                                 + " pixels (was failed_no_channel)";
                 continue;
             }
 
@@ -1053,6 +1066,7 @@ int main(int argc, char* argv[])
                 && !lsdtt::sample_basin_is_complete(*flow, sr.snapped_flat))
             {
                 snap_status[i] = "incomplete_basin";
+                status_detail[i] = "the basin reaches the DEM edge or nodata";
                 continue;
             }
             outlet_flat[i] = sr.snapped_flat;
@@ -1062,6 +1076,7 @@ int main(int argc, char* argv[])
             {
                 unique_slot_of_row[i] = unique_slot_of_row[it->second];
                 snap_status[i] = "duplicate_of:" + sample_rows[it->second].name;
+                status_detail[i] = "snaps to the same outlet as " + sample_rows[it->second].name;
                 continue;
             }
 
@@ -1069,10 +1084,11 @@ int main(int argc, char* argv[])
             unique_slot_of_row[i] = static_cast<int>(unique_outlets.size());
             unique_outlets.push_back(sr.snapped_flat);
 
+            snap_status[i] = "ok";
             if (sr.search_radius_pixels > 0)
-                snap_status[i] = "snapped_" + std::to_string(sr.search_radius_pixels) + "_pixels";
-            else
-                snap_status[i] = "ok";
+                status_detail[i] = "snapped " + std::to_string(sr.search_radius_pixels)
+                                 + " pixels (was snapped_" + std::to_string(sr.search_radius_pixels)
+                                 + "_pixels)";
         }
 
         if (unique_outlets.empty())
@@ -1274,7 +1290,7 @@ int main(int argc, char* argv[])
             return 1;
         }
         out.precision(10);
-        out << "sample_name,x,y,snap_status,snapped_contributing_pixels,basin_area_km2,"
+        out << "sample_name,x,y,snap_status,status_detail,snapped_contributing_pixels,basin_area_km2,"
                "conc_control,erate_control_mm_kyr,"
                "conc_median,erate_median_mm_kyr,erate_p05,erate_p95,"
                "ratio_to_control_median,ratio_to_control_p05,ratio_to_control_p95,"
@@ -1349,6 +1365,7 @@ int main(int argc, char* argv[])
                 << sample_rows[i].longitude << ","
                 << sample_rows[i].latitude << ","
                 << snap_status[i] << ","
+                << status_detail[i] << ","
                 << snapped_contrib[i] << ","
                 << basin_area_km2[i] << ","
                 << c_ctrl << ","

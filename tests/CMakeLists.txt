@@ -12634,8 +12634,9 @@ add_lsdtt_cli_smoke_test(
 )
 
 # The sample-point ensemble (3 realisations, Be10) writes the effect table: a
-# duplicate sample is reported as a duplicate of the first, one outside the
-# channels fails with no channel, and the old key sample_points_csv works with a
+# duplicate sample is reported as a duplicate of the first, one outside the DEM
+# is outside_dem (the shared status vocabulary, D5; status_detail names the old
+# failed_no_channel), and the old key sample_points_csv works with a
 # deprecation warning.
 add_lsdtt_cli_smoke_test(
     smoke_cosmo_landslides_sample_ensemble
@@ -12645,7 +12646,10 @@ add_lsdtt_cli_smoke_test(
     --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ratio_to_control_median"
     --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ORDER_FIRST,"
     --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ORDER_SECOND,-7.4887036,4.5097e-06,duplicate_of:ORDER_FIRST"
-    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:OUTSIDE,10,10,failed_no_channel"
+    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:sample_name,x,y,snap_status,status_detail,snapped_contributing_pixels"
+    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ORDER_SECOND,-7.4887036,4.5097e-06,duplicate_of:ORDER_FIRST,snaps to the same outlet as ORDER_FIRST,"
+    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:OUTSIDE,10,10,outside_dem,the point is not on the DEM grid (was failed_no_channel),"
+    --expect-file-not-contains "lsens_LS_SAMPLE_EFFECT.csv:failed_no_channel,"
     --stderr-contains "'sample_points_csv' is deprecated"
 )
 
