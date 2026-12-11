@@ -379,6 +379,49 @@ void test_stages()
           contains(thrown_message([&] { lsdtt::check_sample_basin_options(z); }), "minimum snap search radius"));
 }
 
+// sample_basin_point_snap_options (the cosmo CLIs' sample snapping): the
+// sample_basin_* keys give the same outlets through snap_outlet_points as
+// through the core's snap stage, so one parameter set snaps one way.
+void test_point_snap_options()
+{
+    const lsdtt::lsdtt_raster_cpu dem = make_valley(500000.0, 5000000.0);
+    const lsdtt::lsdtt_flowinfo flow = valley_flow(dem);
+    const double dx = flow.cell_size();
+    lsdtt::lsdtt_sample_basin_options o = valley_options();
+    o.snapping_method = "expanding_square";
+    o.snap_max_distance_m = 300.0;
+    o.coarse_coordinate_decimals = -1;   // the coarse radius is the core's alone
+    lsdtt::lsdtt_sample_basin_pass pass;
+    std::vector<lsdtt::lsdtt_basin_sample> a = valley_samples(flow);
+    const auto core = lsdtt::snap_sample_basin_outlets(flow, lsdtt::basin_sample_pointers(a), o, pass);
+    std::vector<lsdtt::lsdtt_input_point> pts;
+    for (const auto& smp : a) pts.push_back(smp.point);
+    const lsdtt::outlet_resolution_options so =
+        lsdtt::sample_basin_point_snap_options("expanding_square", 300.0, -1, dx, o.channel_threshold_pixels);
+    const auto snaps = lsdtt::snap_outlet_points(flow, pts, so);
+    bool same = snaps.size() == a.size();
+    for (std::size_t i = 0; same && i < a.size(); ++i)
+    {
+        const bool snapped = snaps[i].status == lsdtt::lsdtt_snap_status::success;
+        same = snapped ? snaps[i].snapped_flat == core.basins[i].outlet_flat : core.basins[i].outlet_flat < 0;
+    }
+    check("point snap options: 300 m expanding_square gives the core snap stage's outlets, sample by sample", same);
+    const auto ra = lsdtt::sample_basin_point_snap_options("reported_area", 250.0, -1, 100.0, 7);
+    check("point snap options: reported_area (no reported area) is expanding_square; 250 m at 100 m = 3 px "
+          "(rounded up); ring 0 first; threshold passed",
+          ra.snapping_method == "expanding_square" && ra.square_snap.max_search_radius_pixels == 3 &&
+              ra.square_snap.min_search_radius_pixels == 0 && ra.square_snap.contributing_pixels_threshold == 7 &&
+              ra.downstream_snap.contributing_pixels_threshold == 7);
+    check("point snap options: 300 m at 100 m is exactly 3 px; the deprecated pixel radius is used as given",
+          lsdtt::sample_basin_point_snap_options("downstream", 300.0, -1, 100.0, 7).square_snap.max_search_radius_pixels == 3 &&
+              lsdtt::sample_basin_point_snap_options("largest_area", 300.0, 8, 100.0, 7).square_snap.max_search_radius_pixels == 8);
+    check("point snap options: an unknown method and a negative radius are refused",
+          contains(thrown_message([&] { (void)lsdtt::sample_basin_point_snap_options("nearest", 300.0, -1, 100.0, 7); }),
+                   "sample_basin_snapping_method") &&
+              contains(thrown_message([&] { (void)lsdtt::sample_basin_point_snap_options("none", -1.0, -1, 100.0, 7); }),
+                       "sample_basin_snap_max_search_radius_metres"));
+}
+
 void test_reader(const std::string& work)
 {
     std::filesystem::create_directories(work);
@@ -595,6 +638,8 @@ int main(int argc, char* argv[])
     catch (const std::exception& e) { check("delineation tests ran without an exception", false, e.what()); }
     try { test_stages(); }
     catch (const std::exception& e) { check("stage tests ran without an exception", false, e.what()); }
+    try { test_point_snap_options(); }
+    catch (const std::exception& e) { check("point snap option tests ran without an exception", false, e.what()); }
     try { test_reader(work); }
     catch (const std::exception& e) { check("reader tests ran without an exception", false, e.what()); }
     std::cout << g_n_checks - g_n_failed << " / " << g_n_checks << " checks passed\n"

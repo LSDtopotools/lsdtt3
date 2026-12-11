@@ -506,6 +506,15 @@ void declare_basin_outlet_parameters(
     lsdtt_help_registry&                help_map,
     const std::string&                  prefix = "");
 
+// sample_basin_keep_incomplete (bool, false), group "Sample basins": keep a
+// cosmogenic sample whose basin reaches an open DEM edge or nodata (by default
+// it is reported as incomplete_basin and not inverted). For synthetic DEMs
+// whose samples sit at the DEM outlet.
+void declare_sample_basin_keep_incomplete_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix = "");
+
 // write_basin_outlet_snap_csv (bool, false), group "Basin outlets": the
 // per-point snap report (write_outlet_snap_csv) of the CLIs that snap
 // basin_outlet_fname points and skip the ones that fail.
@@ -844,6 +853,20 @@ void declare_erodibility_calibration_parameters(std::map<std::string, bool>&    
                                                 std::map<std::string, std::string>& string_default_map,
                                                 lsdtt_help_registry&                help_map,
                                                 const std::string&                  prefix = "");
+// declare_sample_basin_snap_parameters (group "Sample basins"): the snapping
+//   keys of the sample_basin_* family, sample_basin_snapping_method
+//   ("reported_area") and sample_basin_snap_max_search_radius_metres (300).
+//   declare_sample_basin_parameters calls it; the cosmo CLIs call it alone.
+// declare_sample_snap_pixels_parameter: the deprecated cosmo key
+//   sample_snap_max_search_radius_pixels (int, -1 = not set), a radius in
+//   pixels used in place of the metres one when set.
+void declare_sample_basin_snap_parameters(std::map<std::string, float>&       float_default_map,
+                                          std::map<std::string, std::string>& string_default_map,
+                                          lsdtt_help_registry&                help_map,
+                                          const std::string&                  prefix = "");
+void declare_sample_snap_pixels_parameter(std::map<std::string, int>& int_default_map,
+                                          lsdtt_help_registry&        help_map,
+                                          const std::string&          prefix = "");
 void declare_sample_basin_parameters(std::map<std::string, int>&         int_default_map,
                                      std::map<std::string, float>&       float_default_map,
                                      std::map<std::string, std::string>& string_default_map,

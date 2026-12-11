@@ -630,11 +630,14 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 |---|---|---|---|---|---|---|
 | `threshold_contributing_pixels` | `int` | `1000` | `param` | - | Contributing-pixel threshold defining a channel head. | The total number of upslope contributing pixels from the flow-routing object, not the number of direct donors to a pixel. Reduce this value to extract a denser network. This is a PIXEL COUNT and therefore depends on the grid resolution: the equivalent drainage area is threshold_contributing_pixels x cell area. Where a genuine area is wanted instead, the convention is &lt;what&gt;_area_threshold_m2. |
 
-### Channel snapping
+### Sample basins
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `sample_snap_max_search_radius_pixels` | `int` | `8` | `param` | - | Maximum search radius (pixels) when snapping points to channel. | Expanding square search up to this radius. |
+| `sample_basin_keep_incomplete` | `bool` | `false` | `param` | - | Keep (and invert) a sample whose basin reaches an open DEM edge or nodata. | By default such a basin is incomplete: part of its catchment is outside the DEM, so its concentration cannot be compared with the basin the DEM gives, and the sample is reported as incomplete_basin and not used. Set true only when the DEM is the whole world of the problem, as for a synthetic landscape whose samples sit at the DEM outlet on the edge. |
+| `sample_basin_snapping_method` | `string` | `reported_area` | `param` | - | How a sample point is snapped to the channel network: reported_area, expanding_square, downstream, largest_area or none. | The search starts at the sample's own pixel. reported_area takes the nearest channel cell whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's reported area, else the cell closest in area; without a reported area (always the case for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area takes the cell with the most contributing pixels within the search radius. In lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a warning). |
+| `sample_basin_snap_max_search_radius_metres` | `float` | `300` | `param` | - | Search radius for snapping a sample, in metres. | Converted to pixels with the cell size and rounded up, so a parameter file stays valid across resolutions. In lsdtt-chi-analysis it replaces erosion_rate_snap_max_distance_metres (still accepted, with a warning). |
+| `sample_snap_max_search_radius_pixels` | `int` | `-1` | `param` | - | Deprecated: use sample_basin_snap_max_search_radius_metres. The sample snap radius in pixels; -1 = not set. | When set (&gt;= 0) it is used as it is in place of the radius in metres, with a warning. Kept so existing parameter files give the same snaps. |
 
 ### Output
 

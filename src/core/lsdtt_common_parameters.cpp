@@ -1108,6 +1108,23 @@ void declare_basin_outlet_parameters(
         group, "param", ""};
 }
 
+void declare_sample_basin_keep_incomplete_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix)
+{
+    const std::string key = prefixed_parameter_key(prefix, "sample_basin_keep_incomplete");
+    bool_default_map[key] = false;
+    help_map[key] = {"bool", "false",
+        "Keep (and invert) a sample whose basin reaches an open DEM edge or nodata.",
+        "By default such a basin is incomplete: part of its catchment is outside the DEM, so "
+        "its concentration cannot be compared with the basin the DEM gives, and the sample is "
+        "reported as incomplete_basin and not used. Set true only when the DEM is the whole "
+        "world of the problem, as for a synthetic landscape whose samples sit at the DEM outlet "
+        "on the edge.",
+        prefixed_group_label(prefix, "Sample basins"), "param", ""};
+}
+
 void declare_basin_outlet_snap_csv_parameter(
     std::map<std::string, bool>& bool_default_map,
     lsdtt_help_registry&         help_map,
@@ -2247,6 +2264,49 @@ void declare_erodibility_calibration_parameters(std::map<std::string, bool>&    
 }
 
 
+void declare_sample_basin_snap_parameters(std::map<std::string, float>&       float_default_map,
+                                          std::map<std::string, std::string>& string_default_map,
+                                          lsdtt_help_registry&                help_map,
+                                          const std::string&                  prefix)
+{
+    const std::string group = prefixed_group_label(prefix, "Sample basins");
+    const std::string k_method = prefixed_parameter_key(prefix, "sample_basin_snapping_method");
+    string_default_map[k_method] = "reported_area";
+    help_map[k_method] = {"string", "reported_area",
+        "How a sample point is snapped to the channel network: reported_area, expanding_square, "
+        "downstream, largest_area or none.",
+        "The search starts at the sample's own pixel. reported_area takes the nearest channel cell "
+        "whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's "
+        "reported area, else the cell closest in area; without a reported area (always the case "
+        "for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area "
+        "takes the cell with the most contributing pixels within the search radius. In "
+        "lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a "
+        "warning).",
+        group, "param", ""};
+    const std::string k_radius = prefixed_parameter_key(prefix, "sample_basin_snap_max_search_radius_metres");
+    float_default_map[k_radius] = 300.0f;
+    help_map[k_radius] = {"float", "300",
+        "Search radius for snapping a sample, in metres.",
+        "Converted to pixels with the cell size and rounded up, so a parameter file stays valid "
+        "across resolutions. In lsdtt-chi-analysis it replaces erosion_rate_snap_max_distance_metres "
+        "(still accepted, with a warning).",
+        group, "param", ""};
+}
+
+void declare_sample_snap_pixels_parameter(std::map<std::string, int>& int_default_map,
+                                          lsdtt_help_registry&        help_map,
+                                          const std::string&          prefix)
+{
+    const std::string k = prefixed_parameter_key(prefix, "sample_snap_max_search_radius_pixels");
+    int_default_map[k] = -1;
+    help_map[k] = {"int", "-1",
+        "Deprecated: use sample_basin_snap_max_search_radius_metres. The sample snap radius in "
+        "pixels; -1 = not set.",
+        "When set (>= 0) it is used as it is in place of the radius in metres, with a warning. "
+        "Kept so existing parameter files give the same snaps.",
+        prefixed_group_label(prefix, "Sample basins"), "param", ""};
+}
+
 void declare_sample_basin_parameters(std::map<std::string, int>&         int_default_map,
                                      std::map<std::string, float>&       float_default_map,
                                      std::map<std::string, std::string>& string_default_map,
@@ -2271,19 +2331,7 @@ void declare_sample_basin_parameters(std::map<std::string, int>&         int_def
         help_map[k] = {"float", def_text, text, guidance, group, "param", ""};
     };
 
-    str("sample_basin_snapping_method", "reported_area",
-        "How a sample (erosion_rate_fname or sample_points_fname) is snapped to the channel "
-        "network: reported_area, expanding_square, downstream, largest_area or none.",
-        "reported_area takes the nearest channel cell whose drainage area is within "
-        "sample_basin_area_mismatch_tolerance of the reported area, else the cell closest in "
-        "area. Without a reported area it falls back to expanding_square (nearest channel "
-        "cell). largest_area takes the cell with the most contributing pixels within the search "
-        "radius. Replaces erosion_rate_snapping_method (still accepted, with a warning).");
-    flt("sample_basin_snap_max_search_radius_metres", 300.0f, "300",
-        "Search radius for snapping a sample, in metres.",
-        "Converted to pixels with the cell size and rounded up, so a parameter file stays valid "
-        "across resolutions. Replaces erosion_rate_snap_max_distance_metres (still accepted, "
-        "with a warning).");
+    declare_sample_basin_snap_parameters(float_default_map, string_default_map, help_map, prefix);
     flt("sample_basin_area_mismatch_tolerance", 1.25f, "1.25",
         "Ratio tolerance (> 1) between the DEM drainage area and the reported area.",
         "A basin with A_dem / A_reported outside [1/tol, tol] has area_check mismatch. Also the "

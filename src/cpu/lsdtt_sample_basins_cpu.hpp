@@ -70,6 +70,7 @@
 #include "lsdtt_chi_steady_state_cpu.hpp"
 #include "lsdtt_flow_snapping_cpu.hpp"
 #include "lsdtt_lithology_map_cpu.hpp"
+#include "lsdtt_outlet_resolution_cpu.hpp"
 
 namespace lsdtt
 {
@@ -310,6 +311,21 @@ void check_sample_basin_options(const lsdtt_sample_basin_options& o);
     const lsdtt_sample_basin_options& opts, const lsdtt_sample_basin_pass& pass);
 void check_sample_basin_completeness(const lsdtt_flow_base& flow, const std::vector<lsdtt_basin_sample*>& samples,
                                      lsdtt_sample_basins_result& res);
+// The snap options of the sample_basin_* parameters for callers that snap
+// already-loaded points with snap_outlet_points and keep their own sample
+// records (the cosmo CLIs). Their samples have no reported area, so
+// reported_area is expanding_square, exactly the fallback of
+// snap_sample_basin_outlets. The radius is max_radius_m converted to pixels
+// and rounded up, as in snap_sample_basin_outlets, unless max_radius_pixels
+// >= 0 (a deprecated pixel key), which is used as it is. The search starts at
+// the point's own pixel (ring 0). Throws std::invalid_argument for an unknown
+// method or a negative radius.
+[[nodiscard]] outlet_resolution_options sample_basin_point_snap_options(const std::string& method,
+                                                                       double max_radius_m,
+                                                                       int max_radius_pixels,
+                                                                       double cell_size,
+                                                                       std::uint64_t channel_threshold_pixels);
+
 // The completeness test of check_sample_basin_completeness for one outlet:
 // false when the basin reaches an open DEM edge or nodata. For callers that
 // keep their own sample records (the cosmo CLIs).

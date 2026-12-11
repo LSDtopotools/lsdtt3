@@ -178,6 +178,7 @@ int write_fixture(const std::string& dir)
         "report_window_yr: 100\n"
         "sample_points_fname: cens_points.csv\n"
         "sample_snap_max_search_radius_pixels: 10\n"
+        "sample_basin_keep_incomplete: true\n"
         "single_sample_mixing_lengths_metres: 130,26000\n"
         "write_run_concentration_rasters: false\n"
         "write_storage_signal_rasters: false\n"

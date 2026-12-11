@@ -225,42 +225,10 @@ int main(int argc, char* argv[])
     lsdtt::declare_fill_flat_resolution_parameter(string_default_map, help_map);
 
     // --- Basin outlet input ---
-    string_default_map["basin_outlet_fname"] = "NULL";
-    help_map["basin_outlet_fname"] = {"string","NULL",
-        "File of basin outlet points (CSV, FlatGeobuf, or GeoPackage).",
-        "If NULL (default), the largest basin outlet in the DEM is used. "
-        "CSV files must have 'latitude' and 'longitude' columns (EPSG:4326).",
-        "Basin outlet input", "param", ""};
-
-    string_default_map["basin_outlet_snapping_method"] = "downstream";
-    help_map["basin_outlet_snapping_method"] = {"string","downstream",
-        "Optional snapping of supplied outlet points to qualifying channel pixels.",
-        "Allowed values: none, expanding_square, downstream, largest_area. "
-        "largest_area takes the pixel with the most contributing pixels in the "
-        "square of half-width basin_outlet_snap_max_search_radius_pixels, if it "
-        "reaches basin_outlet_contributing_pixels_threshold.",
-        "Basin outlet input", "param", ""};
-
-    int_default_map["basin_outlet_contributing_pixels_threshold"] =
-        lsdtt::default_basin_outlet_contributing_pixels_threshold;
-    help_map["basin_outlet_contributing_pixels_threshold"] = {"int",
-        std::to_string(lsdtt::default_basin_outlet_contributing_pixels_threshold),
-        "Contributing-pixel threshold used for optional outlet snapping.",
-        "Total upslope contributing pixels required at the snapped cell.",
-        "Basin outlet input", "param", ""};
-
-    int_default_map["basin_outlet_snap_min_search_radius_pixels"] = 0;
-    help_map["basin_outlet_snap_min_search_radius_pixels"] = {"int","0",
-        "Minimum expanding-square snapping search radius in pixels.",
-        "Used only when basin_outlet_snapping_method is expanding_square.",
-        "Basin outlet input", "param", ""};
-
-    int_default_map["basin_outlet_snap_max_search_radius_pixels"] = 25;
-    help_map["basin_outlet_snap_max_search_radius_pixels"] = {"int","25",
-        "Maximum expanding-square snapping search radius in pixels.",
-        "Used only when basin_outlet_snapping_method is expanding_square or "
-        "largest_area (the half-width of the square searched).",
-        "Basin outlet input", "param", ""};
+    lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map, float_default_map,
+                                           string_default_map, help_map);
+    help_map["basin_outlet_fname"][3] +=
+        " If NULL (default), the largest basin outlet in the DEM is used.";
 
     // --- Diagnostic data maps ---
     bool_default_map["write_chi_data_maps"] = false;

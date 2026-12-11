@@ -427,11 +427,11 @@ int main(int argc, char* argv[])
         "Realisation i uses random_seed + i*ensemble_seed_stride.",
         "Cosmogenics","param",""};
 
-    int_default_map["sample_snap_max_search_radius_pixels"] = 25;
-    help_map["sample_snap_max_search_radius_pixels"] = {"int","25",
-        "Maximum snap radius (pixels) for sample points to threshold channel.",
-        "Used by expanding-square snapping in run_sample_point_ensemble.",
-        "Cosmogenics","param",""};
+    lsdtt::declare_sample_basin_keep_incomplete_parameter(bool_default_map, help_map);
+    // Sample snapping: the shared sample_basin_* keys (metres); the old pixel
+    // key is kept, deprecated, so existing parameter files snap the same.
+    lsdtt::declare_sample_basin_snap_parameters(float_default_map, string_default_map, help_map);
+    lsdtt::declare_sample_snap_pixels_parameter(int_default_map, help_map);
 
     // --- Optional CRN coupling ---
     bool_default_map["calculate_crn_concentration"] = false;
@@ -999,10 +999,20 @@ int main(int argc, char* argv[])
         // The shared snap stage (lsdtt_outlet_resolution_cpu); the search
         // starts at the sample's own pixel (ring 0).
         lsdtt::outlet_resolution_options snap_opts;
-        snap_opts.snapping_method = "expanding_square";
-        snap_opts.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(chan_thresh);
-        snap_opts.square_snap.max_search_radius_pixels = ifs["sample_snap_max_search_radius_pixels"];
-        snap_opts.square_snap.min_search_radius_pixels = 0;
+        try
+        {
+            snap_opts = lsdtt::sample_basin_point_snap_options(
+                sf["sample_basin_snapping_method"], ff["sample_basin_snap_max_search_radius_metres"],
+                ifs["sample_snap_max_search_radius_pixels"], flow->cell_size(), static_cast<std::uint64_t>(chan_thresh));
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr << "FATAL: " << e.what() << "\n";
+            return 1;
+        }
+        if (ifs["sample_snap_max_search_radius_pixels"] >= 0)
+            std::cerr << "WARNING: 'sample_snap_max_search_radius_pixels' is deprecated; use "
+                         "sample_basin_snap_max_search_radius_metres (the radius in pixels is used as given).\n";
         const std::vector<lsdtt::lsdtt_snap_result> snaps =
             lsdtt::snap_outlet_points(*flow, pts, snap_opts);
 
@@ -1039,7 +1049,8 @@ int main(int argc, char* argv[])
 
             // A basin cut by the DEM edge or nodata is missing part of its
             // catchment: reported, not inverted.
-            if (!lsdtt::sample_basin_is_complete(*flow, sr.snapped_flat))
+            if (!bf["sample_basin_keep_incomplete"]
+                && !lsdtt::sample_basin_is_complete(*flow, sr.snapped_flat))
             {
                 snap_status[i] = "incomplete_basin";
                 continue;

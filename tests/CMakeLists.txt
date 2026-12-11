@@ -12292,8 +12292,25 @@ add_lsdtt_cli_smoke_test(
     --expect-file-contains "cosmo_sca_CN_ERATE.csv:self_consistent_n_iter"
     --expect-file-contains "cosmo_sca_CN_ERATE.csv:self_consistent_converged"
     --stderr-contains "'points_filename' is deprecated"
+    --stderr-contains "'sample_snap_max_search_radius_pixels' is deprecated"
 )
 lsdtt_set_tests_properties(smoke_cosmo_tool_self_consistent_age
+    PROPERTIES LABELS "cli;cosmo")
+
+# A sample whose basin reaches the open DEM edge is incomplete: by default it is
+# reported (incomplete_basin) and not inverted (plan_sample_basin_consolidation
+# D8). TINY1 snaps to the tiny DEM's outlet on the edge, so with
+# sample_basin_keep_incomplete at its default the CSV gets no TINY1 row. The
+# cosmo oracle cases set the opt-out and pin the inverted row.
+add_lsdtt_cli_smoke_test(
+    smoke_cosmo_tool_incomplete_basin
+    lsdtt-cosmo-tool
+    cosmo_tool_incomplete_basin.param.in
+    cosmo_d8_CN_ERATE.csv
+    --stderr-contains "point 1 (incomplete_basin): its basin reaches the DEM edge or nodata -- skipping."
+    --expect-file-not-contains "cosmo_d8_CN_ERATE.csv:TINY1"
+)
+lsdtt_set_tests_properties(smoke_cosmo_tool_incomplete_basin
     PROPERTIES LABELS "cli;cosmo")
 
 # A sample that runs out of iterations must be REPORTED, not quietly accepted.
@@ -12310,6 +12327,32 @@ add_lsdtt_cli_smoke_test(
     --expect-file-contains "cosmo_sca_nc_CN_ERATE.csv:,1,0"
 )
 lsdtt_set_tests_properties(smoke_cosmo_tool_self_consistent_no_converge
+    PROPERTIES LABELS "cli;cosmo")
+
+# Sample snapping by the shared sample_basin_* keys (radius in metres): TINY1
+# stays on the DEM outlet (4, 4), as with the deprecated pixel key at 3 px (the
+# cosmo oracle cases), and no deprecation warning is printed. A method outside
+# the family's set is FATAL.
+add_lsdtt_cli_smoke_test(
+    smoke_cosmo_tool_sample_basin_metres
+    lsdtt-cosmo-tool
+    cosmo_tool_sample_basin_metres.param.in
+    cosmo_sbm_CN_ERATE.csv
+    --stdout-contains "Snapped to    : row=4 col=4 (contributing=25)"
+    --expect-file-contains "cosmo_sbm_CN_ERATE.csv:TINY1"
+    --stderr-not-contains "is deprecated"
+)
+lsdtt_set_tests_properties(smoke_cosmo_tool_sample_basin_metres
+    PROPERTIES LABELS "cli;cosmo")
+add_lsdtt_cli_smoke_test(
+    failure_cosmo_tool_bad_sample_basin_snapping_method
+    lsdtt-cosmo-tool
+    cosmo_tool_bad_sample_basin_snapping_method.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "sample_basin_snapping_method must be reported_area, expanding_square, downstream, largest_area or none (got 'nearest')"
+)
+lsdtt_set_tests_properties(failure_cosmo_tool_bad_sample_basin_snapping_method
     PROPERTIES LABELS "cli;cosmo")
 
 # A non-positive tolerance would make the loop exit on its first comparison and

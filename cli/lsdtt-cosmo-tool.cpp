@@ -330,11 +330,11 @@ int main(int argc, char* argv[])
     // --- Channel snapping ---
     lsdtt::declare_channel_initiation_parameters(int_default_map, help_map);
 
-    int_default_map["sample_snap_max_search_radius_pixels"] = 8;
-    help_map["sample_snap_max_search_radius_pixels"] = {"int","8",
-        "Maximum search radius (pixels) when snapping points to channel.",
-        "Expanding square search up to this radius.",
-        "Channel snapping", "param", ""};
+    lsdtt::declare_sample_basin_keep_incomplete_parameter(bool_default_map, help_map);
+    // Sample snapping: the shared sample_basin_* keys (metres); the old pixel
+    // key is kept, deprecated, so existing parameter files snap the same.
+    lsdtt::declare_sample_basin_snap_parameters(float_default_map, string_default_map, help_map);
+    lsdtt::declare_sample_snap_pixels_parameter(int_default_map, help_map);
 
     // --- Output ---
     bool_default_map["write_production_raster"] = false;
@@ -440,7 +440,6 @@ int main(int argc, char* argv[])
     const double snow_shield = static_cast<double>(ff["snow_shield_eff_thickness"]);
     const double topo_shield_val = static_cast<double>(ff["topo_shield_value"]);
     const int    threshold_pixels = ifs["threshold_contributing_pixels"];
-    const int    snap_radius      = ifs["sample_snap_max_search_radius_pixels"];
 
     const bool   self_consistent_age = bf["self_consistent_age"];
     const bool   propagate_prod_unc  = bf["propagate_production_uncertainty"];
@@ -889,10 +888,20 @@ int main(int argc, char* argv[])
     // search starts at the sample's own pixel (ring 0): a sample already on a
     // qualifying channel pixel stays there, as in every other CLI.
     lsdtt::outlet_resolution_options snap_opts;
-    snap_opts.snapping_method = "expanding_square";
-    snap_opts.square_snap.contributing_pixels_threshold = static_cast<std::uint64_t>(threshold_pixels);
-    snap_opts.square_snap.max_search_radius_pixels      = snap_radius;
-    snap_opts.square_snap.min_search_radius_pixels      = 0;
+    try
+    {
+        snap_opts = lsdtt::sample_basin_point_snap_options(
+            sf["sample_basin_snapping_method"], ff["sample_basin_snap_max_search_radius_metres"],
+            ifs["sample_snap_max_search_radius_pixels"], flow.cell_size(), static_cast<std::uint64_t>(threshold_pixels));
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "FATAL: " << e.what() << "\n";
+        return 1;
+    }
+    if (ifs["sample_snap_max_search_radius_pixels"] >= 0)
+        std::cerr << "WARNING: 'sample_snap_max_search_radius_pixels' is deprecated; use "
+                     "sample_basin_snap_max_search_radius_metres (the radius in pixels is used as given).\n";
     std::vector<lsdtt::lsdtt_snap_result> snaps;
     try
     {
@@ -942,7 +951,8 @@ int main(int argc, char* argv[])
 
         // A basin cut by the DEM edge or nodata is missing part of its
         // catchment, so its concentration cannot be inverted against it.
-        if (!lsdtt::sample_basin_is_complete(flow, snapped.snapped_flat))
+        if (!bf["sample_basin_keep_incomplete"]
+            && !lsdtt::sample_basin_is_complete(flow, snapped.snapped_flat))
         {
             std::cerr << "Warning: point " << pt.point_id
                       << " (incomplete_basin): its basin reaches the DEM edge or "

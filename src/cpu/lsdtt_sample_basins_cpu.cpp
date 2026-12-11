@@ -456,6 +456,32 @@ lsdtt_sample_basins_result snap_sample_basin_outlets(const lsdtt_flow_base& flow
     return res;
 }
 
+outlet_resolution_options sample_basin_point_snap_options(const std::string& method, double max_radius_m,
+                                                          int max_radius_pixels, double cell_size,
+                                                          std::uint64_t channel_threshold_pixels)
+{
+    if (method != "reported_area" && method != "expanding_square" && method != "downstream" &&
+        method != "largest_area" && method != "none")
+        throw std::invalid_argument("sample_basin_snapping_method must be reported_area, expanding_square, "
+                                    "downstream, largest_area or none (got '" + method + "')");
+    int radius_px = max_radius_pixels;
+    if (radius_px < 0)
+    {
+        if (!(max_radius_m >= 0.0) || !std::isfinite(max_radius_m))
+            throw std::invalid_argument("sample_basin_snap_max_search_radius_metres must be >= 0");
+        if (!(cell_size > 0.0))
+            throw std::invalid_argument("sample_basin_point_snap_options: the cell size must be > 0");
+        radius_px = static_cast<int>(std::ceil(max_radius_m / cell_size - 1e-9));
+    }
+    outlet_resolution_options o;
+    o.snapping_method = method == "reported_area" ? "expanding_square" : method;
+    o.square_snap.contributing_pixels_threshold = channel_threshold_pixels;
+    o.square_snap.min_search_radius_pixels = 0;
+    o.square_snap.max_search_radius_pixels = radius_px;
+    o.downstream_snap.contributing_pixels_threshold = channel_threshold_pixels;
+    return o;
+}
+
 bool sample_basin_is_complete(const lsdtt_flow_base& flow, std::int64_t outlet_flat)
 {
     return lsdtt_basin_cpu(outlet_flat, flow).check_basin_completeness();

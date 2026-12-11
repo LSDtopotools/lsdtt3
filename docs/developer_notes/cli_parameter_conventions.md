@@ -35,7 +35,7 @@ any violation (see [Conformance testing](#conformance-testing)).
 | Boolean raster output | `write_<name>_raster` | Plural `_rasters` where a set is written |
 | Input file | `<what>_fname` | Never `_file`, `_filename`, `_csv`; format is a separate `<what>_input_format` |
 | Fitting / moving window | `<stage>_<quantity>_radius_metres` | Radius, always; `polyfit_lambda_metres` reserved for half-wavelength |
-| Snap radius | `<what>_snap_max_search_radius_pixels` (+ `_min_`) | No `tol`; metric tolerances `_tolerance_metres` |
+| Snap radius | `<what>_snap_max_search_radius_pixels` (+ `_min_`); for point samples `sample_basin_snap_max_search_radius_metres` | No `tol`; metric tolerances `_tolerance_metres`. Two families: `basin_outlet_*` (outlets that select basins to analyse; pixels) and `sample_basin_*` (one output row per sample, e.g. gauges or cosmogenic samples; metres, so a parameter file holds across resolutions). Use the family's helper; never declare these keys inline |
 | Units | `_metres`, `_pixels`, `_degrees` spelled out | Never `_m`, `_px`, `_deg` |
 | Stage switch | `run_<stage>` | Not `do_`, `use_`, `apply_`, `compute_` |
 | Output switch | `write_<output>` | Never `print_` for something that writes a file |
@@ -127,6 +127,14 @@ lsdtt::declare_basin_outlet_parameters(...);
     //           basin_outlet_snap_min_search_radius_pixels,
     //           basin_outlet_snap_max_search_radius_pixels,
     //           basin_outlet_contributing_pixels_threshold
+
+lsdtt::declare_sample_basin_snap_parameters(...);
+    // Declares: sample_basin_snapping_method,
+    //           sample_basin_snap_max_search_radius_metres
+    //           (declare_sample_basin_parameters adds the area check,
+    //           nesting and coarse-coordinate keys of lsdtt-chi-analysis)
+lsdtt::declare_sample_basin_keep_incomplete_parameter(...);
+    // Declares: sample_basin_keep_incomplete (cosmo CLIs)
 
 lsdtt::declare_surface_fitting_parameters(...);
     // Declares: polyfit_lambda_metres, polyfit_metrics, compute_backend
