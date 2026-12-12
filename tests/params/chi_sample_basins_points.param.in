@@ -24,3 +24,5 @@ sample_basin_snap_max_search_radius_metres: 500
 sample_basin_coarse_coordinate_decimals: 2
 sample_basin_coarse_coordinate_snap_max_search_radius_metres: 2000
 sample_basin_area_mismatch_action: flag
+
+write_sample_basin_chi_steady_state_points: true

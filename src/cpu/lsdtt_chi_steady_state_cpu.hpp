@@ -70,6 +70,38 @@
 //   n_channel_nodes, n_sources (channel heads: nodes no other channel node
 //                           drains into).
 //
+// SHAPE OF THE MISFIT (at mn_best, residuals of the through-outlet fit). R^2
+// says how large the misfit is, not whether the profile is bent or only lumpy.
+// The residuals are averaged in misfit_bins bins of equal chi width over
+// [0, chi_max]; empty bins are skipped.
+//
+//   durbin_watson           Durbin-Watson statistic of the bin means, minus
+//                           their average, taken in order of chi. Low: the
+//                           misfit changes smoothly along chi (a bend).
+//                           Higher: it goes up and down (lumps). Computed on
+//                           bins because neighbouring channel pixels have
+//                           almost equal residuals, so the pixel-by-pixel
+//                           statistic is near 0 for every basin.
+//   durbin_watson_trunk     the same on the trunk's nodes alone, same bins.
+//   bend_share              the fraction (0 to 1) of the residual variance that
+//                           the whole network shares at the same chi: the
+//                           node-weighted variance of the bin means over the
+//                           variance of the residuals (eta^2). Low when
+//                           tributaries scatter about a straight average; high
+//                           when trunk and tributaries bend together. It does
+//                           not separate lumps from tributaries that fan out
+//                           at different steepnesses: R^2 falls for the latter.
+//
+// All three are NaN with fewer than 3 occupied bins or no misfit. They are
+// reported, not judged: no threshold is applied here.
+//
+// TRUNK. From the outlet upstream, the donor channel node with the most
+// contributing pixels (ties: the lower flat index).
+//
+// NETWORK POINTS (keep_network_points = true). Every channel node at mn_best
+// with its elevation, the fitted line and the residual, and the binned means,
+// for chi-elevation and residual plots.
+//
 // NO SEGMENT FITTING AND NO KNICKPOINT DETECTION (plan D31). A knickpoint, a
 // lithological contrast or a transient wave shows up only as a low r2_linear
 // (and in max_abs_residual_over_relief); the score does not try to locate or
@@ -112,6 +144,8 @@ struct lsdtt_chi_steady_state_options
     double near_best_tolerance = 0.01;             // on r2_linear
     double upper_network_fraction = 0.1;           // of chi_max (D8)
     double reference_m_over_n = 0.45;
+    int    misfit_bins = 20;                       // equal chi bins for the misfit shape, >= 3
+    bool   keep_network_points = false;            // fill lsdtt_chi_steady_state_result::networks
 };
 
 // -----------------------------------------------------------------------------
@@ -182,6 +216,34 @@ struct lsdtt_chi_mn_selection
     double                     near_best_tolerance
 );
 
+// The misfit averaged in equal chi bins, and its shape (see the header notes).
+struct lsdtt_chi_misfit_bin
+{
+    int         bin = 0;                             // 0-based, from the outlet
+    double      chi_centre = k_chi_ss_nan;
+    std::size_t n_nodes = 0;
+    double      mean_residual = k_chi_ss_nan;
+    std::size_t n_trunk_nodes = 0;
+    double      mean_residual_trunk = k_chi_ss_nan;  // NaN with no trunk node
+};
+
+struct lsdtt_chi_misfit_shape
+{
+    std::vector<lsdtt_chi_misfit_bin> bins;          // occupied bins, ascending chi
+    double durbin_watson = k_chi_ss_nan;
+    double durbin_watson_trunk = k_chi_ss_nan;
+    double bend_share = k_chi_ss_nan;
+};
+
+// chi >= 0, residual and is_trunk (empty = no trunk) one per node. Throws
+// std::invalid_argument on mismatched sizes or n_bins < 3.
+[[nodiscard]] lsdtt_chi_misfit_shape compute_chi_misfit_shape(
+    const std::vector<double>&       chi,
+    const std::vector<double>&       residual,
+    const std::vector<std::uint8_t>& is_trunk,
+    int                              n_bins
+);
+
 // -----------------------------------------------------------------------------
 // Basin level
 // -----------------------------------------------------------------------------
@@ -223,17 +285,38 @@ struct lsdtt_chi_steady_state_basin_summary
     double ksn_best_upper = k_chi_ss_nan;
     bool mn_upper_at_sweep_edge = false;
 
+    std::int32_t misfit_bins = 0;                    // occupied bins at mn_best
+    double durbin_watson = k_chi_ss_nan;
+    double durbin_watson_trunk = k_chi_ss_nan;
+    double bend_share = k_chi_ss_nan;
+};
+
+// One basin's channel nodes at mn_best, outlet first, with the fitted line
+// z_outlet + k_sn chi.
+struct lsdtt_chi_steady_state_network
+{
+    std::int32_t basin_index = -1;
+    std::int64_t outlet_flat = -1;
+    double m_over_n = k_chi_ss_nan;
+    std::vector<std::int64_t> flats;
+    std::vector<double> chi;
+    std::vector<double> elevation;
+    std::vector<double> fitted_elevation;
+    std::vector<double> residual;                    // elevation - fitted_elevation
+    std::vector<std::uint8_t> is_trunk;
+    std::vector<lsdtt_chi_misfit_bin> bins;
 };
 
 struct lsdtt_chi_steady_state_result
 {
     std::vector<lsdtt_chi_steady_state_sweep_row> sweep;       // basin x m/n
     std::vector<lsdtt_chi_steady_state_basin_summary> basins;  // one per outlet
+    std::vector<lsdtt_chi_steady_state_network> networks;      // scored basins, keep_network_points only
 };
 
 // Throws std::invalid_argument on bad options: an empty or non-positive m/n
 // list, A_0 <= 0, a negative tolerance, a fraction outside [0, 1), a
-// non-positive reference m/n.
+// non-positive reference m/n, fewer than 3 misfit bins.
 void validate_chi_steady_state_options(const lsdtt_chi_steady_state_options& options);
 
 // One basin. The sweep is run in ascending m/n (duplicates removed).
@@ -264,6 +347,15 @@ void write_chi_steady_state_sweep_csv_fields(std::ostream& out, const lsdtt_chi_
 [[nodiscard]] std::string chi_steady_state_summary_csv_columns();
 void write_chi_steady_state_summary_csv_fields(std::ostream& out,
                                                const lsdtt_chi_steady_state_basin_summary& row);
+
+// The network points (one row per channel node) and the binned misfit (one row
+// per occupied bin), as column names and the fields of row i.
+[[nodiscard]] std::string chi_steady_state_points_csv_columns();
+void write_chi_steady_state_points_csv_fields(std::ostream& out, const lsdtt_chi_steady_state_network& n,
+                                              std::size_t i);
+[[nodiscard]] std::string chi_steady_state_misfit_bins_csv_columns();
+void write_chi_steady_state_misfit_bins_csv_fields(std::ostream& out, const lsdtt_chi_steady_state_network& n,
+                                                   std::size_t i);
 
 void write_chi_steady_state_sweep_csv(
     const std::string&                                    filename,

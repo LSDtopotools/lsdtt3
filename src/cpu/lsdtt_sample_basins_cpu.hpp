@@ -438,6 +438,23 @@ void write_sample_basins_chi_steady_state_sweep_csv(const std::string& path,
                                                     const lsdtt_chi_steady_state_result& scores,
                                                     const std::vector<std::string>& id_columns, double A_0);
 
+// <write_fname>_sample_basins_chi_steady_state_points.csv and _misfit_bins.csv:
+// for every ok sample whose outlet has a network in `scores`
+// (keep_network_points), one row per channel node at its best m/n (id columns,
+// A_0, chi_steady_state_points_csv_columns) and one row per occupied chi bin
+// (id columns, A_0, chi_steady_state_misfit_bins_csv_columns). Input order,
+// then the node order of the network or ascending chi.
+void write_sample_basins_chi_steady_state_points_csv(const std::string& path,
+                                                     const std::vector<lsdtt_basin_sample>& samples,
+                                                     const lsdtt_sample_basins_result& basins,
+                                                     const lsdtt_chi_steady_state_result& scores,
+                                                     const std::vector<std::string>& id_columns, double A_0);
+void write_sample_basins_chi_steady_state_misfit_bins_csv(const std::string& path,
+                                                          const std::vector<lsdtt_basin_sample>& samples,
+                                                          const lsdtt_sample_basins_result& basins,
+                                                          const lsdtt_chi_steady_state_result& scores,
+                                                          const std::vector<std::string>& id_columns, double A_0);
+
 // Basin polygons (raster CRS) of every sample with a complete basin, as layer
 // `layer_name`: sample_id (the label), status ("kept" for an empty status),
 // nesting_group, dem_area_km2, reported_area_km2, area_ratio. Returns the

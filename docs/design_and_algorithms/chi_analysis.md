@@ -398,8 +398,52 @@ reference.
 
 ---
 
+## Is a basin one straight line in chi-elevation space?
+
+For the basins above a list of points (`sample_points_fname`), the tool fits
+**one** straight line to every channel pixel of the basin, trunk and
+tributaries together. The line passes through the outlet:
+z = z_outlet + k_sn χ. It does this at every m/n tested, and the best m/n is
+the one with the highest R². There is no segment fitting here, so
+`fit_chi_networks` can be off. The results are in
+`_sample_basins_chi_steady_state.csv`, and the R² at every m/n in
+`_sample_basins_chi_steady_state_sweep.csv`.
+
+**Lumpy or bent?** R² says how far the pixels are from the line, not how they
+depart from it. The tool therefore also averages the misfit (elevation minus
+the line) in equal chi bins, 20 by default (`chi_steady_state_misfit_bins`),
+and reports:
+
+- **`durbin_watson`**: the Durbin-Watson statistic (Durbin and Watson, 1950) of
+  the bin averages, minus their mean, in order of chi:
+  d = Σ(mᵢ − mᵢ₋₁)² / Σmᵢ². It is low when the misfit changes smoothly along
+  chi, as it does for a bent profile, and higher when it goes up and down.
+  `durbin_watson_trunk` is the same for the trunk alone.
+- **`bend_share`**: the fraction of the misfit variance, from 0 to 1, that all
+  channels share at the same chi. It is near 1 when trunk and tributaries bend
+  together, and near 0 when they scatter about a straight average.
+
+Read them together with R². Tributaries that fan out at different steepnesses
+give a low bend share too, but also a low R².
+
+The statistic uses bins because neighbouring channel pixels have almost the
+same misfit, so a pixel-by-pixel value is near 0 for any basin. The published
+significance bounds for Durbin-Watson do not apply to these bins, and the values
+depend on the number of bins. The tool reports the values and applies no
+threshold.
+
+With `write_sample_basin_chi_steady_state_points: true` the tool writes the
+pixels, the line and the bins, which
+[lsdviztools3](https://lsdtopotools.github.io/lsdviztools3/chi_analysis/#is-a-basin-one-straight-chi-line-lsdviz3-chi-linearity)
+draws as chi-elevation profiles with the misfit under them.
+
+---
+
 ## References
 
+- Durbin, J., and Watson, G. S. (1950). Testing for serial correlation in
+  least squares regression: I. *Biometrika*, 37(3–4), 409–428.
+  <https://doi.org/10.1093/biomet/37.3-4.409>
 - Hergarten, S., Robl, J., and Stüwe, K. (2016). Tectonic geomorphology at
   small catchment sizes – extensions of the stream-power approach and the χ
   method. *Earth Surface Dynamics*, 4(1), 1–9.

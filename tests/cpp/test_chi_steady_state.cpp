@@ -33,6 +33,12 @@
 //   S5   the reference m/n (0.45) when it is not in the sweep; a basin whose
 //        outlet is below the threshold; several outlets; the CSV writers.
 //
+//   M    the misfit shape: the Durbin-Watson statistic by hand; bins, bend
+//        share and both statistics by hand on 6 nodes; an alternating misfit
+//        gives a higher statistic than an arch; offset parallel tributaries
+//        give a bend share of 0; on S2 (a shared knickpoint) the bend share is
+//        near 1 and the network points reproduce the summary.
+//
 // No segment fitting or knickpoint detection is run (plan D31): S2-S4 are
 // distinguished from S1 by R^2 and the residuals alone.
 //
@@ -277,6 +283,59 @@ void test_pure()
     }
 }
 
+void test_misfit_shape()
+{
+    using namespace lsdtt;
+    // r = 1, -1, 2: differences -2, 3 -> 13; squares 1 + 1 + 4 = 6.
+    check("M1: Durbin-Watson of 1, -1, 2 is 13/6", near(compute_durbin_watson({1.0, -1.0, 2.0}), 13.0 / 6.0, 1e-15));
+    check("M1: fewer than 2 values, or all 0 -> NaN",
+          std::isnan(compute_durbin_watson({1.0})) && std::isnan(compute_durbin_watson({0.0, 0.0, 0.0})));
+    {
+        // chi_max 6, 3 bins of width 2: {0, 1}, {2, 3}, {4, 6}; residuals give
+        // means 1, 4, 1 (centred -1, 2, -1): DW = (9 + 9)/6 = 3. Overall mean
+        // 2; between = 2 (1 + 4 + 1) = 12; total = 4+0+1+9+4+0 = 18; share 2/3.
+        // Trunk = nodes 0, 2, 4: 0, 3, 0 -> centred -1, 2, -1: DW 3.
+        const auto s = compute_chi_misfit_shape({0.0, 1.0, 2.0, 3.0, 4.0, 6.0}, {0.0, 2.0, 3.0, 5.0, 0.0, 2.0},
+                                                {1, 0, 1, 0, 1, 0}, 3);
+        check("M2: bins, means and centres by hand",
+              s.bins.size() == 3 && s.bins[0].mean_residual == 1.0 && s.bins[1].mean_residual == 4.0 &&
+                  s.bins[2].mean_residual == 1.0 && s.bins[1].chi_centre == 3.0 && s.bins[2].n_nodes == 2 &&
+                  s.bins[1].n_trunk_nodes == 1 && s.bins[1].mean_residual_trunk == 3.0);
+        check("M2: Durbin-Watson 3 (network and trunk), bend share 2/3",
+              near(s.durbin_watson, 3.0, 1e-14) && near(s.durbin_watson_trunk, 3.0, 1e-14) &&
+                  near(s.bend_share, 2.0 / 3.0, 1e-14),
+              fmt(s.durbin_watson) + " " + fmt(s.durbin_watson_trunk) + " " + fmt(s.bend_share));
+        const auto g = compute_chi_misfit_shape({0.0, 1.0, 9.0, 10.0}, {1.0, 1.0, 2.0, 2.0}, {}, 10);
+        check("M2: empty bins are skipped (bins 0, 1, 9); no trunk -> NaN",
+              g.bins.size() == 3 && g.bins[2].bin == 9 && std::isnan(g.durbin_watson_trunk));
+        check("M2: two occupied bins, mismatched sizes and n_bins < 3",
+              std::isnan(compute_chi_misfit_shape({0.0, 10.0}, {1.0, 2.0}, {}, 10).durbin_watson) &&
+                  throws([] { (void)compute_chi_misfit_shape({0.0, 1.0}, {1.0}, {}, 5); }) &&
+                  throws([] { (void)compute_chi_misfit_shape({0.0, 1.0}, {1.0, 1.0}, {}, 2); }));
+    }
+    {
+        std::vector<double> chi, arch, lumps, fan;
+        for (int i = 0; i < 200; ++i)
+        {
+            const double c = (i + 0.5) / 200.0;
+            for (const double side : {-1.0, 1.0})
+            {
+                chi.push_back(c);
+                arch.push_back(c * (1.0 - c));
+                lumps.push_back((i / 10) % 2 ? 1.0 : -1.0);
+                fan.push_back(side);
+            }
+        }
+        const auto a = compute_chi_misfit_shape(chi, arch, {}, 20);
+        const auto l = compute_chi_misfit_shape(chi, lumps, {}, 20);
+        const auto f = compute_chi_misfit_shape(chi, fan, {}, 20);
+        check("M3: an arch has a low Durbin-Watson (< 0.25), lumps one bin long a high one (> 3)",
+              a.durbin_watson < 0.25 && l.durbin_watson > 3.0, fmt(a.durbin_watson) + " " + fmt(l.durbin_watson));
+        check("M3: an arch shared by every branch has a bend share > 0.95; two offset branches have 0",
+              a.bend_share > 0.95 && f.bend_share == 0.0, fmt(a.bend_share) + " " + fmt(f.bend_share));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Synthetic basin fixture
 // ---------------------------------------------------------------------------
@@ -473,6 +532,51 @@ void test_synthetic()
               near(b2.r2_linear_best, cal, 1e-9), fmt(b2.r2_linear_best) + " vs " + fmt(cal));
     }
 
+    // ---- M4: the misfit shape and the network points on S2 -------------------
+    {
+        lsdtt_chi_steady_state_options o = opts;
+        o.m_over_n_values = {k_mn_true};
+        check("M4: no network points unless asked for", r2.networks.empty());
+        o.keep_network_points = true;
+        const auto k = score_chi_steady_state_basin(f.flow, dem_kp, f.outlet, k_threshold, o);
+        const auto& kb = k.basins.front();
+        std::cout << "MEASURED M4 knickpoint at m/n 0.5: durbin_watson " << fmt(kb.durbin_watson) << ", trunk "
+                  << fmt(kb.durbin_watson_trunk) << ", bend_share " << fmt(kb.bend_share) << "\n";
+        check("M4: a knickpoint shared by the network: bend share > 0.95, Durbin-Watson < 0.25 (network, trunk)",
+              kb.bend_share > 0.95 && kb.durbin_watson < 0.25 && kb.durbin_watson_trunk < 0.25);
+        check("M4: one network, every channel node, outlet first",
+              k.networks.size() == 1 && k.networks[0].chi.size() == f.channel_flats.size() &&
+                  k.networks[0].flats[0] == f.outlet && k.networks[0].chi[0] == 0.0);
+        if (k.networks.size() == 1)
+        {
+            const auto& n = k.networks[0];
+            double sse = 0.0, mx = 0.0;
+            for (const double r : n.residual) { sse += r * r; mx = std::max(mx, std::fabs(r)); }
+            check("M4: the residuals give the summary's rmse and largest misfit",
+                  near(std::sqrt(sse / static_cast<double>(n.residual.size())), kb.rmse_linear_best, 1e-9) &&
+                      near(mx, kb.max_abs_residual_over_relief * kb.channel_relief, 1e-9));
+            // the trunk is one path: from a channel head to the outlet, each
+            // node the largest donor of the next
+            std::unordered_set<std::int64_t> trunk;
+            for (std::size_t i = 0; i < n.flats.size(); ++i) if (n.is_trunk[i]) trunk.insert(n.flats[i]);
+            bool path = trunk.count(f.outlet) == 1;
+            for (std::size_t i = 0; i < n.flats.size(); ++i)
+            {
+                const std::int64_t p = n.flats[i];
+                if (p == f.outlet) continue;
+                const std::int64_t rec = f.flow.receiver_of(p);
+                if (trunk.count(p)) { path = path && trunk.count(rec); continue; }
+                if (!trunk.count(rec)) continue;
+                bool larger = false;   // a side branch joins below a larger trunk donor
+                for (const std::int64_t q : trunk)
+                    if (q != f.outlet && f.flow.receiver_of(q) == rec &&
+                        f.flow.s_vector_size(q) >= f.flow.s_vector_size(p)) larger = true;
+                path = path && larger;
+            }
+            check("M4: the trunk is the path of largest contributing area", path && trunk.size() > 10);
+        }
+    }
+
     // ---- S3: two lithologies ------------------------------------------------
     std::vector<int> cols;
     for (const std::int64_t p : f.channel_flats) cols.push_back(static_cast<int>(p % k_nc));
@@ -568,6 +672,7 @@ int main()
 {
     test_regression_primitive();
     test_pure();
+    test_misfit_shape();
     test_synthetic();
     std::cout << "\n" << (g_n - g_fail) << " / " << g_n << " checks passed\n";
     return g_fail == 0 ? 0 : 1;

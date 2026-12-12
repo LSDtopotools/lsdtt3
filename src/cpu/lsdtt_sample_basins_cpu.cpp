@@ -952,6 +952,67 @@ void write_sample_basins_chi_steady_state_sweep_csv(const std::string& path,
     }
 }
 
+namespace
+{
+
+// One table over the networks of `scores`, keyed by sample: `n_rows` rows per
+// network, the fields of row i written by `fields`.
+template <typename NRows, typename Fields>
+void write_sample_network_csv(const std::string& path, const std::vector<lsdtt_basin_sample>& samples,
+                              const lsdtt_sample_basins_result& basins,
+                              const lsdtt_chi_steady_state_result& scores,
+                              const std::vector<std::string>& id_columns, double A_0,
+                              const std::string& columns, NRows n_rows, Fields fields)
+{
+    std::ofstream out = sb_open_out(path);
+    for (const auto& c : id_columns) out << sb_csv(c) << ",";
+    out << "A_0," << columns << "\n";
+    std::unordered_map<std::int64_t, std::size_t> network_of;
+    for (std::size_t i = 0; i < scores.networks.size(); ++i) network_of[scores.networks[i].outlet_flat] = i;
+    for (std::size_t i = 0; i < samples.size(); ++i)
+    {
+        const auto& s = samples[i];
+        const auto it = network_of.find(basins.basins[i].outlet_flat);
+        if (s.status != "ok" || it == network_of.end()) continue;
+        std::ostringstream key;
+        for (std::size_t c = 0; c < id_columns.size(); ++c)
+            key << sb_csv(c < s.id_values.size() ? s.id_values[c] : std::string()) << ",";
+        key << sb_num(A_0) << ",";
+        const auto& n = scores.networks[it->second];
+        for (std::size_t r = 0; r < n_rows(n); ++r)
+        {
+            out << key.str();
+            fields(out, n, r);
+            out << "\n";
+        }
+    }
+}
+
+} // namespace
+
+void write_sample_basins_chi_steady_state_points_csv(const std::string& path,
+                                                     const std::vector<lsdtt_basin_sample>& samples,
+                                                     const lsdtt_sample_basins_result& basins,
+                                                     const lsdtt_chi_steady_state_result& scores,
+                                                     const std::vector<std::string>& id_columns, double A_0)
+{
+    write_sample_network_csv(path, samples, basins, scores, id_columns, A_0, chi_steady_state_points_csv_columns(),
+                             [](const lsdtt_chi_steady_state_network& n) { return n.chi.size(); },
+                             write_chi_steady_state_points_csv_fields);
+}
+
+void write_sample_basins_chi_steady_state_misfit_bins_csv(const std::string& path,
+                                                          const std::vector<lsdtt_basin_sample>& samples,
+                                                          const lsdtt_sample_basins_result& basins,
+                                                          const lsdtt_chi_steady_state_result& scores,
+                                                          const std::vector<std::string>& id_columns, double A_0)
+{
+    write_sample_network_csv(path, samples, basins, scores, id_columns, A_0,
+                             chi_steady_state_misfit_bins_csv_columns(),
+                             [](const lsdtt_chi_steady_state_network& n) { return n.bins.size(); },
+                             write_chi_steady_state_misfit_bins_csv_fields);
+}
+
 std::size_t write_sample_basin_polygons(const std::string& path, const lsdtt_flow_base& flow,
                                         const std::vector<const lsdtt_basin_sample*>& samples,
                                         const lsdtt_sample_basins_result& basins, const std::string& crs_wkt,

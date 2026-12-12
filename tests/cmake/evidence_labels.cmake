@@ -843,6 +843,7 @@ lsdtt_evidence(smoke_cosmo_storage_ensemble_sobol system smoke)
 lsdtt_evidence(smoke_cosmo_storage_ensemble_list system smoke)
 lsdtt_evidence(smoke_cosmo_storage_ensemble_list_none system smoke)
 lsdtt_evidence(smoke_cosmo_storage_ensemble_drift system smoke)
+lsdtt_evidence(smoke_cosmo_storage_samples_left_out system exact_solution)   # which samples are left out, by construction
 lsdtt_evidence(smoke_cosmo_storage_attribution system smoke)
 lsdtt_evidence(failure_cosmo_storage_ensemble_unknown_factor system negative)
 lsdtt_evidence(failure_cosmo_storage_ensemble_string_factor system negative)

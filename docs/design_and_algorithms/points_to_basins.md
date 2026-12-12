@@ -163,8 +163,7 @@ Check the snapping before you use the results. Where each tool reports it:
 | `lsdtt-chi-analysis`, `sample_points_fname` | `<write_fname>_sample_basins.csv`, one row per sample |
 | `lsdtt-chi-analysis`, `erosion_rate_fname` | `<write_fname>_erodibility_calibration_samples_mn_*.csv`, one row per sample |
 | `lsdtt-cosmo-landslides` | `<write_fname>_LS_SAMPLE_EFFECT.csv`, one row per sample |
-| `lsdtt-cosmo-tool`, `lsdtt-cosmo-prediction` | a warning for each sample left out, which has no row in the output |
-| `lsdtt-cosmo-storage` | a warning for an incomplete basin; a sample off the DEM or not snapped is left out without one |
+| `lsdtt-cosmo-tool`, `lsdtt-cosmo-prediction`, `lsdtt-cosmo-storage` | a warning for each sample left out, which has no row in the output |
 | `lsdtt-basin-extraction`, `lsdtt-basin-surface-metrics`, `lsdtt-channel-network-analysis`, `lsdtt-distributed-hydrology`, `lsdtt-divide-migration`, `lsdtt-ridgeline-analysis` | `<write_fname>_basin_outlet_snap.csv`, with `write_basin_outlet_snap_csv: true` |
 
 ### Sample status

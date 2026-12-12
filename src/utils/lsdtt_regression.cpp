@@ -305,4 +305,18 @@ lsdtt_poisson_regression_result compute_poisson_log_linear_regression(
     return r;
 }
 
+double compute_durbin_watson(const std::vector<double>& residuals)
+{
+    if (residuals.size() < 2) return std::numeric_limits<double>::quiet_NaN();
+    double num = 0.0, den = residuals[0] * residuals[0];
+    for (std::size_t i = 1; i < residuals.size(); ++i)
+    {
+        const double d = residuals[i] - residuals[i - 1];
+        num += d * d;
+        den += residuals[i] * residuals[i];
+    }
+    if (!(den > 0.0)) return std::numeric_limits<double>::quiet_NaN();
+    return num / den;
+}
+
 } // namespace lsdtt

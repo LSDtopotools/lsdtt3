@@ -604,6 +604,32 @@ int check_cli(const std::string& prefix)
                   sb["0020"].at("ksn_best") == sb["D020"].at("ksn_best"));
         const lsdtt::lsdtt_csv_table sw =
             lsdtt::load_csv_table(prefix + "_sample_basins_chi_steady_state_sweep.csv");
+        const lsdtt::lsdtt_csv_table np =
+            lsdtt::load_csv_table(prefix + "_sample_basins_chi_steady_state_points.csv");
+        std::map<std::string, std::pair<int, double>> points;   // gauge -> nodes, sum of residual^2
+        bool np_ok = np.headers.size() == 10 && np.headers[0] == "dataset" && np.headers[2] == "A_0";
+        for (const auto& row : np.rows)
+        {
+            auto& p = points[row.at("gauge_id")];
+            ++p.first;
+            p.second += std::stod(row.at("residual")) * std::stod(row.at("residual"));
+            np_ok = np_ok && row.at("is_trunk") == "1";   // one channel, no tributary
+        }
+        np_ok = np_ok && points.size() == 6;
+        for (const auto& p : points)
+            np_ok = np_ok && std::to_string(p.second.first) == sb[p.first].at("n_channel_nodes") &&
+                    std::fabs(std::sqrt(p.second.second / p.second.first) -
+                              std::stod(sb[p.first].at("rmse_linear_best"))) < 1e-6;
+        check("CLI steady-state points: one row per channel node per sample (duplicates too), residuals give "
+              "the summary rmse", np_ok, std::to_string(points.size()));
+        const lsdtt::lsdtt_csv_table mb =
+            lsdtt::load_csv_table(prefix + "_sample_basins_chi_steady_state_misfit_bins.csv");
+        std::map<std::string, int> bins;
+        for (const auto& row : mb.rows) ++bins[row.at("gauge_id")];
+        bool mb_ok = bins.size() == 6;
+        for (const auto& b : bins) mb_ok = mb_ok && std::to_string(b.second) == sb[b.first].at("misfit_bins");
+        check("CLI steady-state misfit bins: misfit_bins rows per sample", mb_ok, std::to_string(bins.size()));
+
         bool sw_ok = sw.rows.size() == 6;
         for (const auto& row : sw.rows) sw_ok = sw_ok && std::stod(row.at("m_over_n")) == 0.45;
         check("CLI steady-state sweep: one row per ok sample per m/n (6 x 1)", sw_ok,

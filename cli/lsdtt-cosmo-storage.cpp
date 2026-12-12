@@ -1204,9 +1204,20 @@ static int run_network(lsdtt::lsdtt_param_parser& pp,
         for (std::size_t i_pt = 0; i_pt < pts.size(); ++i_pt)
         {
             const lsdtt_input_point& pt = pts[i_pt];
-            if (pt.status != lsdtt_point_input_status::success) continue;
+            if (pt.status != lsdtt_point_input_status::success)
+            {
+                std::cout << "WARNING: sample " << pt.point_id
+                          << " (outside_dem): the point is not on the DEM grid; skipped\n";
+                continue;
+            }
             const lsdtt_snap_result& sn = sample_snaps[i_pt];
-            if (sn.status != lsdtt_snap_status::success) continue;
+            if (sn.status != lsdtt_snap_status::success)
+            {
+                std::cout << "WARNING: sample " << pt.point_id << " (snap_failed): "
+                          << snap_status_to_string(sn.status) << " (threshold_contributing_pixels "
+                          << ifs["threshold_contributing_pixels"] << "); skipped\n";
+                continue;
+            }
             // A basin cut by the DEM edge or nodata is missing part of its
             // catchment, so it is not inverted.
             if (!bf["sample_basin_keep_incomplete"] && !sample_basin_is_complete(flow, sn.snapped_flat))

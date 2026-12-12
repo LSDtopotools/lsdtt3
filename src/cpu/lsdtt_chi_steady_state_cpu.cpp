@@ -18,6 +18,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "../utils/lsdtt_regression.hpp"
@@ -84,6 +85,32 @@ bool channel_chi_and_z(const lsdtt_chi_basin_result& c, const std::vector<float>
     return true;
 }
 
+// 1 on the trunk: from the outlet upstream, the donor channel node with the
+// most contributing pixels (ties: the lower flat index).
+std::vector<std::uint8_t> trunk_mask(const lsdtt_flow_base& flow, const lsdtt_chi_basin_result& c)
+{
+    std::vector<std::uint8_t> out(c.flats.size(), 0);
+    std::unordered_map<std::int64_t, std::size_t> main_donor;   // receiver flat -> donor index
+    std::size_t at = c.flats.size();
+    for (std::size_t i = 0; i < c.flats.size(); ++i)
+    {
+        if (c.flats[i] == c.outlet_flat) { at = i; continue; }
+        const auto ins = main_donor.emplace(c.receiver_flats[i], i);
+        if (ins.second) continue;
+        std::size_t& best = ins.first->second;
+        const std::uint64_t a = flow.s_vector_size(c.flats[i]), b = flow.s_vector_size(c.flats[best]);
+        if (a > b || (a == b && c.flats[i] < c.flats[best])) best = i;
+    }
+    while (at < c.flats.size())
+    {
+        out[at] = 1;
+        const auto it = main_donor.find(c.flats[at]);
+        if (it == main_donor.end()) break;
+        at = it->second;
+    }
+    return out;
+}
+
 } // namespace
 
 // -----------------------------------------------------------------------------
@@ -114,6 +141,8 @@ void validate_chi_steady_state_options(const lsdtt_chi_steady_state_options& o)
         throw std::invalid_argument("chi steady state: upper_network_fraction must be in [0, 1)");
     if (!std::isfinite(o.reference_m_over_n) || o.reference_m_over_n <= 0.0)
         throw std::invalid_argument("chi steady state: reference_m_over_n must be > 0");
+    if (o.misfit_bins < 3)
+        throw std::invalid_argument("chi steady state: misfit_bins must be >= 3");
 }
 
 // -----------------------------------------------------------------------------
@@ -206,6 +235,78 @@ lsdtt_chi_linearity_fit fit_chi_linearity(
         f.r2_linear_upper = u.r_squared;
     }
     return f;
+}
+
+lsdtt_chi_misfit_shape compute_chi_misfit_shape(
+    const std::vector<double>&       chi,
+    const std::vector<double>&       residual,
+    const std::vector<std::uint8_t>& is_trunk,
+    int                              n_bins)
+{
+    if (residual.size() != chi.size() || (!is_trunk.empty() && is_trunk.size() != chi.size()))
+        throw std::invalid_argument("compute_chi_misfit_shape: chi, residual and trunk sizes differ");
+    if (n_bins < 3) throw std::invalid_argument("compute_chi_misfit_shape: at least 3 bins are needed");
+
+    lsdtt_chi_misfit_shape out;
+    if (chi.empty()) return out;
+    const double chi_max = *std::max_element(chi.begin(), chi.end());
+    if (!(chi_max > 0.0)) return out;
+
+    std::vector<lsdtt_chi_misfit_bin> all(static_cast<std::size_t>(n_bins));
+    std::vector<double> sum(all.size(), 0.0), sum_trunk(all.size(), 0.0);
+    double total = 0.0;
+    for (std::size_t i = 0; i < chi.size(); ++i)
+    {
+        const int b = std::clamp(static_cast<int>(chi[i] / chi_max * n_bins), 0, n_bins - 1);
+        const auto k = static_cast<std::size_t>(b);
+        ++all[k].n_nodes;
+        sum[k] += residual[i];
+        total += residual[i];
+        if (!is_trunk.empty() && is_trunk[i])
+        {
+            ++all[k].n_trunk_nodes;
+            sum_trunk[k] += residual[i];
+        }
+    }
+    for (std::size_t k = 0; k < all.size(); ++k)
+    {
+        if (all[k].n_nodes == 0) continue;
+        all[k].bin = static_cast<int>(k);
+        all[k].chi_centre = (static_cast<double>(k) + 0.5) * chi_max / n_bins;
+        all[k].mean_residual = sum[k] / static_cast<double>(all[k].n_nodes);
+        if (all[k].n_trunk_nodes > 0)
+            all[k].mean_residual_trunk = sum_trunk[k] / static_cast<double>(all[k].n_trunk_nodes);
+        out.bins.push_back(all[k]);
+    }
+
+    auto centred_durbin_watson = [](std::vector<double> m)
+    {
+        if (m.size() < 3) return k_chi_ss_nan;
+        double mean = 0.0;
+        for (const double v : m) mean += v;
+        mean /= static_cast<double>(m.size());
+        for (double& v : m) v -= mean;
+        return compute_durbin_watson(m);
+    };
+    std::vector<double> m, mt;
+    for (const auto& b : out.bins)
+    {
+        m.push_back(b.mean_residual);
+        if (b.n_trunk_nodes > 0) mt.push_back(b.mean_residual_trunk);
+    }
+    out.durbin_watson = centred_durbin_watson(m);
+    out.durbin_watson_trunk = centred_durbin_watson(mt);
+
+    if (out.bins.size() >= 3)
+    {
+        const double mean = total / static_cast<double>(chi.size());
+        double between = 0.0, all_ss = 0.0;
+        for (const auto& b : out.bins)
+            between += static_cast<double>(b.n_nodes) * (b.mean_residual - mean) * (b.mean_residual - mean);
+        for (const double r : residual) all_ss += (r - mean) * (r - mean);
+        if (all_ss > 0.0) out.bend_share = between / all_ss;
+    }
+    return out;
 }
 
 lsdtt_chi_mn_selection select_chi_best_m_over_n(
@@ -379,6 +480,38 @@ lsdtt_chi_steady_state_result score_chi_steady_state_basin(
         b.mn_upper_at_sweep_edge = su.at_sweep_edge;
     }
 
+    // ---- the shape of the misfit at the best m/n ---------------------------
+    {
+        lsdtt_chi_steady_state_network n;
+        n.basin_index = basin_index;
+        n.outlet_flat = outlet_flat;
+        n.m_over_n = s.mn_best;
+        // The sweep already extracted this m/n and read these nodes, so
+        // neither can fail here.
+        const lsdtt_chi_basin_result c = extract(s.mn_best);
+        (void)channel_chi_and_z(c, dem, n.chi, n.elevation, b.status);
+        n.flats = c.flats;
+        n.is_trunk = trunk_mask(flow, c);
+        n.fitted_elevation.resize(n.chi.size());
+        n.residual.resize(n.chi.size());
+        for (std::size_t i = 0; i < n.chi.size(); ++i)
+        {
+            n.fitted_elevation[i] = b.z_outlet + b.ksn_best * n.chi[i];
+            n.residual[i] = n.elevation[i] - n.fitted_elevation[i];
+        }
+        lsdtt_chi_misfit_shape shape =
+            compute_chi_misfit_shape(n.chi, n.residual, n.is_trunk, options.misfit_bins);
+        b.misfit_bins = static_cast<std::int32_t>(shape.bins.size());
+        b.durbin_watson = shape.durbin_watson;
+        b.durbin_watson_trunk = shape.durbin_watson_trunk;
+        b.bend_share = shape.bend_share;
+        if (options.keep_network_points)
+        {
+            n.bins = std::move(shape.bins);
+            out.networks.push_back(std::move(n));
+        }
+    }
+
     out.basins.push_back(b);
     return out;
 }
@@ -399,6 +532,7 @@ lsdtt_chi_steady_state_result score_chi_steady_state_basins(
             static_cast<std::int32_t>(i));
         out.sweep.insert(out.sweep.end(), r.sweep.begin(), r.sweep.end());
         out.basins.insert(out.basins.end(), r.basins.begin(), r.basins.end());
+        for (auto& n : r.networks) out.networks.push_back(std::move(n));
     }
     return out;
 }
@@ -429,7 +563,7 @@ std::string chi_steady_state_summary_csv_columns()
            "r2_linear_best,ksn_best,rmse_linear_best,nrmse_linear_best,mn_near_best_min,mn_near_best_max,"
            "n_mn_near_best,mn_at_sweep_edge,reference_m_over_n,r2_linear_at_reference_mn,"
            "r2_free_intercept_at_mn_best,max_abs_residual_over_relief,mn_best_upper,r2_linear_best_upper,"
-           "ksn_best_upper,mn_upper_at_sweep_edge";
+           "ksn_best_upper,mn_upper_at_sweep_edge,misfit_bins,durbin_watson,durbin_watson_trunk,bend_share";
 }
 
 void write_chi_steady_state_summary_csv_fields(std::ostream& out,
@@ -443,7 +577,33 @@ void write_chi_steady_state_summary_csv_fields(std::ostream& out,
         << num(b.r2_linear_at_reference_mn) << ',' << num(b.r2_free_intercept_at_mn_best) << ','
         << num(b.max_abs_residual_over_relief) << ',' << num(b.mn_best_upper) << ','
         << num(b.r2_linear_best_upper) << ',' << num(b.ksn_best_upper) << ','
-        << (b.mn_upper_at_sweep_edge ? 1 : 0);
+        << (b.mn_upper_at_sweep_edge ? 1 : 0) << ',' << b.misfit_bins << ',' << num(b.durbin_watson) << ','
+        << num(b.durbin_watson_trunk) << ',' << num(b.bend_share);
+}
+
+std::string chi_steady_state_points_csv_columns()
+{
+    return "m_over_n,flat,chi,elevation,fitted_elevation,residual,is_trunk";
+}
+
+void write_chi_steady_state_points_csv_fields(std::ostream& out, const lsdtt_chi_steady_state_network& n,
+                                              std::size_t i)
+{
+    out << num(n.m_over_n) << ',' << n.flats[i] << ',' << num(n.chi[i]) << ',' << num(n.elevation[i]) << ','
+        << num(n.fitted_elevation[i]) << ',' << num(n.residual[i]) << ',' << (n.is_trunk[i] ? 1 : 0);
+}
+
+std::string chi_steady_state_misfit_bins_csv_columns()
+{
+    return "m_over_n,bin,chi_centre,n_nodes,mean_residual,n_trunk_nodes,mean_residual_trunk";
+}
+
+void write_chi_steady_state_misfit_bins_csv_fields(std::ostream& out, const lsdtt_chi_steady_state_network& n,
+                                                   std::size_t i)
+{
+    const auto& b = n.bins[i];
+    out << num(n.m_over_n) << ',' << b.bin << ',' << num(b.chi_centre) << ',' << b.n_nodes << ','
+        << num(b.mean_residual) << ',' << b.n_trunk_nodes << ',' << num(b.mean_residual_trunk);
 }
 
 void write_chi_steady_state_sweep_csv(

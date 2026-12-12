@@ -7515,6 +7515,14 @@ foreach(_cens_case network_seed33:cens_plain33 network_seed34:cens_plain34 seeds
         FIXTURES_SETUP cosmo_storage_ensemble_runs
         PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
 endforeach()
+# A sample off the DEM and one with no channel pixel in reach are each named in
+# a warning; the third sample is kept.
+add_test(NAME smoke_cosmo_storage_samples_left_out
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cens_left_out.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_samples_left_out PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED "cosmo_storage_coupling_prediction;cosmo_storage_ensemble_inputs"
+    PASS_REGULAR_EXPRESSION "WARNING: sample 2 .snap_failed.: threshold_not_found_in_search_window .threshold_contributing_pixels 20.. skipped.*WARNING: sample 3 .outside_dem.: the point is not on the DEM grid. skipped.*1 of 3 points snapped")
 add_test(NAME smoke_cosmo_storage_attribution
          COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cens_attr.param)
 lsdtt_set_tests_properties(smoke_cosmo_storage_attribution PROPERTIES
@@ -8796,6 +8804,8 @@ add_lsdtt_cli_smoke_test(
     --expect sbpts_sample_basins.fgb
     --expect sbpts_sample_basins_chi_steady_state.csv
     --expect sbpts_sample_basins_chi_steady_state_sweep.csv
+    --expect sbpts_sample_basins_chi_steady_state_points.csv
+    --expect sbpts_sample_basins_chi_steady_state_misfit_bins.csv
     --expect-file-contains "sbpts_sample_basins.csv:dataset,gauge_id,river,input_row,input_latitude,input_longitude,coordinate_decimals,snap_max_search_radius_m,snapped_latitude,snapped_longitude,snapping_method,snap_distance_m,outlet_flat,status,status_detail,reported_area_km2,dem_area_km2,area_ratio,area_check,nesting_group,nested_in,n_samples_inside,duplicate_outlet_of"
     --expect-file-contains "sbpts_sample_basins_nesting.csv:dataset,gauge_id,downstream_dataset,downstream_gauge_id,relation,duplicate_of,dem_area_km2,reported_area_km2,downstream_dem_area_km2,downstream_reported_area_km2,nesting_group"
     --expect-file-contains "sbpts_sample_basins_ksn_mn_0p450.csv:dataset,gauge_id,m_over_n,A_0,k_sn,n_reaches,n_reaches_qualifying,k_sn_reach_iqr_over_median,k_sn_chi_z_slope,chi_z_r_squared,k_sn_segment_median,k_sn_chi_weighted_mean"

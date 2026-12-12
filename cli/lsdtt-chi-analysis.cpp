@@ -574,7 +574,9 @@ int main(int argc, char* argv[])
     lsdtt::declare_lithology_map_parameters(string_default_map, help_map);
     help_map["lithology_fname"][2] =
         "Lithology map (in read_path) for k_sn by lithologic unit: a polygon vector file or a "
-        "categorical code raster. Empty (default) = off. Needs fit_chi_networks: true.";
+        "categorical code raster. Empty (default) = off. Needs fit_chi_networks: true, or "
+        "sample_points_fname: without the fits only the lithology columns of _sample_basins.csv are "
+        "written, not the k_sn tables.";
 
     lsdtt::declare_write_lithology_code_raster_parameter(bool_default_map, help_map);
     bool_default_map["write_lithology_code_raster"] = false;
@@ -725,7 +727,9 @@ int main(int argc, char* argv[])
         "channel_relief, mn_best, r2_linear_best, ksn_best, rmse_linear_best, nrmse_linear_best, "
         "mn_near_best_min, mn_near_best_max, n_mn_near_best, mn_at_sweep_edge, reference_m_over_n, "
         "r2_linear_at_reference_mn, r2_free_intercept_at_mn_best, max_abs_residual_over_relief, "
-        "mn_best_upper, r2_linear_best_upper, ksn_best_upper, mn_upper_at_sweep_edge) and "
+        "mn_best_upper, r2_linear_best_upper, ksn_best_upper, mn_upper_at_sweep_edge, misfit_bins, "
+        "durbin_watson, durbin_watson_trunk, bend_share; the last three describe the shape of the misfit, see "
+        "chi_steady_state_misfit_bins) and "
         "_sample_basins_chi_steady_state_sweep.csv (one row per ok sample per m/n). fit_chi_networks "
         "is not needed.",
         "Sample points", "param", "sample_points_fname"};
@@ -749,6 +753,28 @@ int main(int argc, char* argv[])
     help_map["chi_steady_state_reference_m_over_n"] = {"float","0.45",
         "m/n at which r2_linear_at_reference_mn is also reported.",
         "Computed with one extra chi extraction when it is not among the m/n tested. Must be > 0.",
+        "Sample points", "param", "write_sample_basin_chi_steady_state_tables"};
+
+    int_default_map["chi_steady_state_misfit_bins"] = 20;
+    help_map["chi_steady_state_misfit_bins"] = {"int","20",
+        "Equal chi bins over which the misfit from the straight line is averaged, to tell a bent profile "
+        "from a lumpy one.",
+        "At mn_best. durbin_watson is the Durbin-Watson statistic of the bin averages in order of chi: low "
+        "when the misfit changes smoothly (a bend), higher when it goes up and down (lumps); "
+        "durbin_watson_trunk is the same for the trunk alone. bend_share (0 to 1) is the fraction of the "
+        "misfit variance that the whole network shares at the same chi. The statistics depend on the number "
+        "of bins, so compare basins at one value. No threshold is applied. Must be >= 3.",
+        "Sample points", "param", "write_sample_basin_chi_steady_state_tables"};
+
+    bool_default_map["write_sample_basin_chi_steady_state_points"] = false;
+    help_map["write_sample_basin_chi_steady_state_points"] = {"bool","false",
+        "Write the chi-elevation points behind the steady-state score, for plotting.",
+        "Outputs at each sample's mn_best: <write_fname>_sample_basins_chi_steady_state_points.csv (one row "
+        "per channel node: id columns, A_0, m_over_n, flat, chi, elevation, fitted_elevation, residual, "
+        "is_trunk) and _sample_basins_chi_steady_state_misfit_bins.csv (one row per occupied chi bin: id "
+        "columns, A_0, m_over_n, bin, chi_centre, n_nodes, mean_residual, n_trunk_nodes, "
+        "mean_residual_trunk). The points file has one row per channel pixel of every basin, so it is "
+        "large for many basins. The lsdviz3-chi-linearity command of lsdviztools3 draws both.",
         "Sample points", "param", "write_sample_basin_chi_steady_state_tables"};
 
     bool_default_map["write_chi_fit_segment_lines"] = false;
@@ -907,10 +933,12 @@ int main(int argc, char* argv[])
     }
 
     const bool lithology_on = !sf["lithology_fname"].empty();
-    if (lithology_on && !bf["fit_chi_networks"])
+    // The sample-basin table takes its dominant lithology from the map alone.
+    if (lithology_on && !bf["fit_chi_networks"] && sf["sample_points_fname"].empty())
     {
         std::cerr << "FATAL: lithology_fname needs fit_chi_networks: true (k_sn by lithology is "
-                     "computed from the fitted chi networks).\n";
+                     "computed from the fitted chi networks) or sample_points_fname (the dominant "
+                     "lithology of each sample basin).\n";
         return 1;
     }
     if (lithology_on && ifs["lithology_ksn_histogram_n_bins"] < 1)
@@ -1068,6 +1096,10 @@ int main(int argc, char* argv[])
                     throw std::invalid_argument("chi_steady_state_near_best_r2_tolerance must be >= 0");
                 if (!(ss_opts.reference_m_over_n > 0.0))
                     throw std::invalid_argument("chi_steady_state_reference_m_over_n must be > 0");
+                ss_opts.misfit_bins = ifs["chi_steady_state_misfit_bins"];
+                if (ss_opts.misfit_bins < 3)
+                    throw std::invalid_argument("chi_steady_state_misfit_bins must be >= 3");
+                ss_opts.keep_network_points = bf["write_sample_basin_chi_steady_state_points"];
                 lsdtt::validate_chi_steady_state_options(ss_opts);
             }
         }
@@ -2893,6 +2925,18 @@ int main(int argc, char* argv[])
             lsdtt::write_sample_basins_chi_steady_state_sweep_csv(f_w, sp_samples, sp_basins, ss,
                                                                  sp_read.id_columns, ss_opts.A_0);
             std::cout << "  Wrote " << f_w << "\n";
+            if (ss_opts.keep_network_points)
+            {
+                const std::string f_p = pp.make_output_path("_sample_basins_chi_steady_state_points", ".csv");
+                lsdtt::write_sample_basins_chi_steady_state_points_csv(f_p, sp_samples, sp_basins, ss,
+                                                                       sp_read.id_columns, ss_opts.A_0);
+                std::cout << "  Wrote " << f_p << "\n";
+                const std::string f_m =
+                    pp.make_output_path("_sample_basins_chi_steady_state_misfit_bins", ".csv");
+                lsdtt::write_sample_basins_chi_steady_state_misfit_bins_csv(f_m, sp_samples, sp_basins, ss,
+                                                                            sp_read.id_columns, ss_opts.A_0);
+                std::cout << "  Wrote " << f_m << "\n";
+            }
         }
         catch (const std::exception& e)
         {

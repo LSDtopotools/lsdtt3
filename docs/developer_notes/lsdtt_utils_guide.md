@@ -141,7 +141,7 @@ long-standing core modules in detail; the rest are summarised in the table.
 | `lsdtt_polygon_geometry` | Header-only planar polygon geometry |
 | `lsdtt_random` | Fully specified random numbers (splitmix64) |
 | `lsdtt_raster_geometry` | Header-only raster geometry from metadata alone |
-| `lsdtt_regression` | Linear, orthogonal and polynomial regression for valid paired samples |
+| `lsdtt_regression` | Linear, orthogonal and polynomial regression for valid paired samples; the Durbin-Watson statistic of an ordered residual series |
 | `lsdtt_signal1d` | 1-D profile signal processing: moving average, LOWESS, derivative |
 | `lsdtt_splines` | Parametric spline fitting for valid ordered planar data |
 | `lsdtt_statistical_tests` | Nonparametric two-sample tests and distribution distances |

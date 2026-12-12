@@ -274,6 +274,20 @@ lsdtt_origin_regression_result compute_linear_regression_through_origin(
 );
 
 // -----------------------------------------------------------------------------
+// Durbin-Watson statistic of an ORDERED residual series (Durbin & Watson 1950)
+//
+//   d = sum_{i>=1} (r_i - r_{i-1})^2 / sum_i r_i^2
+//
+// 0 to 4: about 2 when consecutive residuals are unrelated, towards 0 when they
+// change slowly along the series, towards 4 when they alternate in sign. The
+// residuals are used as given (not centred here). NaN for fewer than 2 values
+// or when every residual is 0. No significance level is given: the published
+// bounds assume the residuals of an ordinary least-squares fit to independent
+// observations.
+// -----------------------------------------------------------------------------
+[[nodiscard]] double compute_durbin_watson(const std::vector<double>& residuals);
+
+// -----------------------------------------------------------------------------
 // Core double-precision vector API
 // -----------------------------------------------------------------------------
 
