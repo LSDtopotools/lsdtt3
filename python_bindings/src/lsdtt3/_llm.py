@@ -400,12 +400,16 @@ def _search(query: str, namespace: Mapping[str, object], limit: int = 12) -> str
     ``run_low_concavity_detection`` matches the routine that documents it.
     Ranking, best first: the entry's own name is exactly the query words
     (``fill pits`` finds ``fill_pits``, ``basins`` finds ``FlowInfo.basins``);
+    the docstring contains a query with underscores verbatim (a CLI parameter
+    name, so the routine documenting it beats one that only shares its words);
     more distinct query words matched; more matched in the entry's own name
     (a method's name, not its class's); more matched in the first docstring
     line; fewer extra words in the name; then alphabetical. Experimental
     entries are marked.
     """
     words = {_stem(word) for word in _words(query)}
+    phrase = query.strip()
+    phrase = phrase if "_" in phrase and " " not in phrase else ""
     scored = []
     for name, name_words, summary, doc in _search_entries(namespace):
         name_set = {_stem(word) for word in name_words}
@@ -415,7 +419,8 @@ def _search(query: str, namespace: Mapping[str, object], limit: int = 12) -> str
         if not matched:
             continue
         exact = name_set == words
-        scored.append((-exact, -len(matched), -len(words & name_set),
+        verbatim = bool(phrase) and phrase in doc
+        scored.append((-exact, -verbatim, -len(matched), -len(words & name_set),
                        -len(words & summary_set), len(name_set - words), name.lower(),
                        name, summary))
     if not scored:
