@@ -808,6 +808,7 @@ lsdtt_evidence(unit_cosmo_units unit characterisation exact_solution)   # locked
 lsdtt_evidence(unit_cosmo_ratio unit characterisation property)
 lsdtt_evidence(unit_cosmo_lsdn_grid_lookup unit characterisation)       # old bilinear_regular verbatim
 lsdtt_evidence(unit_cosmo_raster_axis_order unit metamorphic)
+lsdtt_evidence(unit_cosmo_inversion_determinism unit metamorphic)   # thread count
 lsdtt_evidence(unit_cosmo_storage_detectability unit metamorphic exact_solution property negative)
 lsdtt_evidence(unit_cosmo_storage_stratigraphy unit exact_solution property metamorphic negative)
 lsdtt_evidence(unit_cosmo_storage_network unit metamorphic property)

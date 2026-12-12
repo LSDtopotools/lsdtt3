@@ -7220,6 +7220,15 @@ add_test(NAME unit_cosmo_raster_axis_order COMMAND lsdtt-test-cosmo-raster-axis-
 lsdtt_set_tests_properties(unit_cosmo_raster_axis_order PROPERTIES
     LABELS "cosmo")
 
+# The basin erosion-rate inversion is bit-identical from call to call and at
+# any OpenMP thread count (its basin sums used to be OpenMP reductions, whose
+# thread partials are added in finishing order).
+add_executable(lsdtt-test-cosmo-inversion-determinism cpp/test_cosmo_inversion_determinism.cpp)
+target_link_libraries(lsdtt-test-cosmo-inversion-determinism PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_inversion_determinism COMMAND lsdtt-test-cosmo-inversion-determinism)
+lsdtt_set_tests_properties(unit_cosmo_inversion_determinism PROPERTIES
+    LABELS "cosmo")
+
 # Cosmogenic sand-storage tracer, Stage 0 (detectability): the per-pathway
 # closed forms equal lsdtt_crn_particle for every non-emulator muon scheme, the
 # inversion round-trips, the two-isotope island lines meet at saturation, and

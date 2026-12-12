@@ -109,8 +109,8 @@ def test_basin_inversion_snaps_from_the_own_pixel_in_metres():
             flow, samples, production, channel_threshold_pixels=2, snap_radius_pixels=2,
         )
     assert pixels.loc[0, "outlet_flat"] == metres.loc[0, "outlet_flat"]
-    # Not bit-for-bit: repeated identical inversions differ in the last bit.
-    assert pixels.loc[0, "erosion_rate_g_cm2_yr"] == pytest.approx(metres.loc[0, "erosion_rate_g_cm2_yr"], rel=1e-12)
+    # Bit-for-bit: the basin sums are taken in a fixed order, whatever the threads.
+    assert pixels.loc[0, "erosion_rate_g_cm2_yr"] == metres.loc[0, "erosion_rate_g_cm2_yr"]
     with pytest.raises(ValueError, match="sample_basin_snapping_method"):
         lsdtt3.crn_invert_basin_erosion(flow, samples, production, snapping_method="nearest")
 
