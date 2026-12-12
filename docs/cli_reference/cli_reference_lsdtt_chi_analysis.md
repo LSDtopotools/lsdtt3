@@ -77,6 +77,7 @@ Steps are gated by booleans and run in this order:
 ## Basin outlet input
 
 If `basin_outlet_fname` is `NULL` the largest basin in the DEM is used automatically.
+The snapping methods are compared in [From points to basins](../design_and_algorithms/points_to_basins.md).
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -595,23 +596,27 @@ stops naming the first row that disagrees.
 
 ### Snapping, basins and nesting
 
+The `sample_basin_*` parameters control this step, here and for `sample_points_fname`.
+[From points to basins](../design_and_algorithms/points_to_basins.md) explains them, the sample
+statuses, and which older `erosion_rate_*` names they replace.
+
 Each sample is snapped to a channel cell (at least `threshold_contributing_pixels`)
-within `erosion_rate_snap_max_distance_metres` (rounded up to whole pixels). With a
+within `sample_basin_snap_max_search_radius_metres` (rounded up to whole pixels). With a
 reported area, `reported_area` snapping takes the nearest channel cell whose drainage
-area is within `erosion_rate_area_mismatch_tolerance` of it (a ratio, default 1.25),
+area is within `sample_basin_area_mismatch_tolerance` of it (a ratio, default 1.25),
 otherwise the cell closest in area. Without one it falls back to the nearest channel
 cell, and the run says that mis-snapping onto a neighbouring channel cannot then be
 detected. `expanding_square`, `downstream`, `largest_area` and `none` are also accepted.
 
 The basin of each snapped outlet must be complete (it may not reach the DEM edge or
 nodata). The DEM area is compared with the reported area; a ratio outside 1/tol..tol
-is `area_mismatch`, and the sample is excluded (`erosion_rate_area_mismatch_action:
+is `area_mismatch`, and the sample is excluded (`sample_basin_area_mismatch_action:
 exclude`) or kept and flagged (`flag`).
 
 A sample whose outlet lies upslope of another sample's outlet is nested in it;
 samples on one outlet are duplicates. Nesting groups are the connected components of
 these relations. They are the bootstrap clusters, and the number of groups is the
-effective number of independent basins. `erosion_rate_nested_basins` keeps all
+effective number of independent basins. `sample_basin_nesting_policy` keeps all
 samples (`keep`), only those nested in no other (`outermost`), or only those holding
 no other (`innermost`).
 
@@ -621,7 +626,7 @@ Each basin is extracted and fitted on its own chi network (the m/n and A0 of the
 `fit_critical_divergence_metres`), with no `n_largest_basins` or `min_channel_pixels`
 filter. Its k_sn is the median `k_sn_ols` of its qualifying reaches, where reaches end
 only at confluences, sources and the outlet: the value does not depend on a lithology
-map. A reach qualifies with at least `erosion_rate_min_reach_pixels` nodes. A basin
+map. A reach qualifies with at least `sample_basin_min_reach_pixels` nodes. A basin
 needs `erosion_rate_min_reaches_per_basin` qualifying reaches (default 5); fewer gives
 `too_few_reaches`. The 95 % interval is a percentile bootstrap of the reach median,
 and sigma_ln_k = (ln high - ln low) / 3.92. The chi-z slope through the origin (with
@@ -851,7 +856,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `basin_outlet_fname` | `string` | `NULL` | `param` | - | File of requested basin outlet points (CSV, FlatGeobuf or GeoPackage). | Format is auto-detected from the file extension: *.csv is read as a text file with latitude and longitude columns (WGS84 / EPSG:4326 decimal degrees); *.fgb or *.gpkg is read as a point vector layer in its own CRS, which is then transformed to the raster CRS. For CSV inputs the file must contain columns named exactly 'latitude' and 'longitude'. For vector inputs all features must be point geometry. If NULL (default), the largest basin outlet in the DEM is used. |
-| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | How outlet points are snapped onto the channel network. | Allowed values: none, expanding_square, downstream, largest_area. none: use the mapped raster pixel directly. expanding_square: search outward ring-by-ring until a pixel reaching basin_outlet_contributing_pixels_threshold is found. downstream: follow the D8 receiver chain until a qualifying pixel is found. largest_area: take the pixel with the most contributing pixels in the square of half-width basin_outlet_snap_max_search_radius_pixels, if it reaches basin_outlet_contributing_pixels_threshold (a large radius can jump onto a bigger neighbouring river). |
+| `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | How outlet points are snapped onto the channel network. | Allowed values: none, expanding_square, downstream, largest_area. none: use the mapped raster pixel directly. expanding_square: search outward ring-by-ring until a pixel reaching basin_outlet_contributing_pixels_threshold is found. downstream: follow the D8 receiver chain until a qualifying pixel is found. largest_area: take the pixel with the most contributing pixels in the square of half-width basin_outlet_snap_max_search_radius_pixels, if it reaches basin_outlet_contributing_pixels_threshold (a large radius can jump onto a bigger neighbouring river). Choosing a method, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
 | `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | - | Contributing-pixel threshold a pixel must reach (&gt;=) to accept an outlet. | This is the total number of upslope contributing pixels from the flow-routing object, not the number of direct donors to a pixel. Used only when basin_outlet_snapping_method is not none. It is a separate quantity from threshold_contributing_pixels, which sets where the channel network begins. |
 | `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | - | Minimum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square. 0 means the mapped input pixel is tested first. |
 | `basin_outlet_snap_max_search_radius_pixels` | `int` | `25` | `param` | - | Maximum expanding-square snapping search radius in pixels. | Used only when basin_outlet_snapping_method is expanding_square or largest_area. For expanding_square the search stops at the first radius containing one or more qualifying pixels; for largest_area it is the half-width of the square searched. |
@@ -1026,7 +1031,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `sample_basin_snapping_method` | `string` | `reported_area` | `param` | - | How a sample point is snapped to the channel network: reported_area, expanding_square, downstream, largest_area or none. | The search starts at the sample's own pixel. reported_area takes the nearest channel cell whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's reported area, else the cell closest in area; without a reported area (always the case for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area takes the cell with the most contributing pixels within the search radius. In lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a warning). |
+| `sample_basin_snapping_method` | `string` | `reported_area` | `param` | - | How a sample point is snapped to the channel network: reported_area, expanding_square, downstream, largest_area or none. | The search starts at the sample's own pixel. reported_area takes the nearest channel cell whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's reported area, else the cell closest in area; without a reported area (always the case for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area takes the cell with the most contributing pixels within the search radius. In lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a warning). Choosing a method, the sample statuses, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
 | `sample_basin_snap_max_search_radius_metres` | `float` | `300` | `param` | - | Search radius for snapping a sample, in metres. | Converted to pixels with the cell size and rounded up, so a parameter file stays valid across resolutions. In lsdtt-chi-analysis it replaces erosion_rate_snap_max_distance_metres (still accepted, with a warning). |
 | `sample_basin_area_mismatch_tolerance` | `float` | `1.25` | `param` | - | Ratio tolerance (&gt; 1) between the DEM drainage area and the reported area. | A basin with A_dem / A_reported outside [1/tol, tol] has area_check mismatch. Also the matching tolerance of reported_area snapping. Replaces erosion_rate_area_mismatch_tolerance (still accepted, with a warning). |
 | `sample_basin_area_mismatch_action` | `string` | `exclude` | `param` | - | What a basin with an area mismatch does: exclude (status area_mismatch, kept out of the nesting and of every fit) or flag (kept, area_check mismatch). | Replaces erosion_rate_area_mismatch_action (still accepted, with a warning). |

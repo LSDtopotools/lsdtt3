@@ -93,6 +93,7 @@ nav:
     - Channel-link bearing statistics: design_and_algorithms/channel_bearing_statistics.md
     - Spectral analysis: design_and_algorithms/spectral_analysis.md
     - Analysing along a feature (oblique frames): design_and_algorithms/oblique_frames.md
+    - From points to basins: design_and_algorithms/points_to_basins.md
     - Field points on the channel network: design_and_algorithms/channel_points.md
     - Slope-area and low-concavity reaches: design_and_algorithms/slope_area_and_low_concavity.md
     - Slope stability: design_and_algorithms/slope_stability.md

@@ -279,7 +279,9 @@ is not offered.
 | `sample_longitude_column` | string | `longitude` | Longitude column in `sample_points_fname` (EPSG:4326 degrees). |
 | `n_realisations` | int | `50` | Number of realisations for ensemble mode. |
 | `ensemble_seed_stride` | int | `7919` | Seed increment between realisations (`random_seed + i*stride`). |
-| `sample_snap_max_search_radius_pixels` | int | `25` | Maximum snap radius when mapping sample points to threshold channels. |
+| `sample_basin_snapping_method` | string | `reported_area` | How a sample is snapped. These samples have no reported area, so the default is the same as `expanding_square`: the nearest channel pixel. Also `downstream`, `largest_area`, `none`. |
+| `sample_basin_snap_max_search_radius_metres` | float | `300` | Search radius (m), rounded up to whole pixels. Replaces `sample_snap_max_search_radius_pixels`, which still works, with a warning. |
+| `sample_basin_keep_incomplete` | bool | `false` | Keep a sample whose basin touches the DEM edge or nodata. By default it is left out. |
 | `nuclide` | string | `Be10` | `Be10`, `Al26` or `C14`. |
 | `muon_scheme` | string | `BraucherBorchers` | Muon production scheme. |
 | `scaling_scheme` | string | `uniform` | Production scaling path for CRN coupling: `uniform`, `stone`, or `lsdn`. `uniform` keeps the legacy scalar path (`production_scaling` and `total_shielding`). `stone`/`lsdn` build a per-pixel `CosmoSite` from the DEM. |
@@ -295,6 +297,11 @@ is not offered.
 | `rock_density_kg_m3` | float | `2650` | Density of the **eroding bedrock column**. |
 | `scar_density_kg_m3` | float | `-1` | Density of the material a landslide **excavates**. The negative sentinel deliberately inherits the active `area_volume_preset`; prediction from an already-generated excavation raster instead defaults explicitly to 1500 kg/m3. |
 | `crn_report_time_yr` | float | `0` | Time at which concentrations are reported, on the same clock as event times. |
+
+In `_LS_SAMPLE_EFFECT.csv`, `snap_status` is `ok`, `outside_dem`, `snap_failed`,
+`incomplete_basin` or `duplicate_of:<name>`, and `status_detail` gives the reason. The
+run stops if no sample can be used. See
+[From points to basins](../design_and_algorithms/points_to_basins.md).
 
 `cronusEmulatorSt` and `cronusEmulatorLSDn` are intentionally rejected in this
 tool's landslide CRN path. The lower-level step-change/transient kernels used
@@ -578,7 +585,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
 | `sample_basin_keep_incomplete` | `bool` | `false` | `param` | - | Keep (and invert) a sample whose basin reaches an open DEM edge or nodata. | By default such a basin is incomplete: part of its catchment is outside the DEM, so its concentration cannot be compared with the basin the DEM gives, and the sample is reported as incomplete_basin and not used. Set true only when the DEM is the whole world of the problem, as for a synthetic landscape whose samples sit at the DEM outlet on the edge. |
-| `sample_basin_snapping_method` | `string` | `reported_area` | `param` | - | How a sample point is snapped to the channel network: reported_area, expanding_square, downstream, largest_area or none. | The search starts at the sample's own pixel. reported_area takes the nearest channel cell whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's reported area, else the cell closest in area; without a reported area (always the case for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area takes the cell with the most contributing pixels within the search radius. In lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a warning). |
+| `sample_basin_snapping_method` | `string` | `reported_area` | `param` | - | How a sample point is snapped to the channel network: reported_area, expanding_square, downstream, largest_area or none. | The search starts at the sample's own pixel. reported_area takes the nearest channel cell whose drainage area is within sample_basin_area_mismatch_tolerance of the sample's reported area, else the cell closest in area; without a reported area (always the case for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area takes the cell with the most contributing pixels within the search radius. In lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a warning). Choosing a method, the sample statuses, and complete basins: https://lsdtopotools.github.io/lsdtt3/design_and_algorithms/points_to_basins.html |
 | `sample_basin_snap_max_search_radius_metres` | `float` | `300` | `param` | - | Search radius for snapping a sample, in metres. | Converted to pixels with the cell size and rounded up, so a parameter file stays valid across resolutions. In lsdtt-chi-analysis it replaces erosion_rate_snap_max_distance_metres (still accepted, with a warning). |
 | `sample_snap_max_search_radius_pixels` | `int` | `-1` | `param` | - | Deprecated: use sample_basin_snap_max_search_radius_metres. The sample snap radius in pixels; -1 = not set. | When set (&gt;= 0) it is used as it is in place of the radius in metres, with a warning. Kept so existing parameter files give the same snaps. |
 

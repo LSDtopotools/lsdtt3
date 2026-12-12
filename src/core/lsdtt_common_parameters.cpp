@@ -12,6 +12,7 @@
 // name and default declared here.
 
 #include "lsdtt_common_parameters.hpp"
+#include "lsdtt_param_parser.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -24,6 +25,13 @@ namespace lsdtt
 
 namespace
 {
+
+// The page that compares the snapping methods and explains the sample
+// statuses and basin completeness (docs/design_and_algorithms).
+std::string points_to_basins_url()
+{
+    return lsdtt3_documentation_url() + "design_and_algorithms/points_to_basins.html";
+}
 
 // Group label for the help entry. Prefixed groups get their own section so a
 // CLI declaring the same group twice does not collapse into one heading.
@@ -1069,7 +1077,8 @@ void declare_basin_outlet_parameters(
         "largest_area: take the pixel with the most contributing pixels in the "
         "square of half-width basin_outlet_snap_max_search_radius_pixels, if it "
         "reaches basin_outlet_contributing_pixels_threshold (a large radius can "
-        "jump onto a bigger neighbouring river).",
+        "jump onto a bigger neighbouring river). "
+        "Choosing a method, and complete basins: " + points_to_basins_url(),
         group, "param", ""};
 
     const std::string k_basin_outlet_contributing_pixels_threshold =
@@ -2281,7 +2290,8 @@ void declare_sample_basin_snap_parameters(std::map<std::string, float>&       fl
         "for cosmogenic samples) it is expanding_square, the nearest channel cell. largest_area "
         "takes the cell with the most contributing pixels within the search radius. In "
         "lsdtt-chi-analysis it replaces erosion_rate_snapping_method (still accepted, with a "
-        "warning).",
+        "warning). Choosing a method, the sample statuses, and complete basins: "
+            + points_to_basins_url(),
         group, "param", ""};
     const std::string k_radius = prefixed_parameter_key(prefix, "sample_basin_snap_max_search_radius_metres");
     float_default_map[k_radius] = 300.0f;

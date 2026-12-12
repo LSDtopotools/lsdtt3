@@ -18,6 +18,8 @@ starts at the sample's own pixel. A sample whose basin reaches the grid edge or
 nodata gets `crn_status` `incomplete_basin` and is not inverted, unless
 `keep_incomplete=True` (for a synthetic grid that is the whole problem).
 `crn_status_detail` says why a row failed.
+[From points to basins](../design_and_algorithms/points_to_basins.md) explains the
+methods and statuses.
 
 The runnable examples in `python_bindings/examples/` are a better starting
 point than a synthetic one-line call:

@@ -499,7 +499,9 @@ surface rate (its elevation, latitude and shielding).
 
 **Sample points** are a CSV with columns `sample_name,latitude,longitude`
 (WGS84). Each is snapped to the nearest channel pixel within
-`sample_snap_max_search_radius_pixels`.
+`sample_basin_snap_max_search_radius_metres` (300 m). A sample whose basin touches the
+DEM edge or nodata is left out unless `sample_basin_keep_incomplete: true`. See
+[From points to basins](points_to_basins.md).
 
 ### 5.3 Well-mixed stores
 

@@ -65,7 +65,8 @@ outlet_pixels = flow.snap_points(latitude=[37.94234], longitude=[15.79008],
 `method="downstream"` follows the D8 receivers until the contributing-pixel
 count reaches the threshold. The methods (`downstream`, `expanding_square`,
 `largest_area`) and their rules are those of the command-line programs'
-`basin_outlet_snapping_method`, and the same C++ routines do the work. The
+`basin_outlet_snapping_method`, and the same C++ routines do the work;
+[From points to basins](../design_and_algorithms/points_to_basins.md) compares them. The
 `python_binding_examples` notebook in lsdtt3_notebooks has a complete
 example.
 

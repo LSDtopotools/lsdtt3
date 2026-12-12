@@ -66,7 +66,8 @@ drainage divides.
 
 ## Choosing the basins
 
-Basin outlets come from `basin_outlet_fname`, or, if none is given, the tool
+Basin outlets come from `basin_outlet_fname` (snapped to the channel as explained in
+[From points to basins](points_to_basins.md)), or, if none is given, the tool
 detects the outlets of the drainage basins itself. A detected outlet that is
 not on the edge of the DEM drains to nodata inside it, such as a coastline with
 the sea masked. It is moved `n_pixels_move_outlet_upstream` pixels up its main
