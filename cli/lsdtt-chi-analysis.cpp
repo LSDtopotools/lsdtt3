@@ -67,6 +67,7 @@
 #include "../src/cpu/lsdtt_chi_network_analysis_cpu.hpp"
 #include "../src/cpu/lsdtt_erodibility_calibration_cpu.hpp"
 #include "../src/cpu/lsdtt_sample_basins_cpu.hpp"
+#include "../src/cpu/lsdtt_sample_basin_dams_cpu.hpp"
 #include "../src/cpu/lsdtt_chi_steady_state_cpu.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
 #include "../src/cpu/lsdtt_lithology_channel_stats_cpu.hpp"
@@ -691,6 +692,7 @@ int main(int argc, char* argv[])
     lsdtt::declare_sample_basin_parameters(int_default_map, float_default_map, string_default_map,
                                            help_map);
     lsdtt::declare_sample_points_input_parameters(bool_default_map, string_default_map, help_map);
+    lsdtt::declare_dams_input_parameters(float_default_map, string_default_map, help_map);
     help_map["sample_points_fname"][3] =
         "One row per sample: an outlet (e.g. a gauge) and optionally its reported drainage area "
         "in km^2; no erosion rate. Each sample is snapped to the channel network "
@@ -1043,6 +1045,14 @@ int main(int argc, char* argv[])
     const bool samples_on = !sf["sample_points_fname"].empty();
     lsdtt::lsdtt_sample_basin_options sb_opts;
     lsdtt::lsdtt_sample_points_input_options sp_in;
+    const bool dams_on = !sf["dams_fname"].empty();
+    if (dams_on && !samples_on)
+    {
+        std::cerr << "FATAL: dams_fname needs sample_points_fname: dams are measured per sample basin.\n";
+        return 1;
+    }
+    lsdtt::lsdtt_dams_input_options dams_in;
+    lsdtt::lsdtt_dam_matching_options dams_match;
     lsdtt::lsdtt_chi_steady_state_options ss_opts;   // m/n list set once tested_mn is known
     if (calibration_on || samples_on)
     {
@@ -1079,6 +1089,22 @@ int main(int argc, char* argv[])
                     throw std::invalid_argument("sample_points_id_columns is empty; give at least one column");
                 if (!std::filesystem::exists(sp_in.path))
                     throw std::invalid_argument("sample_points_fname does not exist: " + sp_in.path);
+                if (dams_on)
+                {
+                    dams_in.path = pp.add_read_path_if_needed(sf["dams_fname"]);
+                    dams_in.layer_name = sf["dams_layer_name"];
+                    dams_in.id_column = sf["dams_id_column"];
+                    dams_in.catchment_area_column = sf["dams_catchment_area_column"];
+                    dams_in.capacity_column = sf["dams_capacity_column"];
+                    dams_in.latitude_column = sf["dams_latitude_column"];
+                    dams_in.longitude_column = sf["dams_longitude_column"];
+                    dams_match.snap_max_distance_m = ff["dams_snap_max_search_radius_metres"];
+                    dams_match.area_ratio_tolerance = ff["dams_area_mismatch_tolerance"];
+                    dams_match.channel_threshold_pixels = sb_opts.channel_threshold_pixels;
+                    lsdtt::check_dam_matching_options(dams_match);
+                    if (!std::filesystem::exists(dams_in.path))
+                        throw std::invalid_argument("dams_fname does not exist: " + dams_in.path);
+                }
                 ss_opts.A_0 = static_cast<double>(ff["chi_A0"]);
                 ss_opts.upper_network_fraction =
                     static_cast<double>(ff["chi_steady_state_upper_network_fraction"]);
@@ -1417,12 +1443,14 @@ int main(int argc, char* argv[])
     }
     std::vector<lsdtt::lsdtt_basin_sample> sp_samples;
     lsdtt::lsdtt_sample_points_read_result sp_read;
+    lsdtt::lsdtt_dams_read_result dams_read;
     if (samples_on)
     {
         try
         {
             sp_read = lsdtt::read_sample_points(dem.get_meta(), sp_in);
             sp_samples = sp_read.samples;
+            if (dams_on) dams_read = lsdtt::read_dams(dem.get_meta(), dams_in);
         }
         catch (const std::exception& e)
         {
@@ -1726,6 +1754,7 @@ int main(int argc, char* argv[])
     // -------------------------------------------------------------------------
     lsdtt::lsdtt_sample_basins_result sp_basins;
     std::vector<float> sp_drainage_area;
+    std::vector<lsdtt::lsdtt_basin_dams> sp_dams;
     if (samples_on)
     {
         std::cout << "\n--- Sample basins ---\n";
@@ -1733,6 +1762,7 @@ int main(int argc, char* argv[])
         {
             sp_basins = lsdtt::delineate_sample_basins(*flow, sp_samples, sb_opts,
                                                        lithology_on ? &lith_units : nullptr);
+            if (dams_on) sp_dams = lsdtt::measure_sample_basin_dams(*flow, sp_basins, dams_read.dams, dams_match);
             if (bf["write_sample_basin_ksn_tables"])
                 sp_drainage_area = flow->get_drainage_area_raster().data;
             lsdtt::fill_sample_basin_lonlat(sp_basins, lsdtt::basin_sample_pointers(std::as_const(sp_samples)),
@@ -1769,12 +1799,30 @@ int main(int argc, char* argv[])
                   << "; excluded by sample_basin_nesting_policy (" << sb_opts.nested_policy << "): "
                   << sp_basins.n_nested_excluded << "\n"
                   << "  ok: " << lsdtt::count_basin_samples_with_status(sp_ptrs, "ok") << "\n";
+        if (dams_on)
+        {
+            const auto n_matched = std::count_if(dams_read.dams.begin(), dams_read.dams.end(),
+                                                 [](const lsdtt::lsdtt_dam& d) { return d.matched; });
+            const auto n_dammed = std::count_if(sp_dams.begin(), sp_dams.end(),
+                                                [](const lsdtt::lsdtt_basin_dams& d) { return !d.dams.empty(); });
+            std::cout << "Dams: " << dams_read.n_in_file << " read from " << dams_in.path << "\n"
+                      << "  on the DEM: " << dams_read.dams.size() << " (not standing, left out: "
+                      << dams_read.n_not_standing << "); matched to a channel: " << n_matched
+                      << "; basins with a dam: " << n_dammed << "\n";
+        }
         try
         {
             const std::string f_s = pp.make_output_path("_sample_basins", ".csv");
             lsdtt::write_sample_basins_csv(f_s, sp_samples, sp_basins, sp_read.id_columns,
-                                           sp_read.passthrough_columns, lithology_on ? &lith_units : nullptr);
+                                           sp_read.passthrough_columns, lithology_on ? &lith_units : nullptr,
+                                           dams_on ? &sp_dams : nullptr);
             std::cout << "  Wrote " << f_s << "\n";
+            if (dams_on)
+            {
+                const std::string f_d = pp.make_output_path("_sample_basins_dams", ".csv");
+                lsdtt::write_sample_basins_dams_csv(f_d, sp_samples, sp_dams, dams_read.dams, sp_read.id_columns);
+                std::cout << "  Wrote " << f_d << "\n";
+            }
             const std::string f_n = pp.make_output_path("_sample_basins_nesting", ".csv");
             lsdtt::write_sample_basins_nesting_csv(f_n, sp_samples, sp_basins, sp_read.id_columns);
             std::cout << "  Wrote " << f_n << "\n";

@@ -877,6 +877,14 @@ void declare_sample_points_input_parameters(std::map<std::string, bool>&        
                                             lsdtt_help_registry&                help_map,
                                             const std::string&                  prefix = "");
 
+// declare_dams_input_parameters (group "Dams"; lsdtt_sample_basin_dams_cpu):
+//   dams_fname, dams_layer_name, dams_id_column, dams_catchment_area_column,
+//   dams_capacity_column, dams_latitude_column, dams_longitude_column,
+//   dams_snap_max_search_radius_metres, dams_area_mismatch_tolerance.
+void declare_dams_input_parameters(std::map<std::string, float>&       float_default_map,
+                                   std::map<std::string, std::string>& string_default_map,
+                                   lsdtt_help_registry&                help_map);
+
 // declare_water_line_gap_bridging_parameters: the gates for bridging the gap
 //   between two facing dangling line ends (lsdtt_vector_line_repair_cpu):
 //   max_gap_length_metres, max_nonroad_gap_metres, max_facing_angle_degrees,

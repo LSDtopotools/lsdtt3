@@ -76,16 +76,22 @@ GB_CUTOFFS = {
     "max_bend_share": ("bend_share", "max"),
     "min_n_sources": ("n_sources", "min"),
 }
+# Cutoffs on the dams in the basin: {key: column of the basin table}. At or
+# above the cutoff the basin is rejected. Applied only with dams_fname.
+GB_DAM_CUTOFFS = {
+    "max_allowed_dam_capacity_mcm": "max_dam_capacity_mcm",
+    "max_allowed_dam_storage_mm": "dam_storage_mm",
+}
 GB_SWITCHES = ("exclude_mn_at_sweep_edge", "exclude_area_mismatch")
 
 
 def gb_criteria():
     """candidate_criteria, checked. A cutoff set to null is not applied."""
     criteria = dict(GB.get("candidate_criteria") or {})
-    unknown = sorted(set(criteria) - set(GB_CUTOFFS) - set(GB_SWITCHES))
+    unknown = sorted(set(criteria) - set(GB_CUTOFFS) - set(GB_DAM_CUTOFFS) - set(GB_SWITCHES))
     if unknown:
         raise ValueError(f"gauged_basins.candidate_criteria: unknown key(s) {', '.join(unknown)}; use "
-                         f"{', '.join([*GB_CUTOFFS, *GB_SWITCHES])}")
+                         f"{', '.join([*GB_CUTOFFS, *GB_DAM_CUTOFFS, *GB_SWITCHES])}")
     for key, value in criteria.items():
         is_switch = isinstance(value, bool)
         if value is not None and (is_switch != (key in GB_SWITCHES) or
@@ -96,11 +102,19 @@ def gb_criteria():
     return criteria
 
 
+def gb_dams():
+    """The dams file, or None when dams are not looked at."""
+    return gb_path(GB["dams_fname"]) if GB.get("dams_fname") else None
+
+
 def gb_failed_criteria(basin, score, criteria):
     """The criteria a point fails; a score that is missing fails its cutoff."""
+    # Dams first: they reject a basin whether or not it was scored. With no
+    # dam of known capacity the column is nan, which rejects nothing.
+    failed = [key for key, column in GB_DAM_CUTOFFS.items()
+              if criteria.get(key) is not None and column in basin and float(basin[column]) >= criteria[key]]
     if score is None or score["status"] != "ok":
-        return ["not_scored"]
-    failed = []
+        return [*failed, "not_scored"]
     for key, (column, side) in GB_CUTOFFS.items():
         cutoff = criteria.get(key)
         if cutoff is None:
@@ -136,6 +150,8 @@ def gb_chi_text(wc):
               "write_sample_basin_chi_steady_state_tables": True}
     if group["lithology"]:
         forced["lithology_fname"] = group["lithology"]
+    if gb_dams():
+        forced["dams_fname"] = gb_dams()
     user = merged_cli_parameters("gauged_basins.chi_analysis", GB.get("chi_analysis"))
     if gb_figures():
         user["write_sample_basin_chi_steady_state_points"] = True    # what the figures draw

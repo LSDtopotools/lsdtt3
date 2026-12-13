@@ -1060,6 +1060,20 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `chi_steady_state_misfit_bins` | `int` | `20` | `param` | `write_sample_basin_chi_steady_state_tables` | Equal chi bins over which the misfit from the straight line is averaged, to tell a bent profile from a lumpy one. | At mn_best. durbin_watson is the Durbin-Watson statistic of the bin averages in order of chi: low when the misfit changes smoothly (a bend), higher when it goes up and down (lumps); durbin_watson_trunk is the same for the trunk alone. bend_share (0 to 1) is the fraction of the misfit variance that the whole network shares at the same chi. The statistics depend on the number of bins, so compare basins at one value. No threshold is applied. Must be &gt;= 3. |
 | `write_sample_basin_chi_steady_state_points` | `bool` | `false` | `param` | `write_sample_basin_chi_steady_state_tables` | Write the chi-elevation points behind the steady-state score, for plotting. | Outputs at each sample's mn_best: &lt;write_fname&gt;_sample_basins_chi_steady_state_points.csv (one row per channel node: id columns, A_0, m_over_n, flat, chi, elevation, fitted_elevation, residual, is_trunk) and _sample_basins_chi_steady_state_misfit_bins.csv (one row per occupied chi bin: id columns, A_0, m_over_n, bin, chi_centre, n_nodes, mean_residual, n_trunk_nodes, mean_residual_trunk). The points file has one row per channel pixel of every basin, so it is large for many basins. The lsdviz3-chi-linearity command of lsdviztools3 draws both. |
 
+### Dams
+
+| Parameter | Type | Default | Role | Parent | Description | Guidance |
+|---|---|---|---|---|---|---|
+| `dams_fname` | `string` | - | `param` | `sample_points_fname` | Dam points, to measure the dams upstream of each sample (sample_points_fname). Empty = off. | Built for the barriers layer of the Global Dam Watch database v1.0 (doi:10.6084/m9.figshare.25988293), whose column names are the defaults; any point layer or CSV (EPSG:4326) with a catchment area and a capacity will do. Dams marked planned, under construction, removed, destroyed, replaced or subsumed (TIMELINE) are left out. Adds to &lt;write_fname&gt;_sample_basins.csv the number of dams, their storage as a depth over the basin, the largest dam and the part of the basin that drains through a dam, and writes &lt;write_fname&gt;_sample_basins_dams.csv, one row per dam per basin. No basin is excluded. |
+| `dams_layer_name` | `string` | - | `param` | `dams_fname` | Layer of a vector dams file. | Empty takes the only (or first) layer. Not used for CSV. |
+| `dams_id_column` | `string` | `GDW_ID` | `param` | `dams_fname` | Column that identifies a dam. | - |
+| `dams_catchment_area_column` | `string` | `CATCH_SKM` | `param` | `dams_fname` | Column holding the catchment area of each dam in km^2. | Used to move the dam onto the right channel. A value &lt;= 0 is missing. |
+| `dams_capacity_column` | `string` | `CAP_MCM` | `param` | `dams_fname` | Column holding the storage capacity of each dam in million m^3. | A value &lt;= 0 is missing: the dam is counted in n_dams_unknown_capacity and adds no storage. |
+| `dams_latitude_column` | `string` | `latitude` | `param` | `dams_fname` | CSV column holding the dam latitude. | WGS84 decimal degrees. Not used for vector input. |
+| `dams_longitude_column` | `string` | `longitude` | `param` | `dams_fname` | CSV column holding the dam longitude. | WGS84 decimal degrees. Not used for vector input. |
+| `dams_snap_max_search_radius_metres` | `float` | `1000.0` | `param` | `dams_fname` | How far (m) a dam may be moved to the channel with its catchment area. | Global Dam Watch points are on a grid of about 460 m. A dam with no such channel in reach stays where its point is and is counted in n_dams_unmatched. |
+| `dams_area_mismatch_tolerance` | `float` | `1.5` | `param` | `dams_fname` | Largest ratio between a dam's catchment area and the DEM drainage area of its channel pixel. | Must be &gt; 1. |
+
 ### Interior nodata
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |

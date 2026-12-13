@@ -514,6 +514,10 @@ int write_fixtures(const std::string& dir)
         << "t,0050," << centre(k_floor, 50) << ",4,mismatch\n"
         << "t,9999,0.5,0.5,1,elsewhere\n"
         << "t,0000," << centre(k_floor, 0) << "," << km2(floor_area_m2(0)) << ",edge\n";
+    std::ofstream dams(dir + "/sb_valley_dams.csv");
+    dams << "GDW_ID,latitude,longitude,CATCH_SKM,CAP_MCM,TIMELINE\n"
+         << "1," << centre(k_floor, 40) << ",4.2,0.42,\n"
+         << "2," << centre(k_floor, 45) << ",3.15,500,Planned\n";
     std::cout << "wrote the sample-basin CLI fixtures to " << dir << "\n";
     return 0;
 }

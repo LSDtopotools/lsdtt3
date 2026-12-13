@@ -75,6 +75,8 @@
 namespace lsdtt
 {
 
+struct lsdtt_basin_dams;   // lsdtt_sample_basin_dams_cpu.hpp
+
 // ---------------------------------------------------------------------------
 // Samples
 // ---------------------------------------------------------------------------
@@ -385,12 +387,17 @@ struct lsdtt_sample_basin_ksn                 // one per fitted outlet
 // duplicate_outlet_of and, with `units`, dominant_lith_code,
 // dominant_lith_name, dominant_area_fraction,
 // dominant_channel_length_fraction, unmapped_area_fraction. nested_in and
-// duplicate_outlet_of list sample labels separated by ";".
+// duplicate_outlet_of list sample labels separated by ";". With `dams` (one per
+// sample, measure_sample_basin_dams): n_dams, n_dams_unmatched,
+// n_dams_unknown_capacity, n_dams_unknown_year, dam_storage_mm,
+// max_dam_capacity_mcm, max_dam_dor_pc, dammed_area_fraction, first_dam_year,
+// last_dam_year; nan where the basin is incomplete or nothing is known.
 void write_sample_basins_csv(const std::string& path, const std::vector<lsdtt_basin_sample>& samples,
                              const lsdtt_sample_basins_result& basins,
                              const std::vector<std::string>& id_columns,
                              const std::vector<std::string>& passthrough_columns,
-                             const lsdtt_lithology_units_on_grid* units);
+                             const lsdtt_lithology_units_on_grid* units,
+                             const std::vector<lsdtt_basin_dams>* dams = nullptr);
 
 // <write_fname>_sample_basins_nesting.csv: one row per sample with a snapped
 // outlet. The next sample downstream is the enclosing sample (in nested_in)

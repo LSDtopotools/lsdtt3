@@ -8,6 +8,7 @@
 // See LICENSE file or https://www.gnu.org/licenses/agpl-3.0.html
 
 #include "lsdtt_sample_basins_cpu.hpp"
+#include "lsdtt_sample_basin_dams_cpu.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -796,8 +797,11 @@ void write_sample_basins_csv(const std::string& path, const std::vector<lsdtt_ba
                              const lsdtt_sample_basins_result& basins,
                              const std::vector<std::string>& id_columns,
                              const std::vector<std::string>& passthrough_columns,
-                             const lsdtt_lithology_units_on_grid* units)
+                             const lsdtt_lithology_units_on_grid* units,
+                             const std::vector<lsdtt_basin_dams>* dams)
 {
+    if (dams && dams->size() != samples.size())
+        throw std::invalid_argument("write_sample_basins_csv: the dams and the samples differ in size");
     std::ofstream out = sb_open_out(path);
     for (const auto& c : id_columns) out << sb_csv(c) << ",";
     for (const auto& c : passthrough_columns) out << sb_csv(c) << ",";
@@ -808,6 +812,9 @@ void write_sample_basins_csv(const std::string& path, const std::vector<lsdtt_ba
     if (units)
         out << ",dominant_lith_code,dominant_lith_name,dominant_area_fraction,"
                "dominant_channel_length_fraction,unmapped_area_fraction";
+    if (dams)
+        out << ",n_dams,n_dams_unmatched,n_dams_unknown_capacity,n_dams_unknown_year,dam_storage_mm,"
+               "max_dam_capacity_mcm,max_dam_dor_pc,dammed_area_fraction,first_dam_year,last_dam_year";
     out << "\n";
     for (std::size_t i = 0; i < samples.size(); ++i)
     {
@@ -830,8 +837,40 @@ void write_sample_basins_csv(const std::string& path, const std::vector<lsdtt_ba
                 << sb_csv(basins.has_lithology && b.complete ? sample_basin_unit_name(units, b.dominant_code) : "")
                 << "," << sb_num(b.dominant_area_fraction) << "," << sb_num(b.dominant_channel_length_fraction)
                 << "," << sb_num(b.unmapped_area_fraction);
+        if (dams)
+        {
+            const lsdtt_basin_dams& d = (*dams)[i];
+            const auto count = [&](std::size_t n) { return d.measured ? std::to_string(n) : std::string("nan"); };
+            const auto year = [](int y) { return y > 0 ? std::to_string(y) : std::string("nan"); };
+            out << "," << count(d.dams.size()) << "," << count(static_cast<std::size_t>(d.n_unmatched)) << ","
+                << count(static_cast<std::size_t>(d.n_unknown_capacity)) << ","
+                << count(static_cast<std::size_t>(d.n_unknown_year)) << "," << sb_num(d.storage_mm) << ","
+                << sb_num(d.max_capacity_mcm) << "," << sb_num(d.max_degree_of_regulation_pc) << ","
+                << sb_num(d.dammed_area_fraction) << "," << year(d.first_year) << "," << year(d.last_year);
+        }
         out << "\n";
     }
+}
+
+void write_sample_basins_dams_csv(const std::string& path, const std::vector<lsdtt_basin_sample>& samples,
+                                  const std::vector<lsdtt_basin_dams>& basin_dams,
+                                  const std::vector<lsdtt_dam>& dams, const std::vector<std::string>& id_columns)
+{
+    std::ofstream out = sb_open_out(path);
+    for (const auto& c : id_columns) out << sb_csv(c) << ",";
+    out << "dam_id,dam_position,snap_distance_m,dam_catchment_area_km2,dam_dem_area_km2,dam_capacity_mcm,"
+           "dam_degree_of_regulation_pc,dam_year\n";
+    for (std::size_t i = 0; i < samples.size(); ++i)
+        for (const int k : basin_dams[i].dams)
+        {
+            const lsdtt_dam& d = dams[static_cast<std::size_t>(k)];
+            for (std::size_t c = 0; c < id_columns.size(); ++c)
+                out << sb_csv(c < samples[i].id_values.size() ? samples[i].id_values[c] : std::string()) << ",";
+            out << sb_csv(d.sample_id) << "," << (d.matched ? "matched" : "by_position") << ","
+                << sb_num(d.snap_distance_m) << "," << sb_num(d.reported_area_m2 / 1e6) << ","
+                << sb_num(d.dem_area_m2 / 1e6) << "," << sb_num(d.capacity_mcm) << ","
+                << sb_num(d.degree_of_regulation_pc) << "," << (d.year > 0 ? std::to_string(d.year) : "nan") << "\n";
+        }
 }
 
 void write_sample_basins_nesting_csv(const std::string& path, const std::vector<lsdtt_basin_sample>& samples,

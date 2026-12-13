@@ -2429,6 +2429,50 @@ void declare_sample_points_input_parameters(std::map<std::string, bool>&        
 }
 
 
+void declare_dams_input_parameters(std::map<std::string, float>&       float_default_map,
+                                   std::map<std::string, std::string>& string_default_map,
+                                   lsdtt_help_registry&                help_map)
+{
+    const std::string group = "Dams";
+    auto str = [&](const char* key, const char* def, const char* text, const char* guidance, const char* depends) {
+        string_default_map[key] = def;
+        help_map[key] = {"string", def, text, guidance, group, "param", depends};
+    };
+    str("dams_fname", "",
+        "Dam points, to measure the dams upstream of each sample (sample_points_fname). Empty = off.",
+        "Built for the barriers layer of the Global Dam Watch database v1.0 "
+        "(doi:10.6084/m9.figshare.25988293), whose column names are the defaults; any point layer "
+        "or CSV (EPSG:4326) with a catchment area and a capacity will do. Dams marked planned, "
+        "under construction, removed, destroyed, replaced or subsumed (TIMELINE) are left out. "
+        "Adds to <write_fname>_sample_basins.csv the number of dams, their storage as a depth over "
+        "the basin, the largest dam and the part of the basin that drains through a dam, and writes "
+        "<write_fname>_sample_basins_dams.csv, one row per dam per basin. No basin is excluded.",
+        "sample_points_fname");
+    str("dams_layer_name", "", "Layer of a vector dams file.",
+        "Empty takes the only (or first) layer. Not used for CSV.", "dams_fname");
+    str("dams_id_column", "GDW_ID", "Column that identifies a dam.", "", "dams_fname");
+    str("dams_catchment_area_column", "CATCH_SKM", "Column holding the catchment area of each dam in km^2.",
+        "Used to move the dam onto the right channel. A value <= 0 is missing.", "dams_fname");
+    str("dams_capacity_column", "CAP_MCM", "Column holding the storage capacity of each dam in million m^3.",
+        "A value <= 0 is missing: the dam is counted in n_dams_unknown_capacity and adds no storage.",
+        "dams_fname");
+    str("dams_latitude_column", "latitude", "CSV column holding the dam latitude.",
+        "WGS84 decimal degrees. Not used for vector input.", "dams_fname");
+    str("dams_longitude_column", "longitude", "CSV column holding the dam longitude.",
+        "WGS84 decimal degrees. Not used for vector input.", "dams_fname");
+    float_default_map["dams_snap_max_search_radius_metres"] = 1000.0f;
+    help_map["dams_snap_max_search_radius_metres"] = {"float", "1000.0",
+        "How far (m) a dam may be moved to the channel with its catchment area.",
+        "Global Dam Watch points are on a grid of about 460 m. A dam with no such channel in reach "
+        "stays where its point is and is counted in n_dams_unmatched.",
+        group, "param", "dams_fname"};
+    float_default_map["dams_area_mismatch_tolerance"] = 1.5f;
+    help_map["dams_area_mismatch_tolerance"] = {"float", "1.5",
+        "Largest ratio between a dam's catchment area and the DEM drainage area of its channel pixel.",
+        "Must be > 1.", group, "param", "dams_fname"};
+}
+
+
 void declare_water_line_gap_bridging_parameters(std::map<std::string, float>& float_default_map,
                                                 std::map<std::string, bool>&  bool_default_map,
                                                 lsdtt_help_registry&          help_map,

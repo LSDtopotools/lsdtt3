@@ -439,6 +439,41 @@ draws as chi-elevation profiles with the misfit under them.
 
 ---
 
+## Dams upstream of each basin
+
+A reservoir changes the floods at a gauge downstream, and its flat surface shows up
+as a step in the chi profile. With `dams_fname` the tool measures the dams in
+the basin above each sample point (`sample_points_fname`). The default column names are
+those of the barriers layer of the
+[Global Dam Watch database v1.0](https://doi.org/10.6084/m9.figshare.25988293);
+any point layer or CSV with a catchment area and a capacity will do.
+
+Mapped dams are often a few hundred metres off the river, which near a divide or a
+confluence puts them in the wrong basin. Each dam is therefore moved to the nearest channel
+pixel, within `dams_snap_max_search_radius_metres`, whose drainage area is within a
+factor `dams_area_mismatch_tolerance` of the dam's own catchment area. A dam with no
+such channel stays where it is mapped and is counted in `n_dams_unmatched`. It is
+left out of any basin smaller than its own catchment.
+
+These columns are added to `<write_fname>_sample_basins.csv`:
+
+| Column | Meaning |
+|---|---|
+| `n_dams` | dams in the basin |
+| `n_dams_unmatched` | of them, dams placed by their mapped position |
+| `n_dams_unknown_capacity`, `n_dams_unknown_year` | of them, dams with no capacity or no year |
+| `dam_storage_mm` | known capacities added up, as a depth of water over the basin |
+| `max_dam_capacity_mcm` | capacity of the largest dam, in million m³ |
+| `max_dam_dor_pc` | largest degree of regulation (storage as a percentage of annual flow) |
+| `dammed_area_fraction` | part of the basin that drains through a matched dam; dams in series are counted once |
+| `first_dam_year`, `last_dam_year` | when the first and last dams of known age were built |
+
+`<write_fname>_sample_basins_dams.csv` lists every dam in every basin, to check
+these against. Basins that are cut off by the edge of the DEM are not measured. Dams that are
+planned, under construction, removed, destroyed, replaced or subsumed are left out.
+The tool excludes no basin: that is for you to decide. Many capacities in the Global Dam Watch
+database are statistical estimates, not reported values.
+
 ## References
 
 - Durbin, J., and Watson, G. S. (1950). Testing for serial correlation in

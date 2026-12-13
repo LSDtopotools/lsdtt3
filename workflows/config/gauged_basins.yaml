@@ -35,9 +35,14 @@ gauged_basins:
   groups_fname: "$GBS_GROUPS_TABLE"
   # only_groups: ["alps_0001"]      # run only these
 
+  # Dam points: the geodatabase of the Global Dam Watch database v1.0
+  # (doi:10.6084/m9.figshare.25988293, 57 MB zipped). $VARIABLES are expanded.
+  # null = dams are not looked at, and the two dam cutoffs below do nothing.
+  dams_fname: null                  # e.g. "$GDW_DATABASE"
+
   # lsdtt-chi-analysis parameters, written to its parameter file as they are.
   # The workflow sets read_path, read_fname, write_path, write_fname,
-  # sample_points_fname and lithology_fname itself.
+  # sample_points_fname, lithology_fname and dams_fname itself.
   chi_analysis:
     n_threads: 4
     raster_is_filled: false
@@ -75,6 +80,10 @@ gauged_basins:
     min_durbin_watson_trunk: 0.25    # the trunk on its own
     max_bend_share: 0.35             # must be below this: part of the misfit shared by the network
     min_n_sources: null              # fewest channel heads
+    # Large dams reject a basin whatever their age. Most capacities in the
+    # database are estimates; n_dams_unknown_capacity counts the dams with none.
+    max_allowed_dam_capacity_mcm: 100   # rejected from this size of one dam, million m3
+    max_allowed_dam_storage_mm: 50   # rejected from this storage of all dams, as a depth over the basin
     exclude_mn_at_sweep_edge: true   # the best m/n is the first or last one tried
     exclude_area_mismatch: true      # basin area differs from the reported area
 

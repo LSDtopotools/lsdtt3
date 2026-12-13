@@ -8781,6 +8781,15 @@ add_test(NAME unit_sample_basin_characterisation
                  "${LSDTT_TEST_DATA_DIR}")
 lsdtt_set_tests_properties(unit_sample_basin_characterisation PROPERTIES LABELS "chi;basin_stats;cosmo")
 
+# Dams upstream of sample basins: matching to the channel by catchment area,
+# storage depth, the dammed area counted once, dams that are not standing,
+# missing capacities, the reader and the tables, on the V and T valleys.
+add_executable(lsdtt-test-sample-basin-dams cpp/test_sample_basin_dams.cpp)
+target_link_libraries(lsdtt-test-sample-basin-dams PRIVATE lsdtt3_cpu)
+add_test(NAME unit_chi_sample_basin_dams
+         COMMAND lsdtt-test-sample-basin-dams "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basin_dams_work")
+lsdtt_set_tests_properties(unit_chi_sample_basin_dams PROPERTIES LABELS "chi")
+
 set(LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basins_cli_fixture")
 # Writes the V-valley DEM and its sample-points CSV for the lsdtt-chi-analysis
 # sample-basin tests.
@@ -8814,6 +8823,20 @@ add_lsdtt_cli_smoke_test(
 lsdtt_set_tests_properties(smoke_chi_analysis_sample_basins PROPERTIES
     FIXTURES_REQUIRED chi_sample_basins_cli
     FIXTURES_SETUP smoke_chi_analysis_sample_basins)
+
+# Dams: the rows of the dam table follow from the valley's construction.
+add_lsdtt_cli_smoke_test(
+    smoke_chi_analysis_sample_basin_dams
+    lsdtt-chi-analysis
+    chi_sample_basins_dams.param.in
+    sbdams_sample_basins_dams.csv
+    --read-path "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}"
+    --expect-file-contains "sbdams_sample_basins.csv:n_dams,n_dams_unmatched,n_dams_unknown_capacity,n_dams_unknown_year,dam_storage_mm,max_dam_capacity_mcm,max_dam_dor_pc,dammed_area_fraction,first_dam_year,last_dam_year"
+    --expect-file-contains "sbdams_sample_basins.csv:1,0,0,1,50,0.42,nan,0.5,nan,nan"
+    --expect-file-contains "sbdams_sample_basins_dams.csv:t,0020,1,matched"
+    --stdout-contains "on the DEM: 1 (not standing, left out: 1)")
+lsdtt_set_tests_properties(smoke_chi_analysis_sample_basin_dams PROPERTIES
+    FIXTURES_REQUIRED chi_sample_basins_cli)
 
 add_lsdtt_cli_smoke_test(
     failure_chi_analysis_sample_basins_missing_id
