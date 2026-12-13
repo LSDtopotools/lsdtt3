@@ -1003,8 +1003,42 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "is not on the channel network"
     --stderr-contains "Set basin_outlet_contributing_pixels_threshold to at least threshold_contributing_pixels."
     --stdout-contains "Selected basins: 4"
+    --expect-file-contains "bx_basin_outlet_snap.csv:point_id,original_x,original_y,original_is_longitude_latitude,x,y,point_status,input_row,input_col,snapping_method,outcome,snap_status,snapped_row,snapped_col,snapped_x,snapped_y,snap_distance_m,search_radius_pixels,downstream_steps,input_contributing_pixels,snapped_contributing_pixels"
+    --expect-file-contains "bx_basin_outlet_snap.csv:,downstream,snap_failed,outlet_reached_before_threshold,"
 )
 lsdtt_set_tests_properties(smoke_basin_extraction_outlets_off_network PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+# The outlet-file path of two CLIs that had no test feeding them points
+# (plan_sample_basin_consolidation S4): which basins / junctions the snapped
+# outlets select.
+add_lsdtt_cli_smoke_test(
+    smoke_ridgeline_outlets_expanding_square
+    lsdtt-ridgeline-analysis
+    ridgeline_outlets_expanding_square.param.in
+    rlo_paired_flowpaths_summary.csv
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Read 29 requested outlet points."
+    --stdout-contains "Basin filtering complete. 29 left."
+    --stdout-contains "Interfluvial divide detected between basin 36 and basin 83!"
+    --expect-file-contains "rlo_basin_outlet_snap.csv:,expanding_square,snapped,success,"
+    --expect-sha256 rlo_paired_flowpaths_summary.csv:3ddad5a0f818925f8b748bfd26ac4ccc9c3bc68f53fac0798f2c2432ed4885f0
+)
+lsdtt_set_tests_properties(smoke_ridgeline_outlets_expanding_square PROPERTIES
+    FIXTURES_REQUIRED basin_stats_fixture)
+
+add_lsdtt_cli_smoke_test(
+    smoke_channel_network_analysis_outlets_downstream
+    lsdtt-channel-network-analysis
+    channel_network_analysis_outlets_downstream.param.in
+    cnao_junction_angles.fgb
+    --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
+    --stdout-contains "Reading outlet file"
+    --stdout-contains "Complete-basin filter: kept 83 of 124 junctions."
+    --stdout-contains "Selected analysis junctions: 83"
+    --expect-file-contains "cnao_basin_outlet_snap.csv:,downstream,snapped,success,"
+)
+lsdtt_set_tests_properties(smoke_channel_network_analysis_outlets_downstream PROPERTIES
     FIXTURES_REQUIRED basin_stats_fixture)
 
 add_lsdtt_cli_smoke_test(
@@ -1380,7 +1414,11 @@ add_lsdtt_cli_smoke_test(
     basin_extraction_true_north.param.in
     tnbe_line_crossing_basins.csv
     --expect-file-contains "tnbe_line_crossing_basins.csv:outlet_to_com_bearing_deg"
-    --stdout-contains "(6 basins)"
+    # 6 channel crossings, 5 basins: the crossing at row 21 col 34 is a
+    # tributary that drains 3 cells into the trunk crossing at row 21 col 31,
+    # and line-crossing selection forces the nested filter on.
+    --stdout-contains "Channel crossings of the line (>= 30 contributing pixels): 6"
+    --stdout-contains "(5 basins)"
     --stdout-contains "${_tn_on}"
 )
 add_lsdtt_cli_smoke_test(
@@ -1746,6 +1784,8 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Outlet 2: row=50 col=30"
     --stdout-contains "Sub-basins         : 2"
     --expect-file-contains "hypesnapsq_hype_subbasins.csv:,45300,"
+    --expect-file-contains "hypesnapsq_basin_outlet_snap.csv:,expanding_square,snapped,success,16,21,"
+    --expect-file-contains "hypesnapsq_basin_outlet_snap.csv:,expanding_square,snapped,success,50,30,"
     --expect-file-not-contains "hypesnapsq_hype_discharge.csv:nan"
 )
 lsdtt_set_tests_properties(smoke_distributed_hydrology_hype_snap_square PROPERTIES
@@ -1946,7 +1986,8 @@ if(LSDTT_ENABLE_PYTHON_TESTS)
             --param-template "${LSDTT_TEST_PARAM_DIR}/basin_surface_metrics_expanding_square.param.in"
             --read-path "${LSDTT_BASIN_STATS_FIXTURE_DIR}/out"
             --work-dir "${CMAKE_CURRENT_BINARY_DIR}/smoke_basin_surface_metrics_expanding_square"
-            --expect bsm_square_outline_curvature_flips.csv)
+            --expect bsm_square_outline_curvature_flips.csv
+            --expect-file-contains "bsm_square_basin_outlet_snap.csv:,expanding_square,snapped,success,")
 else()
     lsdtt_mark_test_unregistered(python smoke_basin_surface_metrics_expanding_square)
 endif()
@@ -2575,7 +2616,7 @@ add_lsdtt_cli_smoke_test(
     --expect ad_modelled_log10_drainage_area.png
     --expect-raster-size ad_modelled_topography.tif:50x40
     --expect-sha256 ad_initial_topography.tif:abc51334ceca974a70a49068686ac00a1c3234dedcd8766e5604af3295b8f846
-    --expect-sha256 ad_modelled_topography.tif:5b5138f2d2940f7c5ffd97db522c1adbd791d116878fbf663e7de7c0fa6f5d44
+    --expect-sha256 ad_modelled_topography.tif:38be7bfe884010c097410686062377737b302864525204072fb3233547e9dc5a
 )
 lsdtt_set_tests_properties(smoke_advection_diffusion PROPERTIES
     FIXTURES_SETUP advection_diffusion_run)
@@ -2588,7 +2629,7 @@ add_lsdtt_cli_smoke_test(
     --read-path "${LSDTT_ADVECTION_DIFFUSION_RUN_DIR}"
     --stdout-contains "Resuming from intermediate output at iteration 20"
     --expect ../../smoke_advection_diffusion/out/ad_model_iteration_30.tif
-    --expect-sha256 ../../smoke_advection_diffusion/out/ad_model_iteration_40.tif:0f0a558abf5f9450faa536bb3073c963527d89a78093d397ed1f9a326bb2da94
+    --expect-sha256 ../../smoke_advection_diffusion/out/ad_model_iteration_40.tif:e2b0f14ab6bfa301c151c5a8f9d3a6791a55ea237e877d4fff5267e03f305b7d
 )
 lsdtt_set_tests_properties(smoke_advection_diffusion_resume PROPERTIES
     FIXTURES_REQUIRED advection_diffusion_run)
@@ -4436,6 +4477,7 @@ add_lsdtt_cli_smoke_test(
     --expect divmig_nocluster_divide_migration_metrics.csv
     --expect-vector-feature-min divmig_nocluster_divides.fgb:2
     --expect-vector-feature-min divmig_nocluster_channel_heads.fgb:69
+    --expect-file-contains "divmig_nocluster_basin_outlet_snap.csv:,none,not_snapped,"
     --expect-file-contains "divmig_nocluster_divide_migration_metrics.csv:head_id,outlet_id,unit_id,pair_id_nearest,head_x,head_y,head_elevation_m,chi,nearest_divide_x,nearest_divide_y,divide_elevation_m,distance_to_divide_m,relief_m,gradient_to_divide"
     --stdout-contains "mapped units     : 3"
     --stdout-contains "selected basins  : 3"
@@ -7178,6 +7220,15 @@ add_test(NAME unit_cosmo_raster_axis_order COMMAND lsdtt-test-cosmo-raster-axis-
 lsdtt_set_tests_properties(unit_cosmo_raster_axis_order PROPERTIES
     LABELS "cosmo")
 
+# The basin erosion-rate inversion is bit-identical from call to call and at
+# any OpenMP thread count (its basin sums used to be OpenMP reductions, whose
+# thread partials are added in finishing order).
+add_executable(lsdtt-test-cosmo-inversion-determinism cpp/test_cosmo_inversion_determinism.cpp)
+target_link_libraries(lsdtt-test-cosmo-inversion-determinism PRIVATE lsdtt3_cpu)
+add_test(NAME unit_cosmo_inversion_determinism COMMAND lsdtt-test-cosmo-inversion-determinism)
+lsdtt_set_tests_properties(unit_cosmo_inversion_determinism PROPERTIES
+    LABELS "cosmo")
+
 # Cosmogenic sand-storage tracer, Stage 0 (detectability): the per-pathway
 # closed forms equal lsdtt_crn_particle for every non-emulator muon scheme, the
 # inversion round-trips, the two-isotope island lines meet at saturation, and
@@ -7464,6 +7515,14 @@ foreach(_cens_case network_seed33:cens_plain33 network_seed34:cens_plain34 seeds
         FIXTURES_SETUP cosmo_storage_ensemble_runs
         PASS_REGULAR_EXPRESSION "lsdtt-cosmo-storage: done")
 endforeach()
+# A sample off the DEM and one with no channel pixel in reach are each named in
+# a warning; the third sample is kept.
+add_test(NAME smoke_cosmo_storage_samples_left_out
+         COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cens_left_out.param)
+lsdtt_set_tests_properties(smoke_cosmo_storage_samples_left_out PROPERTIES
+    LABELS "cli;cosmo"
+    FIXTURES_REQUIRED "cosmo_storage_coupling_prediction;cosmo_storage_ensemble_inputs"
+    PASS_REGULAR_EXPRESSION "WARNING: sample 2 .snap_failed.: threshold_not_found_in_search_window .threshold_contributing_pixels 20.. skipped.*WARNING: sample 3 .outside_dem.: the point is not on the DEM grid. skipped.*1 of 3 points snapped")
 add_test(NAME smoke_cosmo_storage_attribution
          COMMAND lsdtt-cosmo-storage "${LSDTT_COSMO_STORAGE_COUPLING_DIR}/" cens_attr.param)
 lsdtt_set_tests_properties(smoke_cosmo_storage_attribution PROPERTIES
@@ -8505,6 +8564,14 @@ target_link_libraries(lsdtt-test-chi-step-changes PRIVATE lsdtt3_cpu)
 add_test(NAME unit_chi_step_changes COMMAND lsdtt-test-chi-step-changes)
 lsdtt_set_tests_properties(unit_chi_step_changes PROPERTIES LABELS "chi")
 
+# Steady-state (single linear chi-z fit) metrics of sample basins over an m/n
+# sweep: synthetic steady-state network at a known m/n, a propagating
+# knickpoint, a two-lithology basin and a short network.
+add_executable(lsdtt-test-chi-steady-state cpp/test_chi_steady_state.cpp)
+target_link_libraries(lsdtt-test-chi-steady-state PRIVATE lsdtt3_cpu)
+add_test(NAME unit_chi_steady_state COMMAND lsdtt-test-chi-steady-state)
+lsdtt_set_tests_properties(unit_chi_steady_state PROPERTIES LABELS "chi")
+
 # Erodibility calibration from basin erosion rates: the York regression
 # (Pearson's data with York's weights), the erosion-rate sample reader and its
 # units, the K formula and property-table seams shared with relative K, the
@@ -8688,6 +8755,150 @@ foreach(_f "no_units;erosion_rate_units must be one of"
     lsdtt_set_tests_properties(failure_chi_analysis_erodibility_calibration_${_name} PROPERTIES
         FIXTURES_REQUIRED chi_erodibility_calibration_cli)
 endforeach()
+
+# Sample basins (lsdtt_sample_basins_cpu): snapping, too_small_for_dem, the
+# per-sample snap radius from coordinate precision, the area check, nesting and
+# the next sample downstream, lithologic composition, the sample-points reader
+# and the writers, on a V valley whose areas follow from its construction.
+add_executable(lsdtt-test-sample-basins cpp/test_sample_basins.cpp)
+target_link_libraries(lsdtt-test-sample-basins PRIVATE lsdtt3_cpu)
+add_test(NAME unit_chi_sample_basins
+         COMMAND lsdtt-test-sample-basins "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basins_work")
+lsdtt_set_tests_properties(unit_chi_sample_basins PROPERTIES LABELS "chi")
+
+# Sample-basin characterisation (plan_sample_basin_consolidation S0): every
+# point -> snapped outlet -> basin path as it stands (library paths called,
+# CLI-inline paths by their exact snap entry point and options) on the V and T
+# valleys, compared row by row with a frozen file. Also asserts the min-radius
+# 0 vs 1 behaviour from the V valley's construction and prints the D4
+# measurements (incl. the cosmo oracle's sample).
+add_executable(lsdtt-test-sample-basin-characterisation cpp/test_sample_basin_characterisation.cpp)
+target_link_libraries(lsdtt-test-sample-basin-characterisation PRIVATE lsdtt3_cpu)
+add_test(NAME unit_sample_basin_characterisation
+         COMMAND lsdtt-test-sample-basin-characterisation
+                 "${CMAKE_CURRENT_BINARY_DIR}/sample_basin_characterisation_work"
+                 "${CMAKE_CURRENT_SOURCE_DIR}/expected/sample_basins/characterisation.csv"
+                 "${LSDTT_TEST_DATA_DIR}")
+lsdtt_set_tests_properties(unit_sample_basin_characterisation PROPERTIES LABELS "chi;basin_stats;cosmo")
+
+# Dams upstream of sample basins: matching to the channel by catchment area,
+# storage depth, the dammed area counted once, dams that are not standing,
+# missing capacities, the reader and the tables, on the V and T valleys.
+add_executable(lsdtt-test-sample-basin-dams cpp/test_sample_basin_dams.cpp)
+target_link_libraries(lsdtt-test-sample-basin-dams PRIVATE lsdtt3_cpu)
+add_test(NAME unit_chi_sample_basin_dams
+         COMMAND lsdtt-test-sample-basin-dams "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basin_dams_work")
+lsdtt_set_tests_properties(unit_chi_sample_basin_dams PROPERTIES LABELS "chi")
+
+set(LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/chi_sample_basins_cli_fixture")
+# Writes the V-valley DEM and its sample-points CSV for the lsdtt-chi-analysis
+# sample-basin tests.
+add_test(NAME fixture_chi_sample_basins_cli
+         COMMAND lsdtt-test-sample-basins --write-fixtures "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}")
+lsdtt_set_tests_properties(fixture_chi_sample_basins_cli PROPERTIES
+    LABELS "fixture;chi"
+    FIXTURES_SETUP chi_sample_basins_cli)
+
+# lsdtt-chi-analysis with sample_points_fname (no erosion rate, no
+# fit_chi_networks) writes the sample-basin table, the nesting table, the basin
+# polygons and the per-m/n k_sn table.
+add_lsdtt_cli_smoke_test(
+    smoke_chi_analysis_sample_basins
+    lsdtt-chi-analysis
+    chi_sample_basins_points.param.in
+    sbpts_sample_basins.csv
+    --read-path "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}"
+    --expect sbpts_sample_basins_nesting.csv
+    --expect sbpts_sample_basins_ksn_mn_0p450.csv
+    --expect sbpts_sample_basins.fgb
+    --expect sbpts_sample_basins_chi_steady_state.csv
+    --expect sbpts_sample_basins_chi_steady_state_sweep.csv
+    --expect sbpts_sample_basins_chi_steady_state_points.csv
+    --expect sbpts_sample_basins_chi_steady_state_misfit_bins.csv
+    --expect-file-contains "sbpts_sample_basins.csv:dataset,gauge_id,river,input_row,input_latitude,input_longitude,coordinate_decimals,snap_max_search_radius_m,snapped_latitude,snapped_longitude,snapping_method,snap_distance_m,outlet_flat,status,status_detail,reported_area_km2,dem_area_km2,area_ratio,area_check,nesting_group,nested_in,n_samples_inside,duplicate_outlet_of"
+    --expect-file-contains "sbpts_sample_basins_nesting.csv:dataset,gauge_id,downstream_dataset,downstream_gauge_id,relation,duplicate_of,dem_area_km2,reported_area_km2,downstream_dem_area_km2,downstream_reported_area_km2,nesting_group"
+    --expect-file-contains "sbpts_sample_basins_ksn_mn_0p450.csv:dataset,gauge_id,m_over_n,A_0,k_sn,n_reaches,n_reaches_qualifying,k_sn_reach_iqr_over_median,k_sn_chi_z_slope,chi_z_r_squared,k_sn_segment_median,k_sn_chi_weighted_mean"
+    --stdout-contains "coarse coordinates (<= 2 decimals): 1 sample(s) snapped within 2000 m (20 px)"
+)
+lsdtt_set_tests_properties(smoke_chi_analysis_sample_basins PROPERTIES
+    FIXTURES_REQUIRED chi_sample_basins_cli
+    FIXTURES_SETUP smoke_chi_analysis_sample_basins)
+
+# Dams: the rows of the dam table follow from the valley's construction.
+add_lsdtt_cli_smoke_test(
+    smoke_chi_analysis_sample_basin_dams
+    lsdtt-chi-analysis
+    chi_sample_basins_dams.param.in
+    sbdams_sample_basins_dams.csv
+    --read-path "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}"
+    --expect-file-contains "sbdams_sample_basins.csv:n_dams,n_dams_unmatched,n_dams_unknown_capacity,n_dams_unknown_year,dam_storage_mm,max_dam_capacity_mcm,max_dam_dor_pc,dammed_area_fraction,first_dam_year,last_dam_year"
+    --expect-file-contains "sbdams_sample_basins.csv:1,0,0,1,50,0.42,nan,0.5,nan,nan"
+    --expect-file-contains "sbdams_sample_basins_dams.csv:t,0020,1,matched"
+    --stdout-contains "on the DEM: 1 (not standing, left out: 1)")
+lsdtt_set_tests_properties(smoke_chi_analysis_sample_basin_dams PROPERTIES
+    FIXTURES_REQUIRED chi_sample_basins_cli)
+
+add_lsdtt_cli_smoke_test(
+    failure_chi_analysis_sample_basins_missing_id
+    lsdtt-chi-analysis
+    chi_sample_basins_missing_id.param.in
+    unused_expected_output
+    --read-path "${LSDTT_CHI_SAMPLE_BASINS_FIXTURE_DIR}"
+    --expect-failure
+    --stderr-contains "sample_points_id_columns: 'station' is not a column")
+lsdtt_set_tests_properties(failure_chi_analysis_sample_basins_missing_id PROPERTIES
+    FIXTURES_REQUIRED chi_sample_basins_cli)
+
+# Pin of the erodibility calibration across the sample-basin refactor: the
+# F1 and F2 runs, once with the old erosion_rate_* basin keys (deprecated
+# aliases) and once with the new sample_basin_* keys, must reproduce the
+# reference outputs captured from the binary before the refactor
+# (tests/data/sample_basin_pin/), byte for byte.
+set(LSDTT_SAMPLE_BASIN_PIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data/sample_basin_pin")
+set(_sbpin_f1 "_erodibility_calibration_samples_mn_0p450.csv;_erodibility_calibration_basin_K_mn_0p450.csv;_erodibility_calibration_fit_mn_0p450.csv")
+set(_sbpin_f2 "${_sbpin_f1};_erodibility_calibration_by_lithology_mn_0p450.csv;_erodibility_calibration_basin_lithology.csv;_erodibility_calibration_property_table_mn_0p450_n_1.txt")
+foreach(_run "old_keys;sbpinold;ercal;f1" "new_keys;sbpinnew;ercal;f1"
+             "lithology_old_keys;sbpinlithold;ercallith;f2" "lithology_new_keys;sbpinlithnew;ercallith;f2")
+    list(GET _run 0 _name)
+    list(GET _run 1 _w)
+    list(GET _run 2 _ref)
+    list(GET _run 3 _f)
+    add_lsdtt_cli_smoke_test(
+        smoke_chi_sample_basin_pin_${_name}
+        lsdtt-chi-analysis
+        chi_sample_basin_pin_${_name}.param.in
+        ${_w}_erodibility_calibration_fit_mn_0p450.csv
+        --read-path "${LSDTT_CHI_ERODIBILITY_CALIBRATION_FIXTURE_DIR}")
+    lsdtt_set_tests_properties(smoke_chi_sample_basin_pin_${_name} PROPERTIES
+        FIXTURES_REQUIRED chi_erodibility_calibration_cli
+        FIXTURES_SETUP smoke_chi_sample_basin_pin_${_name})
+    if(TEST smoke_chi_sample_basin_pin_${_name})
+        add_test(NAME rigorous_chi_sample_basin_pin_${_name}
+                 COMMAND ${CMAKE_COMMAND}
+                     "-DPREFIX_A=${LSDTT_SAMPLE_BASIN_PIN_DIR}/${_ref}"
+                     "-DPREFIX_B=${CMAKE_CURRENT_BINARY_DIR}/smoke_chi_sample_basin_pin_${_name}/out/${_w}"
+                     "-DSUFFIXES=${_sbpin_${_f}}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/compare_output_sets.cmake")
+        lsdtt_set_tests_properties(rigorous_chi_sample_basin_pin_${_name} PROPERTIES
+            LABELS "cli;chi"
+            FIXTURES_REQUIRED smoke_chi_sample_basin_pin_${_name})
+    else()
+        lsdtt_mark_test_unregistered(python rigorous_chi_sample_basin_pin_${_name})
+    endif()
+endforeach()
+
+if(TEST smoke_chi_analysis_sample_basins)
+    # The sample-basin table, nesting table and k_sn table against the values
+    # that follow from the V valley's construction.
+    add_test(NAME rigorous_chi_sample_basins_cli
+             COMMAND lsdtt-test-sample-basins --check-cli
+                     "${CMAKE_CURRENT_BINARY_DIR}/smoke_chi_analysis_sample_basins/out/sbpts")
+    lsdtt_set_tests_properties(rigorous_chi_sample_basins_cli PROPERTIES
+        LABELS "chi"
+        FIXTURES_REQUIRED smoke_chi_analysis_sample_basins)
+else()
+    lsdtt_mark_test_unregistered(python rigorous_chi_sample_basins_cli)
+endif()
 
 # lsdtt-chi-analysis with a lithology map. The fixture writer produces the
 # steady-state landscape (two units, k_sn about 20 and 5) with its unit polygons,
@@ -9969,7 +10180,10 @@ add_lsdtt_cli_smoke_test(
     --stdout-contains "Round 1 (RichDEM-comparable): 8 pair(s), 8 cell(s) raised above surroundings, 1 cell(s) without descent"
     --stdout-contains "Rim cells without descent: 0"
     --stdout-contains "Final priority-flood pass: not needed"
-    --stderr-not-contains "WARNING:"
+    # The flat-resolution warnings (final pass used / cells left without
+    # descent). Not a blanket "WARNING:": lsdtt-raster-preprocessing always
+    # reports its elevation thresholds on stderr (since 2026-12-06).
+    --stderr-not-contains "no lower neighbour after"
 )
 
 lsdtt_set_tests_properties(
@@ -11829,6 +12043,15 @@ add_test(NAME unit_dem_grouping
          COMMAND lsdtt-test-dem-grouping "${CMAKE_CURRENT_BINARY_DIR}/dem_grouping_output")
 lsdtt_set_tests_properties(unit_dem_grouping PROPERTIES LABELS "fetch")
 
+# The DEM box fitted to the basin above an outlet (outlet_box_choice:
+# reported_area): widening only the side a basin reaches, the coarse grid, pits,
+# the sea, wrong and missing areas, failures, nested outlets on one DEM, and
+# which basins share a DEM. Analytic valleys; no network.
+add_executable(lsdtt-test-outlet-dem-sizing cpp/test_outlet_dem_sizing.cpp)
+target_link_libraries(lsdtt-test-outlet-dem-sizing PRIVATE lsdtt3_cpu)
+add_test(NAME unit_outlet_dem_sizing COMMAND lsdtt-test-outlet-dem-sizing)
+lsdtt_set_tests_properties(unit_outlet_dem_sizing PROPERTIES LABELS "fetch")
+
 # Macrostrat lithology fetch (lsdtt-fetch-lithology), offline: tile maths, the
 # API parsers, the lith_primary rule, and a fetch from a committed synthetic
 # vector tile (tests/data/macrostrat_tiles). Skips (77) without GDAL's MVT driver.
@@ -12120,8 +12343,25 @@ add_lsdtt_cli_smoke_test(
     --expect-file-contains "cosmo_sca_CN_ERATE.csv:self_consistent_n_iter"
     --expect-file-contains "cosmo_sca_CN_ERATE.csv:self_consistent_converged"
     --stderr-contains "'points_filename' is deprecated"
+    --stderr-contains "'sample_snap_max_search_radius_pixels' is deprecated"
 )
 lsdtt_set_tests_properties(smoke_cosmo_tool_self_consistent_age
+    PROPERTIES LABELS "cli;cosmo")
+
+# A sample whose basin reaches the open DEM edge is incomplete: by default it is
+# reported (incomplete_basin) and not inverted (plan_sample_basin_consolidation
+# D8). TINY1 snaps to the tiny DEM's outlet on the edge, so with
+# sample_basin_keep_incomplete at its default the CSV gets no TINY1 row. The
+# cosmo oracle cases set the opt-out and pin the inverted row.
+add_lsdtt_cli_smoke_test(
+    smoke_cosmo_tool_incomplete_basin
+    lsdtt-cosmo-tool
+    cosmo_tool_incomplete_basin.param.in
+    cosmo_d8_CN_ERATE.csv
+    --stderr-contains "point 1 (incomplete_basin): its basin reaches the DEM edge or nodata -- skipping."
+    --expect-file-not-contains "cosmo_d8_CN_ERATE.csv:TINY1"
+)
+lsdtt_set_tests_properties(smoke_cosmo_tool_incomplete_basin
     PROPERTIES LABELS "cli;cosmo")
 
 # A sample that runs out of iterations must be REPORTED, not quietly accepted.
@@ -12138,6 +12378,32 @@ add_lsdtt_cli_smoke_test(
     --expect-file-contains "cosmo_sca_nc_CN_ERATE.csv:,1,0"
 )
 lsdtt_set_tests_properties(smoke_cosmo_tool_self_consistent_no_converge
+    PROPERTIES LABELS "cli;cosmo")
+
+# Sample snapping by the shared sample_basin_* keys (radius in metres): TINY1
+# stays on the DEM outlet (4, 4), as with the deprecated pixel key at 3 px (the
+# cosmo oracle cases), and no deprecation warning is printed. A method outside
+# the family's set is FATAL.
+add_lsdtt_cli_smoke_test(
+    smoke_cosmo_tool_sample_basin_metres
+    lsdtt-cosmo-tool
+    cosmo_tool_sample_basin_metres.param.in
+    cosmo_sbm_CN_ERATE.csv
+    --stdout-contains "Snapped to    : row=4 col=4 (contributing=25)"
+    --expect-file-contains "cosmo_sbm_CN_ERATE.csv:TINY1"
+    --stderr-not-contains "is deprecated"
+)
+lsdtt_set_tests_properties(smoke_cosmo_tool_sample_basin_metres
+    PROPERTIES LABELS "cli;cosmo")
+add_lsdtt_cli_smoke_test(
+    failure_cosmo_tool_bad_sample_basin_snapping_method
+    lsdtt-cosmo-tool
+    cosmo_tool_bad_sample_basin_snapping_method.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "sample_basin_snapping_method must be reported_area, expanding_square, downstream, largest_area or none (got 'nearest')"
+)
+lsdtt_set_tests_properties(failure_cosmo_tool_bad_sample_basin_snapping_method
     PROPERTIES LABELS "cli;cosmo")
 
 # A non-positive tolerance would make the loop exit on its first comparison and
@@ -12419,8 +12685,9 @@ add_lsdtt_cli_smoke_test(
 )
 
 # The sample-point ensemble (3 realisations, Be10) writes the effect table: a
-# duplicate sample is reported as a duplicate of the first, one outside the
-# channels fails with no channel, and the old key sample_points_csv works with a
+# duplicate sample is reported as a duplicate of the first, one outside the DEM
+# is outside_dem (the shared status vocabulary, D5; status_detail names the old
+# failed_no_channel), and the old key sample_points_csv works with a
 # deprecation warning.
 add_lsdtt_cli_smoke_test(
     smoke_cosmo_landslides_sample_ensemble
@@ -12430,7 +12697,10 @@ add_lsdtt_cli_smoke_test(
     --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ratio_to_control_median"
     --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ORDER_FIRST,"
     --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ORDER_SECOND,-7.4887036,4.5097e-06,duplicate_of:ORDER_FIRST"
-    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:OUTSIDE,10,10,failed_no_channel"
+    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:sample_name,x,y,snap_status,status_detail,snapped_contributing_pixels"
+    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:ORDER_SECOND,-7.4887036,4.5097e-06,duplicate_of:ORDER_FIRST,snaps to the same outlet as ORDER_FIRST,"
+    --expect-file-contains "lsens_LS_SAMPLE_EFFECT.csv:OUTSIDE,10,10,outside_dem,the point is not on the DEM grid (was failed_no_channel),"
+    --expect-file-not-contains "lsens_LS_SAMPLE_EFFECT.csv:failed_no_channel,"
     --stderr-contains "'sample_points_csv' is deprecated"
 )
 
@@ -14701,7 +14971,7 @@ set(LSDTT_DOMAIN_RULES
     # Depression breaching is flow preprocessing. Ahead of the raster rule
     # because "fill" would otherwise claim breach tests that mention filling.
     "breach"                 "network"
-    "raster|nodata|fill|tif|coastal|dem_grouping|vertical_units|multipart" "raster"
+    "raster|nodata|fill|tif|coastal|dem_grouping|dem_sizing|vertical_units|multipart" "raster"
     "param|secret|cli_reference|wheel_cli_inventory|version_consistency|python_bindings_smoke|test_env|configure_contract|run_record" "core"
     "depression_hierarchy"   "network"
     "point_input|point_attribute" "core"

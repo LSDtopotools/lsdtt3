@@ -66,7 +66,8 @@ drainage divides.
 
 ## Choosing the basins
 
-Basin outlets come from `basin_outlet_fname`, or, if none is given, the tool
+Basin outlets come from `basin_outlet_fname` (snapped to the channel as explained in
+[From points to basins](points_to_basins.md)), or, if none is given, the tool
 detects the outlets of the drainage basins itself. A detected outlet that is
 not on the edge of the DEM drains to nodata inside it, such as a coastline with
 the sea masked. It is moved `n_pixels_move_outlet_upstream` pixels up its main
@@ -397,8 +398,87 @@ reference.
 
 ---
 
+## Is a basin one straight line in chi-elevation space?
+
+For the basins above a list of points (`sample_points_fname`), the tool fits
+**one** straight line to every channel pixel of the basin, trunk and
+tributaries together. The line passes through the outlet:
+z = z_outlet + k_sn χ. It does this at every m/n tested, and the best m/n is
+the one with the highest R². There is no segment fitting here, so
+`fit_chi_networks` can be off. The results are in
+`_sample_basins_chi_steady_state.csv`, and the R² at every m/n in
+`_sample_basins_chi_steady_state_sweep.csv`.
+
+**Lumpy or bent?** R² says how far the pixels are from the line, not how they
+depart from it. The tool therefore also averages the misfit (elevation minus
+the line) in equal chi bins, 20 by default (`chi_steady_state_misfit_bins`),
+and reports:
+
+- **`durbin_watson`**: the Durbin-Watson statistic (Durbin and Watson, 1950) of
+  the bin averages, minus their mean, in order of chi:
+  d = Σ(mᵢ − mᵢ₋₁)² / Σmᵢ². It is low when the misfit changes smoothly along
+  chi, as it does for a bent profile, and higher when it goes up and down.
+  `durbin_watson_trunk` is the same for the trunk alone.
+- **`bend_share`**: the fraction of the misfit variance, from 0 to 1, that all
+  channels share at the same chi. It is near 1 when trunk and tributaries bend
+  together, and near 0 when they scatter about a straight average.
+
+Read them together with R². Tributaries that fan out at different steepnesses
+give a low bend share too, but also a low R².
+
+The statistic uses bins because neighbouring channel pixels have almost the
+same misfit, so a pixel-by-pixel value is near 0 for any basin. The published
+significance bounds for Durbin-Watson do not apply to these bins, and the values
+depend on the number of bins. The tool reports the values and applies no
+threshold.
+
+With `write_sample_basin_chi_steady_state_points: true` the tool writes the
+pixels, the line and the bins, which
+[lsdviztools3](https://lsdtopotools.github.io/lsdviztools3/chi_analysis/#is-a-basin-one-straight-chi-line-lsdviz3-chi-linearity)
+draws as chi-elevation profiles with the misfit under them.
+
+---
+
+## Dams upstream of each basin
+
+A reservoir changes the floods at a gauge downstream, and its flat surface shows up
+as a step in the chi profile. With `dams_fname` the tool measures the dams in
+the basin above each sample point (`sample_points_fname`). The default column names are
+those of the barriers layer of the
+[Global Dam Watch database v1.0](https://doi.org/10.6084/m9.figshare.25988293);
+any point layer or CSV with a catchment area and a capacity will do.
+
+Mapped dams are often a few hundred metres off the river, which near a divide or a
+confluence puts them in the wrong basin. Each dam is therefore moved to the nearest channel
+pixel, within `dams_snap_max_search_radius_metres`, whose drainage area is within a
+factor `dams_area_mismatch_tolerance` of the dam's own catchment area. A dam with no
+such channel stays where it is mapped and is counted in `n_dams_unmatched`. It is
+left out of any basin smaller than its own catchment.
+
+These columns are added to `<write_fname>_sample_basins.csv`:
+
+| Column | Meaning |
+|---|---|
+| `n_dams` | dams in the basin |
+| `n_dams_unmatched` | of them, dams placed by their mapped position |
+| `n_dams_unknown_capacity`, `n_dams_unknown_year` | of them, dams with no capacity or no year |
+| `dam_storage_mm` | known capacities added up, as a depth of water over the basin |
+| `max_dam_capacity_mcm` | capacity of the largest dam, in million m³ |
+| `max_dam_dor_pc` | largest degree of regulation (storage as a percentage of annual flow) |
+| `dammed_area_fraction` | part of the basin that drains through a matched dam; dams in series are counted once |
+| `first_dam_year`, `last_dam_year` | when the first and last dams of known age were built |
+
+`<write_fname>_sample_basins_dams.csv` lists every dam in every basin, to check
+these against. Basins that are cut off by the edge of the DEM are not measured. Dams that are
+planned, under construction, removed, destroyed, replaced or subsumed are left out.
+The tool excludes no basin: that is for you to decide. Many capacities in the Global Dam Watch
+database are statistical estimates, not reported values.
+
 ## References
 
+- Durbin, J., and Watson, G. S. (1950). Testing for serial correlation in
+  least squares regression: I. *Biometrika*, 37(3–4), 409–428.
+  <https://doi.org/10.1093/biomet/37.3-4.409>
 - Hergarten, S., Robl, J., and Stüwe, K. (2016). Tectonic geomorphology at
   small catchment sizes – extensions of the stream-power approach and the χ
   method. *Earth Surface Dynamics*, 4(1), 1–9.

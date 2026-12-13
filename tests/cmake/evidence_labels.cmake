@@ -192,6 +192,8 @@ foreach(_t IN ITEMS line polygon footprint back)
     lsdtt_evidence(smoke_raster_preprocessing_rotate_${_t} system smoke characterisation)
 endforeach()
 lsdtt_evidence(smoke_basin_extraction_outlets_off_network system smoke characterisation)
+lsdtt_evidence(smoke_ridgeline_outlets_expanding_square system smoke characterisation)
+lsdtt_evidence(smoke_channel_network_analysis_outlets_downstream system smoke characterisation)
 
 # Interior nodata and min_elevation: counts follow from the fixture.
 lsdtt_evidence(smoke_interior_nodata_fill_drainage_analysis system smoke property exact_solution)
@@ -332,6 +334,18 @@ lsdtt_evidence(unit_channel_nearest_point_snap unit exact_solution property)  # 
 lsdtt_evidence(unit_chi_knickpoints unit exact_solution)  # hand-built fit, known k_sn / areas
 lsdtt_evidence(unit_chi_split_hierarchy unit exact_solution property)  # synthetic channels: reach change ranks first, one knickzone
 lsdtt_evidence(unit_chi_step_changes unit exact_solution)  # hand-computed step reaches and step-aware fits on synthetic paths and networks
+lsdtt_evidence(unit_chi_steady_state unit exact_solution property)  # synthetic steady-state networks at a known m/n
+lsdtt_evidence(unit_chi_sample_basins unit exact_solution property negative)  # V valley: areas 21 (60 - c) px, nesting chain
+lsdtt_evidence(unit_chi_sample_basin_dams unit exact_solution negative)  # V and T valleys: storage depth and dammed area by hand
+lsdtt_evidence(smoke_chi_analysis_sample_basin_dams system smoke exact_solution)
+lsdtt_evidence(unit_sample_basin_characterisation unit characterisation exact_solution)  # S0 frozen rows + V-valley min-radius facts
+lsdtt_evidence(smoke_chi_analysis_sample_basins system smoke)
+lsdtt_evidence(rigorous_chi_sample_basins_cli system exact_solution)  # V valley: statuses, areas, next downstream
+foreach(_k old_keys new_keys lithology_old_keys lithology_new_keys)
+    lsdtt_evidence(smoke_chi_sample_basin_pin_${_k} system smoke)
+    # Byte comparison with outputs of the binary before the sample-basin refactor.
+    lsdtt_evidence(rigorous_chi_sample_basin_pin_${_k} system characterisation)
+endforeach()
 lsdtt_evidence(smoke_chi_tributaries_knickpoints system smoke characterisation)
 lsdtt_evidence(smoke_chi_step_changes system smoke)
 lsdtt_evidence(smoke_chi_lithology_ksn system smoke exact_solution)  # 9600 px per unit, k_sn 20 / 5 bins
@@ -796,6 +810,7 @@ lsdtt_evidence(unit_cosmo_units unit characterisation exact_solution)   # locked
 lsdtt_evidence(unit_cosmo_ratio unit characterisation property)
 lsdtt_evidence(unit_cosmo_lsdn_grid_lookup unit characterisation)       # old bilinear_regular verbatim
 lsdtt_evidence(unit_cosmo_raster_axis_order unit metamorphic)
+lsdtt_evidence(unit_cosmo_inversion_determinism unit metamorphic)   # thread count
 lsdtt_evidence(unit_cosmo_storage_detectability unit metamorphic exact_solution property negative)
 lsdtt_evidence(unit_cosmo_storage_stratigraphy unit exact_solution property metamorphic negative)
 lsdtt_evidence(unit_cosmo_storage_network unit metamorphic property)
@@ -830,6 +845,7 @@ lsdtt_evidence(smoke_cosmo_storage_ensemble_sobol system smoke)
 lsdtt_evidence(smoke_cosmo_storage_ensemble_list system smoke)
 lsdtt_evidence(smoke_cosmo_storage_ensemble_list_none system smoke)
 lsdtt_evidence(smoke_cosmo_storage_ensemble_drift system smoke)
+lsdtt_evidence(smoke_cosmo_storage_samples_left_out system exact_solution)   # which samples are left out, by construction
 lsdtt_evidence(smoke_cosmo_storage_attribution system smoke)
 lsdtt_evidence(failure_cosmo_storage_ensemble_unknown_factor system negative)
 lsdtt_evidence(failure_cosmo_storage_ensemble_string_factor system negative)
@@ -880,6 +896,7 @@ lsdtt_evidence(unit_basin_outline_metrics unit exact_solution)
 lsdtt_evidence(unit_raster_fetch unit exact_solution negative)
 lsdtt_evidence(unit_fetch_link_health unit exact_solution negative)  # hand-built truth table + loopback replies
 lsdtt_evidence(unit_dem_grouping unit exact_solution)
+lsdtt_evidence(unit_outlet_dem_sizing unit exact_solution negative)  # analytic valleys: the basin is length x width
 lsdtt_evidence(unit_fetch_lithology unit exact_solution)
 lsdtt_evidence(unit_fetch_erosion_rates unit exact_solution)
 lsdtt_evidence(unit_fetch_river_lines_prepare unit exact_solution)

@@ -538,10 +538,21 @@ lsdtt_raster_cpu compute_dinf_stream_power_incision(
                 z_r = recv_elev(receiver_k);
                 const std::int64_t receiver_flat =
                     flow.receiver_index_at(flat, receiver_k);
-                const bool receiver_is_diagonal =
-                    receiver_flat >= 0 && receiver_flat < n_cells &&
-                    std::abs(flow.row_from_flat(receiver_flat) - flow.row_from_flat(flat)) == 1 &&
-                    std::abs(flow.col_from_flat(receiver_flat) - flow.col_from_flat(flat)) == 1;
+                // Diagonal from where the receiver is, not from its slot: a
+                // single stored receiver is the diagonal one when the flow runs
+                // exactly along the diagonal. Wrap-aware, so a diagonal
+                // receiver across a periodic edge (offset n - 1) counts too.
+                bool receiver_is_diagonal = false;
+                if (receiver_flat >= 0 && receiver_flat < n_cells)
+                {
+                    const int n_rows_g = flow.meta().n_rows;
+                    const int n_cols_g = flow.meta().n_cols;
+                    int d_row = std::abs(flow.row_from_flat(receiver_flat) - flow.row_from_flat(flat));
+                    int d_col = std::abs(flow.col_from_flat(receiver_flat) - flow.col_from_flat(flat));
+                    d_row = std::min(d_row, n_rows_g - d_row);
+                    d_col = std::min(d_col, n_cols_g - d_col);
+                    receiver_is_diagonal = d_row == 1 && d_col == 1;
+                }
                 dx_eff = receiver_is_diagonal ? dx_diagonal : dx_cardinal;
 
                 if (z_r >= z_i_old)

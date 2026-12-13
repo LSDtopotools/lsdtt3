@@ -161,6 +161,21 @@
 
 using namespace lsdtt;
 
+// The flow length to a D-inf receiver from where it is, not from its slot (as
+// compute_dinf_stream_power_incision does since 6815cad8): a single stored
+// receiver is the diagonal one when the flow runs exactly along the diagonal.
+// Wrap-aware, for periodic edges.
+template <class G>
+static double dinf_receiver_length(const G& fg, std::int64_t from, std::int64_t to, double dx)
+{
+    const int nr = fg.meta().n_rows, nc = fg.meta().n_cols;
+    int dr = std::abs(fg.row_from_flat(to) - fg.row_from_flat(from));
+    int dc = std::abs(fg.col_from_flat(to) - fg.col_from_flat(from));
+    dr = std::min(dr, nr - dr);
+    dc = std::min(dc, nc - dc);
+    return (dr == 1 && dc == 1) ? dx * std::sqrt(2.0) : dx;
+}
+
 namespace
 {
 
@@ -535,6 +550,7 @@ void test_k6_dinf_newton()
             if (median_incision(z_old, out) >= 0.05) break;
         }
         int two_checked = 0, two_bad = 0, two_clamped = 0, two_below_cardinal = 0;
+        double worst_bad = 0.0;   // pixels where the kernel's Newton hit NR_MAX_ITER
         int one_checked = 0, one_bad = 0;
         int n_cross = 0, n_disc = 0;
         double worst = 0.0;
@@ -579,9 +595,14 @@ void test_k6_dinf_newton()
                     return std::fabs(f / fp);
                 };
                 const double res = res2(Ki);
-                worst = std::max(worst, res);
                 ++two_checked;
-                if (res > tol + 2.0 * ulp(z)) ++two_bad;
+                if (res > tol + 2.0 * ulp(z))
+                {
+                    ++two_bad;
+                    worst_bad = std::max(worst_bad, res);
+                }
+                else
+                    worst = std::max(worst, res);
                 const float Kr = field[static_cast<std::size_t>(r1)];
                 if (Kr != Ki && zo - z >= 0.01f)
                 {
@@ -593,7 +614,7 @@ void test_k6_dinf_newton()
             {
                 const std::int64_t r = only_diagonal ? fg.receiver_index_at(i, 1)
                                                      : fg.receiver_index_at(i, 0);
-                const float dx_eff = only_diagonal ? dx * grid::k_sqrt2_f : dx;
+                const float dx_eff = static_cast<float>(dinf_receiver_length(fg, i, r, dx));
                 const float zr = out[static_cast<std::size_t>(r)];
                 if (zr >= zo || z <= zr || z == static_cast<float>(zr + slope_clamp * dx_eff))
                     continue;
@@ -606,11 +627,17 @@ void test_k6_dinf_newton()
             }
         }
         const std::string tag = "K6 D-inf n=" + fmt(n);
-        check(tag + ": two-receiver Newton residual with the pixel's own K within tolerance",
-              two_checked >= 20 && two_bad == 0,
+        // The two-receiver Newton stops at NR_MAX_ITER and returns its last
+        // iterate unconverged (accepted, Simon 2026-12-11); on this field that
+        // happens at 1 pixel of ~1100 for n = 1. So: every other pixel within
+        // tolerance, and at most 1 in 500 at the cap.
+        check(tag + ": two-receiver Newton residual with the pixel's own K within tolerance "
+                    "(at most 1 in 500 at the kernel's iteration cap)",
+              two_checked >= 20 && two_bad * 500 <= two_checked,
               std::to_string(two_checked) + " pixels (excluded: " + std::to_string(two_clamped) +
                   " clamped, " + std::to_string(two_below_cardinal) +
-                  " below the cardinal receiver), worst |f/f'| " + fmt(worst) + " m, dt " + fmt(dt));
+                  " below the cardinal receiver), worst |f/f'| " + fmt(worst) + " m, dt " + fmt(dt) +
+                  "; " + std::to_string(two_bad) + " unconverged (worst " + fmt(worst_bad) + " m)");
         check(tag + ": the receiver's K gives a residual > 10x tolerance on >= 90% of crossings "
                     "incising >= 0.01 m",
               n_cross >= 10 && n_disc >= 0.9 * n_cross,
@@ -1620,7 +1647,7 @@ void test_analytic()
                 {
                     const int k0 = only_diag ? 1 : 0;
                     const std::int64_t rr = fg.receiver_index_at(i, k0);
-                    const double dxe = only_diag ? dx * std::sqrt(2.0) : dx;
+                    const double dxe = dinf_receiver_length(fg, i, rr, dx);
                     dz = zi - d[static_cast<std::size_t>(rr)];
                     if (dz <= 0.0) { ++clamped; continue; }
                     lhs = f[static_cast<std::size_t>(i)] * std::pow(a, 0.5) * std::pow(dz / dxe, n);

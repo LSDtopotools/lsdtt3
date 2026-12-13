@@ -717,7 +717,8 @@ additionally asserts the two differ by exactly 1000.
 The inverse tool, and the direct descendant of CAIRN. Loads a DEM, builds D8
 flow routing, computes a production raster, snaps sample points to the channel
 network, and inverts each basin-averaged concentration to an effective erosion
-rate with uncertainty bounds.
+rate with uncertainty bounds. How samples are snapped, and which are left out, is in
+[From points to basins](points_to_basins.md).
 
 Pipeline: load DEM (projected CRS required) → pit fill → flow routing →
 pressure raster → production raster (Stone or LSDn) → load and snap sample

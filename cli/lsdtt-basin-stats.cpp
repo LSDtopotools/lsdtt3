@@ -609,59 +609,21 @@ int main(int argc, char* argv[])
         "Output format", "io", ""};
 
     // --- Basin outlets ---
-    string_default_map["basin_outlet_fname"] = "NULL";
-    help_map["basin_outlet_fname"] = {"string","NULL",
-        "CSV file of requested basin outlet points.",
+    // The shared basin_outlet_* family, with two differences that say why in
+    // the help: the outlets are a CSV only (gauge columns kept), and snapping
+    // defaults to none.
+    lsdtt::declare_basin_outlet_parameters(bool_default_map, int_default_map, float_default_map,
+                                           string_default_map, help_map);
+    help_map["basin_outlet_fname"][2] = "CSV file of requested basin outlet points.";
+    help_map["basin_outlet_fname"][3] =
         "Required. CSV must contain columns named latitude and longitude. "
         "Optional columns: gauge_id, gauge_name. "
-        "Coordinates are interpreted as WGS84 (EPSG:4326) decimal degrees.",
-        "Basin outlets", "param", ""};
-
-    // --- Basin outlet snapping ---
+        "Coordinates are interpreted as WGS84 (EPSG:4326) decimal degrees.";
     string_default_map["basin_outlet_snapping_method"] = "none";
-    help_map["basin_outlet_snapping_method"] = {"string","none",
-        "Optional snapping of basin outlet CSV points to pixels that exceed "
-        "a contributing-pixel threshold.",
-        "Unlike extraction workflows, basin statistics defaults to none so an "
-        "authoritative gauge/outlet pixel is not moved implicitly. Allowed values: "
-        "none, expanding_square, downstream, largest_area. "
-        "none: use the mapped raster pixel directly. "
-        "expanding_square: search outward ring-by-ring until a qualifying pixel "
-        "is found. downstream: follow the D8 receiver chain until a qualifying "
-        "pixel is found. largest_area: take the pixel with the most "
-        "contributing pixels in the square of half-width "
-        "basin_outlet_snap_max_search_radius_pixels, if it is a qualifying "
-        "pixel (a large radius can jump onto a bigger neighbouring river).",
-        "Basin outlet snapping", "param", ""
-    };
-
-    int_default_map["basin_outlet_contributing_pixels_threshold"] =
-        lsdtt::default_basin_outlet_contributing_pixels_threshold;
-    help_map["basin_outlet_contributing_pixels_threshold"] = {"int",
-        std::to_string(lsdtt::default_basin_outlet_contributing_pixels_threshold),
-        "Contributing-pixel threshold used for optional basin outlet snapping.",
-        "This is the total number of upslope contributing pixels from the "
-        "flow-routing object, not the number of direct donors to a pixel.",
-        "Basin outlet snapping", "param", ""
-    };
-
-    int_default_map["basin_outlet_snap_min_search_radius_pixels"] = 0;
-    help_map["basin_outlet_snap_min_search_radius_pixels"] = {"int","0",
-        "Minimum expanding-square snapping search radius in pixels.",
-        "Used only when basin_outlet_snapping_method is expanding_square. "
-        "0 means the mapped input pixel is tested first.",
-        "Basin outlet snapping", "param", ""
-    };
-
-    int_default_map["basin_outlet_snap_max_search_radius_pixels"] = 25;
-    help_map["basin_outlet_snap_max_search_radius_pixels"] = {"int","25",
-        "Maximum expanding-square snapping search radius in pixels.",
-        "Used only when basin_outlet_snapping_method is expanding_square or "
-        "largest_area. For expanding_square the search stops at the first radius "
-        "containing one or more qualifying pixels; for largest_area it is the "
-        "half-width of the square searched.",
-        "Basin outlet snapping", "param", ""
-    };
+    help_map["basin_outlet_snapping_method"][1] = "none";
+    help_map["basin_outlet_snapping_method"][3] +=
+        " Basin statistics defaults to none (not downstream as elsewhere) so an "
+        "authoritative gauge/outlet pixel is not moved implicitly.";
 
     // --- Sea removal ---
     lsdtt::declare_min_elevation_parameter(float_default_map, help_map, 0.0f, "Sea removal");

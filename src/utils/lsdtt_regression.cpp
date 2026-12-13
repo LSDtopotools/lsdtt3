@@ -103,6 +103,72 @@ lsdtt_polynomial2_regression_result compute_polynomial2_regression(
 }
 
 // -----------------------------------------------------------------------------
+// compute_linear_regression_through_origin
+// -----------------------------------------------------------------------------
+lsdtt_origin_regression_result compute_linear_regression_through_origin(
+    const std::vector<double>& x,
+    const std::vector<double>& y
+)
+{
+    if (x.size() != y.size())
+    {
+        throw std::invalid_argument(
+            "compute_linear_regression_through_origin: x and y must have the same length"
+        );
+    }
+
+    lsdtt_origin_regression_result out;
+    const std::size_t n = x.size();
+    out.n_points = n;
+    if (n == 0)
+    {
+        return out;
+    }
+
+    double sxx = 0.0, sxy = 0.0, sy = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        sxx += x[i] * x[i];
+        sxy += x[i] * y[i];
+        sy  += y[i];
+    }
+    out.y_mean = sy / static_cast<double>(n);
+
+    double sst = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const double d = y[i] - out.y_mean;
+        sst += d * d;
+    }
+    out.sst = sst;
+
+    if (!(sxx > 0.0))
+    {
+        return out;
+    }
+
+    out.has_finite_slope = true;
+    out.slope = sxy / sxx;
+
+    double sse = 0.0, max_abs = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const double r = y[i] - out.slope * x[i];
+        sse += r * r;
+        max_abs = std::max(max_abs, std::fabs(r));
+    }
+    out.sse = sse;
+    out.rmse = std::sqrt(sse / static_cast<double>(n));
+    out.max_abs_residual = max_abs;
+    if (sst > 0.0)
+    {
+        out.r_squared = 1.0 - sse / sst;
+    }
+
+    return out;
+}
+
+// -----------------------------------------------------------------------------
 // compute_poisson_log_linear_regression
 // -----------------------------------------------------------------------------
 namespace
@@ -237,6 +303,20 @@ lsdtt_poisson_regression_result compute_poisson_log_linear_regression(
     r.slope_se     = std::sqrt(S0 / D);
     r.deviance     = dev;
     return r;
+}
+
+double compute_durbin_watson(const std::vector<double>& residuals)
+{
+    if (residuals.size() < 2) return std::numeric_limits<double>::quiet_NaN();
+    double num = 0.0, den = residuals[0] * residuals[0];
+    for (std::size_t i = 1; i < residuals.size(); ++i)
+    {
+        const double d = residuals[i] - residuals[i - 1];
+        num += d * d;
+        den += residuals[i] * residuals[i];
+    }
+    if (!(den > 0.0)) return std::numeric_limits<double>::quiet_NaN();
+    return num / den;
 }
 
 } // namespace lsdtt

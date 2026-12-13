@@ -161,6 +161,17 @@ int write_fixture(const std::string& dir)
         put_point("outlet", std::stoi(outlet->at("row")), std::stoi(outlet->at("col")));
         put_point("mid_trunk", std::stoi(mid->at("row")), std::stoi(mid->at("col")));
         put_point("head", m.n_rows / 2, m.n_cols / 2);   // the upper coupling point
+
+        // For cens_left_out: the outlet, the grid corner, and a point one
+        // degree north of the corner.
+        std::ofstream left(dir + "/cens_left_out_points.csv");
+        left.precision(12);
+        const lsdtt_lonlat lo = cell_center_to_lonlat(m, std::stoi(outlet->at("row")), std::stoi(outlet->at("col")), t);
+        const lsdtt_lonlat co = cell_center_to_lonlat(m, 0, 0, t);
+        left << "sample_name,latitude,longitude\n"
+             << "outlet," << lo.latitude << "," << lo.longitude << "\n"
+             << "corner," << co.latitude << "," << co.longitude << "\n"
+             << "off_dem," << co.latitude + 1.0 << "," << co.longitude << "\n";
     }
     const auto head = [&](const std::string& fname) {
         return "read_path: " + dir + "/\nread_fname: cstore_dem.tif\nwrite_path: " + dir + "/\nwrite_fname: " + fname +
@@ -178,6 +189,7 @@ int write_fixture(const std::string& dir)
         "report_window_yr: 100\n"
         "sample_points_fname: cens_points.csv\n"
         "sample_snap_max_search_radius_pixels: 10\n"
+        "sample_basin_keep_incomplete: true\n"
         "single_sample_mixing_lengths_metres: 130,26000\n"
         "write_run_concentration_rasters: false\n"
         "write_storage_signal_rasters: false\n"
@@ -238,6 +250,19 @@ int write_fixture(const std::string& dir)
     put("cens_bad_string.param", head("cens_bad_string") + net + morris + "ensemble_factors_fname: cens_bad_string.csv\n");
     put("cens_bad_seed.csv", "factor,low,high,scale\nrandom_seed,1,100,linear\n");
     put("cens_bad_seed.param", head("cens_bad_seed") + net + morris + "ensemble_factors_fname: cens_bad_seed.csv\n");
+    // Samples left out are named: of three points searched within radius 0, the
+    // grid corner has too few contributing pixels, and one is off the DEM.
+    {
+        const auto with = [](std::string t, const std::string& from, const std::string& to) {
+            const std::size_t at = t.find(from);
+            if (at == std::string::npos) throw std::runtime_error("fixture text not found: " + from);
+            return t.replace(at, from.size(), to);
+        };
+        put("cens_left_out.param",
+            head("cens_left_out") + "analysis_mode: network\nrandom_seed: 33\n" +
+                with(with(net, "cens_points.csv", "cens_left_out_points.csv"),
+                     "sample_snap_max_search_radius_pixels: 10\n", "sample_basin_snap_max_search_radius_metres: 0\n"));
+    }
     std::string no_points = net;
     no_points.replace(no_points.find("sample_points_fname: cens_points.csv\n"),
                       std::string("sample_points_fname: cens_points.csv\n").size(), "");

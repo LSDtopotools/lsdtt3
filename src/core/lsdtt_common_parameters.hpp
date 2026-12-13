@@ -506,6 +506,23 @@ void declare_basin_outlet_parameters(
     lsdtt_help_registry&                help_map,
     const std::string&                  prefix = "");
 
+// sample_basin_keep_incomplete (bool, false), group "Sample basins": keep a
+// cosmogenic sample whose basin reaches an open DEM edge or nodata (by default
+// it is reported as incomplete_basin and not inverted). For synthetic DEMs
+// whose samples sit at the DEM outlet.
+void declare_sample_basin_keep_incomplete_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix = "");
+
+// write_basin_outlet_snap_csv (bool, false), group "Basin outlets": the
+// per-point snap report (write_outlet_snap_csv) of the CLIs that snap
+// basin_outlet_fname points and skip the ones that fail.
+void declare_basin_outlet_snap_csv_parameter(
+    std::map<std::string, bool>& bool_default_map,
+    lsdtt_help_registry&         help_map,
+    const std::string&           prefix = "");
+
 // -----------------------------------------------------------------------------
 // Carve before fill: breach_before_fill (bool, true), breach_algorithm_choice
 // (least_cost | lindsay2016) and the breach_lc_* options, group "DEM preparation".
@@ -787,11 +804,10 @@ void declare_lithology_bootstrap_parameters(std::map<std::string, int>& int_defa
 //   erosion_rate_sample_id_column, erosion_rate_latitude_column,
 //   erosion_rate_longitude_column, erosion_rate_column,
 //   erosion_rate_uncertainty_column, erosion_rate_units (required, no
-//   default), erosion_rate_reported_area_column, erosion_rate_snapping_method,
-//   erosion_rate_snap_max_distance_metres, erosion_rate_area_mismatch_tolerance,
-//   erosion_rate_area_mismatch_action, erosion_rate_nested_basins.
+//   default), erosion_rate_reported_area_column. (float_default_map is no
+//   longer written; the snapping keys moved to declare_sample_basin_parameters.)
 // declare_erodibility_calibration_parameters (group "Erodibility calibration"):
-//   erosion_rate_ksn_statistic, erosion_rate_min_reach_pixels,
+//   erosion_rate_ksn_statistic,
 //   erosion_rate_min_reaches_per_basin, erosion_rate_fit_n,
 //   erosion_rate_min_groups_for_n_fit, erosion_rate_min_ksn_range_ratio,
 //   erosion_rate_mono_lithology_min_area_fraction,
@@ -803,6 +819,22 @@ void declare_lithology_bootstrap_parameters(std::map<std::string, int>& int_defa
 //   write_erodibility_calibration_property_table.
 // Every key is effective only with erosion_rate_fname. The list of n values
 // is not declared here.
+//
+// declare_sample_basin_parameters (group "Sample basins"; lsdtt_sample_basins_cpu),
+// shared by erosion_rate_fname and sample_points_fname:
+//   sample_basin_snapping_method, sample_basin_snap_max_search_radius_metres,
+//   sample_basin_area_mismatch_tolerance, sample_basin_area_mismatch_action,
+//   sample_basin_nesting_policy, sample_basin_coarse_coordinate_decimals,
+//   sample_basin_coarse_coordinate_snap_max_search_radius_metres,
+//   sample_basin_min_reach_pixels. The CLI aliases the old erosion_rate_* names
+//   (erosion_rate_snapping_method, erosion_rate_snap_max_distance_metres,
+//   erosion_rate_area_mismatch_tolerance, erosion_rate_area_mismatch_action,
+//   erosion_rate_nested_basins, erosion_rate_min_reach_pixels).
+// declare_sample_points_input_parameters (group "Sample points"):
+//   sample_points_fname, sample_points_layer_name, sample_points_id_columns,
+//   sample_points_latitude_column, sample_points_longitude_column,
+//   sample_points_reported_area_column, sample_points_passthrough_columns,
+//   write_sample_basin_ksn_tables, write_sample_basin_polygons.
 // -----------------------------------------------------------------------------
 // declare_stream_power_n_values_parameter: stream_power_n_values (string "1"),
 // the slope exponent(s) n shared by relative erodibility and the erodibility
@@ -821,6 +853,37 @@ void declare_erodibility_calibration_parameters(std::map<std::string, bool>&    
                                                 std::map<std::string, std::string>& string_default_map,
                                                 lsdtt_help_registry&                help_map,
                                                 const std::string&                  prefix = "");
+// declare_sample_basin_snap_parameters (group "Sample basins"): the snapping
+//   keys of the sample_basin_* family, sample_basin_snapping_method
+//   ("reported_area") and sample_basin_snap_max_search_radius_metres (300).
+//   declare_sample_basin_parameters calls it; the cosmo CLIs call it alone.
+// declare_sample_snap_pixels_parameter: the deprecated cosmo key
+//   sample_snap_max_search_radius_pixels (int, -1 = not set), a radius in
+//   pixels used in place of the metres one when set.
+void declare_sample_basin_snap_parameters(std::map<std::string, float>&       float_default_map,
+                                          std::map<std::string, std::string>& string_default_map,
+                                          lsdtt_help_registry&                help_map,
+                                          const std::string&                  prefix = "");
+void declare_sample_snap_pixels_parameter(std::map<std::string, int>& int_default_map,
+                                          lsdtt_help_registry&        help_map,
+                                          const std::string&          prefix = "");
+void declare_sample_basin_parameters(std::map<std::string, int>&         int_default_map,
+                                     std::map<std::string, float>&       float_default_map,
+                                     std::map<std::string, std::string>& string_default_map,
+                                     lsdtt_help_registry&                help_map,
+                                     const std::string&                  prefix = "");
+void declare_sample_points_input_parameters(std::map<std::string, bool>&        bool_default_map,
+                                            std::map<std::string, std::string>& string_default_map,
+                                            lsdtt_help_registry&                help_map,
+                                            const std::string&                  prefix = "");
+
+// declare_dams_input_parameters (group "Dams"; lsdtt_sample_basin_dams_cpu):
+//   dams_fname, dams_layer_name, dams_id_column, dams_catchment_area_column,
+//   dams_capacity_column, dams_latitude_column, dams_longitude_column,
+//   dams_snap_max_search_radius_metres, dams_area_mismatch_tolerance.
+void declare_dams_input_parameters(std::map<std::string, float>&       float_default_map,
+                                   std::map<std::string, std::string>& string_default_map,
+                                   lsdtt_help_registry&                help_map);
 
 // declare_water_line_gap_bridging_parameters: the gates for bridging the gap
 //   between two facing dangling line ends (lsdtt_vector_line_repair_cpu):
