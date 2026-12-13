@@ -1,7 +1,8 @@
 # gauged_basins: score the channel network above each gauge for one straight
 # chi-elevation line, and draw the profiles and their misfit.
 #
-#   (DEMs on disk) -> lsdtt-chi-analysis -> figures (lsdviztools3)
+#   (DEMs on disk) -> lsdtt-chi-analysis -> candidates.csv
+#                                        -> figures (lsdviztools3)
 #
 # Copy this file, edit the copy, and run it with
 #
@@ -61,6 +62,21 @@ gauged_basins:
     sample_basin_coarse_coordinate_snap_max_search_radius_metres: 2000
     sample_basin_area_mismatch_tolerance: 1.25
     sample_basin_area_mismatch_action: "flag"
+
+  # Which basins are kept. candidates.csv lists every point with its scores, an
+  # is_candidate column (1 or 0) and the criteria it failed, so changing a
+  # cutoff reruns only this table, not the chi analysis. null = not applied.
+  # The values are starting points, read from a few tens of basins: check them
+  # against the figures. The Durbin-Watson and bend-share cutoffs hold for
+  # chi_steady_state_misfit_bins: 20 only.
+  candidate_criteria:
+    min_r2_linear_best: 0.80         # size of the misfit from one straight line
+    min_durbin_watson: 0.25          # whole network: lower = the misfit bends
+    min_durbin_watson_trunk: 0.25    # the trunk on its own
+    max_bend_share: 0.35             # must be below this: part of the misfit shared by the network
+    min_n_sources: null              # fewest channel heads
+    exclude_mn_at_sweep_edge: true   # the best m/n is the first or last one tried
+    exclude_area_mismatch: true      # basin area differs from the reported area
 
   # One set of PNGs for the whole run: the chi-elevation profile of every scored
   # basin, with its misfit from the straight line under it. Each channel pixel

@@ -46,9 +46,13 @@ namespace lsdtt {
 
 namespace {
 
-constexpr const char* k_cop30_url_prefix =
-    "/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/"
-    "Copernicus_DSM_COG_10_";
+// The two Copernicus products on AWS Open Data share one 1-degree tiling and
+// one fetch path; only the bucket and the arc-second code in the name differ
+// (10 = 1 arc-second, GLO-30; 30 = 3 arc-seconds, GLO-90).
+bool is_copernicus_aws(lsdtt_dem_source source)
+{
+    return source == lsdtt_dem_source::cop30_aws || source == lsdtt_dem_source::cop90_aws;
+}
 
 // -----------------------------------------------------------------------------
 // gdal_dataset_guard / gdal_string_list_guard
@@ -919,6 +923,8 @@ std::string fetch_cache_key(const lsdtt_fetch_options& o)
         // Only for rows that publish a version, so other keys are unchanged.
         if (!info.data_version.empty()) key << "_v" << info.data_version;
     }
+
+    if (o.use_source_overviews) key << "_overviews";
 
     // Frame mode: the frame defines the grid. Added only in frame mode so
     // plain fetch keys are unaffected.
@@ -1886,6 +1892,7 @@ bool stamp_provenance(const std::string&                                       p
 bool parse_dem_source(const std::string& name, lsdtt_dem_source& out)
 {
     if (name == "cop30_aws")          { out = lsdtt_dem_source::cop30_aws;          return true; }
+    if (name == "cop90_aws")          { out = lsdtt_dem_source::cop90_aws;          return true; }
     if (name == "opentopography")     { out = lsdtt_dem_source::opentopography;     return true; }
     if (name == "planetary_computer") { out = lsdtt_dem_source::planetary_computer; return true; }
     for (const lsdtt_dem_source_info& info : dem_source_catalogue())
@@ -1901,6 +1908,7 @@ std::string dem_source_name(lsdtt_dem_source source)
     switch (source)
     {
         case lsdtt_dem_source::cop30_aws:          return "cop30_aws";
+        case lsdtt_dem_source::cop90_aws:          return "cop90_aws";
         case lsdtt_dem_source::opentopography:     return "opentopography";
         case lsdtt_dem_source::planetary_computer: return "planetary_computer";
         case lsdtt_dem_source::us_3dep:            return "us_3dep";
@@ -1977,6 +1985,25 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         cop.link_probe_expected = "tiff";
         cop.link_probe_range_bytes = 16384;
         rows.push_back(cop);
+
+        lsdtt_dem_source_info cop90 = cop;
+        cop90.id = lsdtt_dem_source::cop90_aws;
+        cop90.name = "cop90_aws";
+        cop90.title = "Copernicus GLO-90 (AWS Open Data)";
+        cop90.licence_attribution =
+            "Copernicus DEM GLO-90: produced using Copernicus WorldDEM-90 "
+            "(c) DLR e.V. 2010-2014 and (c) Airbus Defence and Space GmbH "
+            "2014-2018, provided under COPERNICUS by the European Union and ESA.";
+        cop90.description =
+            "Copernicus GLO-90 -- a DIGITAL SURFACE MODEL (canopy and buildings "
+            "included), the 90 m (3 arc-second) version of cop30_aws. Heights in "
+            "metres above EGM2008 (geoid). Global and keyless: for large areas, "
+            "where it reads far less data than resampling cop30_aws.";
+        cop90.accessed = "2026-12-13";
+        cop90.native_resolutions_metres = {90.0};
+        cop90.default_resolution_metres = 90.0;
+        cop90.link_probe_url = cop90_tile_url("N46_00_E010_00").substr(std::strlen("/vsicurl/"));
+        rows.push_back(cop90);
 
         lsdtt_dem_source_info ot;
         ot.id = lsdtt_dem_source::opentopography;
@@ -2808,8 +2835,15 @@ std::vector<std::string> cop30_tiles_for_bbox(double west, double south,
 
 std::string cop30_tile_url(const std::string& tile_name)
 {
-    return std::string(k_cop30_url_prefix) + tile_name + "_DEM/" +
-           "Copernicus_DSM_COG_10_" + tile_name + "_DEM.tif";
+    const std::string stem = "Copernicus_DSM_COG_10_" + tile_name + "_DEM";
+    return "/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/" + stem + "/" + stem + ".tif";
+}
+
+
+std::string cop90_tile_url(const std::string& tile_name)
+{
+    const std::string stem = "Copernicus_DSM_COG_30_" + tile_name + "_DEM";
+    return "/vsicurl/https://copernicus-dem-90m.s3.amazonaws.com/" + stem + "/" + stem + ".tif";
 }
 
 
@@ -3264,9 +3298,11 @@ bool preflight_source(const lsdtt_fetch_options& o, std::string& error)
     {
         if (model_choice != "source_default")
         {
-            error = (o.source == lsdtt_dem_source::cop30_aws)
-                  ? "Copernicus GLO-30 is a DSM only; surface_model_choice must be "
-                    "source_default for cop30_aws"
+            error = is_copernicus_aws(o.source)
+                  ? std::string("Copernicus GLO-") +
+                    (o.source == lsdtt_dem_source::cop90_aws ? "90" : "30") +
+                    " is a DSM only; surface_model_choice must be "
+                    "source_default for " + info.name
                   : "surface_model_choice applies to catalogue sources only; leave it "
                     "at source_default for " + info.name;
             return false;
@@ -3476,6 +3512,12 @@ std::vector<std::pair<std::string, std::string>> legacy_provenance(
         datum = "EGM2008";
         resolution = "30";
     }
+    if (o.source == lsdtt_dem_source::cop90_aws)
+    {
+        surface = "DSM";
+        datum = "EGM2008";
+        resolution = "90";
+    }
     if (o.source == lsdtt_dem_source::planetary_computer)
     {
         dataset = o.pc_collection.empty() ? "cop-dem-glo-30" : o.pc_collection;
@@ -3666,14 +3708,15 @@ lsdtt_fetch_result diagnose_link_failure_impl(const lsdtt_dem_source_info& info,
         case lsdtt_link_outcome::fine:
             break;
     }
+    const std::string glo = info.id == lsdtt_dem_source::cop90_aws ? "GLO-90" : "GLO-30";
     switch (if_fine)
     {
         case fetch_detail::link_fine_rule::keep_original:
             return r;
         case fetch_detail::link_fine_rule::cop30_no_tiles_here:
-            r.message = "lsdtt::fetch_dem: no GLO-30 tiles here: tile(s) [" + detail +
-                        "] do not exist, so the area is open ocean or outside Copernicus "
-                        "GLO-30 coverage (the download link was checked and works)";
+            r.message = "lsdtt::fetch_dem: no " + glo + " tiles here: tile(s) [" + detail +
+                        "] do not exist, so the area is open ocean or outside Copernicus " +
+                        glo + " coverage (the download link was checked and works)";
             return r;
         case fetch_detail::link_fine_rule::listed_file_missing:
             r.ok = false;
@@ -4795,7 +4838,12 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
     }
 
     lsdtt_fetch_result result;
-    if (options.source == lsdtt_dem_source::cop30_aws)
+    const auto copernicus_tile_url = [&options](const std::string& tile)
+    {
+        return options.source == lsdtt_dem_source::cop90_aws ? cop90_tile_url(tile)
+                                                             : cop30_tile_url(tile);
+    };
+    if (is_copernicus_aws(options.source))
     {
         result.tiles = cop30_tiles_for_bbox(options.west, options.south,
                                             options.east, options.north);
@@ -5031,7 +5079,7 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
         }
         else if (result.tiles.size() == 1)
         {
-            source.reset(GDALOpen(cop30_tile_url(result.tiles[0]).c_str(),
+            source.reset(GDALOpen(copernicus_tile_url(result.tiles[0]).c_str(),
                                   GA_ReadOnly));
         }
         else
@@ -5042,7 +5090,7 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
             url_ptrs.reserve(result.tiles.size());
             for (const std::string& tile : result.tiles)
             {
-                urls.push_back(cop30_tile_url(tile));
+                urls.push_back(copernicus_tile_url(tile));
             }
             for (const std::string& url : urls) url_ptrs.push_back(url.c_str());
 
@@ -5070,15 +5118,15 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
             msg << result.tiles[i];
         }
         msg << "] -- the host may be unreachable, or the bounding box may lie "
-               "outside Copernicus GLO-30 coverage";
-        // Link fine: for cop30_aws the tiles do not exist (open ocean).
+               "outside Copernicus coverage";
+        // Link fine: for cop30_aws and cop90_aws the tiles do not exist (open ocean).
         std::string tile_list;
         for (const std::string& tile : result.tiles)
             tile_list += (tile_list.empty() ? "" : ", ") + tile;
-        const bool cop30 = options.source == lsdtt_dem_source::cop30_aws;
+        const bool copernicus = is_copernicus_aws(options.source);
         return fetch_detail::diagnose_link_failure(dem_source_info(options.source), options,
                                      make_skip(msg.str()),
-                                     cop30 ? fetch_detail::link_fine_rule::cop30_no_tiles_here
+                                     copernicus ? fetch_detail::link_fine_rule::cop30_no_tiles_here
                                            : fetch_detail::link_fine_rule::keep_original,
                                      tile_list);
     }
@@ -5092,6 +5140,20 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
     cut_args.add(format_double(options.north, 10));
     cut_args.add(format_double(options.east,  10));
     cut_args.add(format_double(options.south, 10));
+    if (options.use_source_overviews && is_copernicus_aws(options.source))
+    {
+        const double step = std::floor(options.grid_spacing /
+                                       dem_source_info(options.source).default_resolution_metres);
+        if (step >= 2.0)
+        {
+            const std::string percent = format_double(100.0 / step, 6) + "%";
+            cut_args.add("-outsize");
+            cut_args.add(percent);
+            cut_args.add(percent);
+            cut_args.add("-r");
+            cut_args.add("average");
+        }
+    }
 
     GDALTranslateOptions* cut_opts =
         GDALTranslateOptionsNew(cut_args.get(), nullptr);
@@ -5528,6 +5590,55 @@ void fetch_bbox_for_frame(const lsdtt_oblique_frame& frame, double pad_metres,
     south = std::max(-90.0, south - dlat);
     north = std::min(90.0, north + dlat);
 }
+
+bool trim_outer_nodata_ring(const std::string& path, int* n_cols, int* n_rows)
+{
+    gdal_init();
+    const std::string temp = path + ".trim.tif";
+    {
+        gdal_dataset_guard ds(GDALOpen(path.c_str(), GA_ReadOnly));
+        if (!ds) throw std::runtime_error("lsdtt::trim_outer_nodata_ring: could not open " + path);
+        const int nx = GDALGetRasterXSize(ds.get()), ny = GDALGetRasterYSize(ds.get());
+        GDALRasterBandH band = GDALGetRasterBand(ds.get(), 1);
+        int has_nodata_value = 0;
+        const float nodata = static_cast<float>(GDALGetRasterNoDataValue(band, &has_nodata_value));
+        if (nx < 4 || ny < 4) return false;
+
+        bool in_ring = false;
+        std::vector<float> row(static_cast<std::size_t>(nx));
+        for (int r = 0; r < ny; ++r)
+        {
+            if (GDALRasterIO(band, GF_Read, 0, r, nx, 1, row.data(), nx, 1, GDT_Float32, 0, 0) != CE_None)
+                throw std::runtime_error("lsdtt::trim_outer_nodata_ring: could not read " + path);
+            for (int c = 0; c < nx; ++c)
+            {
+                const float z = row[static_cast<std::size_t>(c)];
+                if (std::isfinite(z) && !(has_nodata_value && z == nodata)) continue;
+                if (r > 0 && c > 0 && r < ny - 1 && c < nx - 1) return false;
+                in_ring = true;
+            }
+        }
+        if (!in_ring) return false;
+
+        gdal_string_list_guard args;
+        for (const std::string& a : {std::string("-srcwin"), std::string("1"), std::string("1"),
+                                     std::to_string(nx - 2), std::to_string(ny - 2), std::string("-co"),
+                                     std::string("COMPRESS=DEFLATE"), std::string("-co"), std::string("TILED=YES")})
+            args.add(a);
+        GDALTranslateOptions* options = GDALTranslateOptionsNew(args.get(), nullptr);
+        int usage_error = 0;
+        gdal_dataset_guard trimmed(options ? GDALTranslate(temp.c_str(), ds.get(), options, &usage_error) : nullptr);
+        if (options) GDALTranslateOptionsFree(options);
+        if (!trimmed || usage_error)
+            throw std::runtime_error("lsdtt::trim_outer_nodata_ring: could not write " + temp);
+        if (n_cols) *n_cols = nx - 2;
+        if (n_rows) *n_rows = ny - 2;
+    }
+    if (VSIRename(temp.c_str(), path.c_str()) != 0)
+        throw std::runtime_error("lsdtt::trim_outer_nodata_ring: could not replace " + path);
+    return true;
+}
+
 
 // =============================================================================
 // fetch_dem

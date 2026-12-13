@@ -88,7 +88,8 @@ enum class lsdtt_dem_source
     nz_lidar,             // LINZ national 1 m DEM/DSM (New Zealand), public S3. No key.
     gb_sct_lidar,         // Scottish Remote Sensing Portal lidar, public S3. No key.
     jp_gsi,               // GSI elevation tiles 1/5/10 m (Japan), XYZ PNG. No key.
-    gem15                 // Google GEM-15 v1.1 15 m DTM/DSM (near-global), static STAC. No key.
+    gem15,                // Google GEM-15 v1.1 15 m DTM/DSM (near-global), static STAC. No key.
+    cop90_aws             // Copernicus GLO-90, AWS Open Data. No key.
 };
 
 // Parse a user-facing source name ("cop30_aws", ...). Returns false if unknown.
@@ -103,7 +104,7 @@ std::string dem_source_name(lsdtt_dem_source source);
 //
 // One row of the source catalogue. Every source has a row, so `-h dem_source`
 // can describe them offline and messages can say what a source is. The three
-// original sources (cop30_aws, opentopography, planetary_computer) are marked
+// Copernicus AWS sources, opentopography and planetary_computer are marked
 // legacy_path: they keep their own fetch code, and their row is used only for
 // help text, the banner and provenance.
 //
@@ -344,6 +345,12 @@ struct lsdtt_fetch_options
     // GDAL's warp extent arithmetic. 0 keeps the full warped extent.
     int size_px = 0;
 
+    // Copernicus AWS sources only: read the overviews of the source tiles, with
+    // averaging, when grid_spacing is at least twice the source's resolution,
+    // so a coarse DEM of a large area downloads a fraction of the tiles. Off
+    // by default: the heights differ slightly from a full-resolution read.
+    bool use_source_overviews = false;
+
     // Opt-in caching. Empty = no caching; the fetch always runs and writes only
     // to out_path. When set, a previously fetched raster with the same cache key
     // is reused instead of re-downloading.
@@ -360,7 +367,7 @@ struct lsdtt_fetch_options
     // Native product resolution to fetch (nominal metres). 0: the source's
     // default product; for planetary_computer, 0 keeps every item the search
     // returns (the original behaviour) and a value keeps only items whose
-    // STAC gsd equals it. Ignored by cop30_aws and opentopography.
+    // STAC gsd equals it. Ignored by cop30_aws, cop90_aws and opentopography.
     double source_resolution_metres = 0.0;
 
     // "source_default", "dtm" or "dsm". Asking for a product a source does
@@ -483,6 +490,16 @@ struct lsdtt_fetch_result
 lsdtt_fetch_result fetch_dem(const lsdtt_fetch_options& options,
                              const std::string&         out_path);
 
+// Takes the outermost ring of pixels off the GeoTIFF at `path` when that ring
+// holds nodata and no other pixel does, so the DEM is left with no nodata. The
+// valid pixels next to the ring become the raster border, which the pit fill
+// takes as exits; nodata in the outermost ring alone is not seen by the fill.
+// Any other DEM is left as it is. Pixel values, grid alignment, projection and
+// metadata are kept. Returns true if the file was trimmed, and then updates
+// n_cols and n_rows if given. Throws std::runtime_error if the file cannot be
+// read or rewritten.
+bool trim_outer_nodata_ring(const std::string& path, int* n_cols = nullptr, int* n_rows = nullptr);
+
 
 // -----------------------------------------------------------------------------
 // Helpers, exposed for testing and for callers that need them directly.
@@ -505,6 +522,9 @@ std::vector<std::string> cop30_tiles_for_bbox(double west, double south,
 
 // Full /vsicurl/ URL for one Copernicus GLO-30 tile.
 std::string cop30_tile_url(const std::string& tile_name);
+
+// The same tile of GLO-90 (the tiling and tile names are those of GLO-30).
+std::string cop90_tile_url(const std::string& tile_name);
 
 // True if GDAL can make HTTP requests at all (built with curl).
 bool http_available();

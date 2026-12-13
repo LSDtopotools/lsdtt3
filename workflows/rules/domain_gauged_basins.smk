@@ -4,11 +4,14 @@
 # The unit of work is a group: one DEM and the sample points inside it.
 #   1. lsdtt-chi-analysis snaps each point by its reported area, makes its
 #      basin, and scores one straight chi-elevation line over the m/n list;
-#   2. when lsdviztools3 is found (see `figures`): the chi-elevation profile of
+#   2. the scores are compared with the cutoffs in `candidate_criteria`, for a
+#      table of every basin that says which cutoffs it fails;
+#   3. when lsdviztools3 is found (see `figures`): the chi-elevation profile of
 #      every scored basin with the misfit from that line under it.
 #
 # Configuration: config/gauged_basins.yaml. Outputs:
 #   <io.root>/<run_id>/groups/<group>/   lsdtt-chi-analysis outputs
+#   <io.root>/<run_id>/candidates.csv    every point: scores, is_candidate, reasons
 #   <io.root>/<run_id>/figures/          PNGs
 
 import csv as _csv
@@ -64,6 +67,61 @@ def gb_groups():
 GB_GROUPS = gb_groups() if GB_ON else {}
 
 
+# Cutoffs of `candidate_criteria`: {key: (column, "min" | "max")}. The scores are
+# lsdtt-chi-analysis columns; nothing is computed here.
+GB_CUTOFFS = {
+    "min_r2_linear_best": ("r2_linear_best", "min"),
+    "min_durbin_watson": ("durbin_watson", "min"),
+    "min_durbin_watson_trunk": ("durbin_watson_trunk", "min"),
+    "max_bend_share": ("bend_share", "max"),
+    "min_n_sources": ("n_sources", "min"),
+}
+GB_SWITCHES = ("exclude_mn_at_sweep_edge", "exclude_area_mismatch")
+
+
+def gb_criteria():
+    """candidate_criteria, checked. A cutoff set to null is not applied."""
+    criteria = dict(GB.get("candidate_criteria") or {})
+    unknown = sorted(set(criteria) - set(GB_CUTOFFS) - set(GB_SWITCHES))
+    if unknown:
+        raise ValueError(f"gauged_basins.candidate_criteria: unknown key(s) {', '.join(unknown)}; use "
+                         f"{', '.join([*GB_CUTOFFS, *GB_SWITCHES])}")
+    for key, value in criteria.items():
+        is_switch = isinstance(value, bool)
+        if value is not None and (is_switch != (key in GB_SWITCHES) or
+                                  not (is_switch or isinstance(value, (int, float)))):
+            raise ValueError(f"gauged_basins.candidate_criteria.{key}: "
+                             f"{'true or false' if key in GB_SWITCHES else 'a number or null'} expected, "
+                             f"got {value!r}")
+    return criteria
+
+
+def gb_failed_criteria(basin, score, criteria):
+    """The criteria a point fails; a score that is missing fails its cutoff."""
+    if score is None or score["status"] != "ok":
+        return ["not_scored"]
+    failed = []
+    for key, (column, side) in GB_CUTOFFS.items():
+        cutoff = criteria.get(key)
+        if cutoff is None:
+            continue
+        try:
+            value = float(score[column])
+        except ValueError:
+            value = float("nan")
+        if not (value >= cutoff if side == "min" else value < cutoff):
+            failed.append(key)
+    if criteria.get("exclude_mn_at_sweep_edge") and score["mn_at_sweep_edge"] != "0":
+        failed.append("exclude_mn_at_sweep_edge")
+    if criteria.get("exclude_area_mismatch") and basin["area_check"] == "mismatch":
+        failed.append("exclude_area_mismatch")
+    return failed
+
+
+if GB_ON:
+    gb_criteria()    # stop on a bad cutoff before any job runs
+
+
 wildcard_constraints:
     gbgroup=item_name_pattern(GB_GROUPS)
 
@@ -111,6 +169,47 @@ rule gauged_basins_chi:
         "mkdir -p {params.run_dir} && printf '%s' {params.text:q} > {output.param} && " + CLI_SHELL
 
 
+rule gauged_basins_candidates:
+    input:
+        basins=[f"{GB_DIR}/groups/{g}/{g}_sample_basins.csv" for g in GB_GROUPS],
+        scores=[f"{GB_DIR}/groups/{g}/{g}_sample_basins_chi_steady_state.csv" for g in GB_GROUPS]
+    output:
+        f"{GB_DIR}/candidates.csv"
+    params:
+        criteria=gb_criteria() if GB_ON else {},
+        id_columns=[c.strip() for c in str((GB.get("chi_analysis") or {}).get("sample_points_id_columns")
+                                           or "sample_id").split(",")]
+    message:
+        "gauged_basins: candidate basins"
+    run:
+        ids = params.id_columns
+        header, rows = None, []
+        for group, basins_fname, scores_fname in zip(GB_GROUPS, input.basins, input.scores):
+            with open(scores_fname, newline="", encoding="utf-8") as f:
+                reader = _csv.DictReader(f)
+                score_columns = [c for c in reader.fieldnames if c not in ids]
+                scores = {tuple(r[c] for c in ids): r for r in reader}
+            with open(basins_fname, newline="", encoding="utf-8") as f:
+                reader = _csv.DictReader(f)
+                basin_columns = [c for c in reader.fieldnames if c not in ids]
+                basins = list(reader)
+            # Both tables have a `status`: the basin's, and the score's.
+            renamed = {c: f"chi_{c}" if c in basin_columns else c for c in score_columns}
+            if header is None:
+                header = ["group", *ids, "is_candidate", "failed_criteria", *basin_columns, *renamed.values()]
+            for basin in basins:
+                score = scores.get(tuple(basin[c] for c in ids))
+                failed = gb_failed_criteria(basin, score, params.criteria)
+                rows.append({"group": group, **basin, "is_candidate": int(not failed),
+                             "failed_criteria": ";".join(failed),
+                             **({renamed[c]: score[c] for c in score_columns} if score else {})})
+        with open(output[0], "w", newline="", encoding="utf-8") as f:
+            writer = _csv.DictWriter(f, fieldnames=header, restval="")
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"gauged_basins: {sum(r['is_candidate'] for r in rows)} candidates of {len(rows)} points")
+
+
 rule gauged_basins_chi_figures:
     input:
         scores=[f"{GB_DIR}/groups/{g}/{g}_sample_basins_chi_steady_state.csv" for g in GB_GROUPS]
@@ -138,12 +237,13 @@ def gauged_basins_targets():
     if not GB_ON:
         return []
     outs = [f"{GB_DIR}/groups/{g}/{g}_sample_basins_chi_steady_state.csv" for g in GB_GROUPS]
+    outs.append(f"{GB_DIR}/candidates.csv")
     if gb_figures():
         outs.append(f"{GB_DIR}/figures")
     return outs
 
 
 def gauged_basins_manifest():
-    return [p for g in GB_GROUPS for p in (
+    return [f"{GB_DIR}/candidates.csv"] + [p for g in GB_GROUPS for p in (
         f"{GB_DIR}/groups/{g}/chi_analysis.param", f"{GB_DIR}/groups/{g}/{g}_sample_basins.csv",
         f"{GB_DIR}/groups/{g}/{g}_sample_basins_chi_steady_state.csv")]

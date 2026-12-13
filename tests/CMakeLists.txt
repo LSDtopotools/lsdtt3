@@ -12020,6 +12020,15 @@ add_test(NAME unit_dem_grouping
          COMMAND lsdtt-test-dem-grouping "${CMAKE_CURRENT_BINARY_DIR}/dem_grouping_output")
 lsdtt_set_tests_properties(unit_dem_grouping PROPERTIES LABELS "fetch")
 
+# The DEM box fitted to the basin above an outlet (outlet_box_choice:
+# reported_area): widening only the side a basin reaches, the coarse grid, pits,
+# the sea, wrong and missing areas, failures, nested outlets on one DEM, and
+# which basins share a DEM. Analytic valleys; no network.
+add_executable(lsdtt-test-outlet-dem-sizing cpp/test_outlet_dem_sizing.cpp)
+target_link_libraries(lsdtt-test-outlet-dem-sizing PRIVATE lsdtt3_cpu)
+add_test(NAME unit_outlet_dem_sizing COMMAND lsdtt-test-outlet-dem-sizing)
+lsdtt_set_tests_properties(unit_outlet_dem_sizing PROPERTIES LABELS "fetch")
+
 # Macrostrat lithology fetch (lsdtt-fetch-lithology), offline: tile maths, the
 # API parsers, the lith_primary rule, and a fetch from a committed synthetic
 # vector tile (tests/data/macrostrat_tiles). Skips (77) without GDAL's MVT driver.
@@ -14939,7 +14948,7 @@ set(LSDTT_DOMAIN_RULES
     # Depression breaching is flow preprocessing. Ahead of the raster rule
     # because "fill" would otherwise claim breach tests that mention filling.
     "breach"                 "network"
-    "raster|nodata|fill|tif|coastal|dem_grouping|vertical_units|multipart" "raster"
+    "raster|nodata|fill|tif|coastal|dem_grouping|dem_sizing|vertical_units|multipart" "raster"
     "param|secret|cli_reference|wheel_cli_inventory|version_consistency|python_bindings_smoke|test_env|configure_contract|run_record" "core"
     "depression_hierarchy"   "network"
     "point_input|point_attribute" "core"

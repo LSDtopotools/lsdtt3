@@ -819,6 +819,29 @@ void test_copernicus_frozen()
           fd::fetch_cache_key(cop) ==
           "cop30_aws_10_337000_46_457000_10_463000_46_543000_epsg32632_res30_0000"
           "_cubic_px128_nd_9999_0000.tif", fd::fetch_cache_key(cop));
+    {
+        // GLO-90: the same tiles in another bucket. Overview reads change the
+        // heights, so they change the key; the frozen key above has neither.
+        auto cop90 = cop;
+        cop90.source = lsdtt_dem_source::cop90_aws;
+        lsdtt_dem_source parsed{};
+        check("source: cop90_aws parses and names itself",
+              lsdtt::parse_dem_source("cop90_aws", parsed) && parsed == lsdtt_dem_source::cop90_aws &&
+              lsdtt::dem_source_name(parsed) == "cop90_aws");
+        check("source: cop90_aws tile URL",
+              lsdtt::cop90_tile_url("N46_00_E010_00") ==
+              "/vsicurl/https://copernicus-dem-90m.s3.amazonaws.com/Copernicus_DSM_COG_30_N46_00_E010_00_DEM/"
+              "Copernicus_DSM_COG_30_N46_00_E010_00_DEM.tif", lsdtt::cop90_tile_url("N46_00_E010_00"));
+        check("source: cop90_aws is listed as a 90 m DSM",
+              lsdtt::dem_source_info(lsdtt_dem_source::cop90_aws).default_resolution_metres == 90.0 &&
+              lsdtt::dem_source_info(lsdtt_dem_source::cop90_aws).description.find("SURFACE MODEL") !=
+                  std::string::npos);
+        auto overviews = cop90;
+        overviews.use_source_overviews = true;
+        check("cache: source and overview reads have their own keys",
+              fd::fetch_cache_key(cop90) != fd::fetch_cache_key(cop) &&
+              fd::fetch_cache_key(overviews) != fd::fetch_cache_key(cop90));
+    }
     check("frozen: planetary_computer cache key",
           fd::fetch_cache_key(pc) ==
           "planetary_computer_10_337000_46_457000_10_463000_46_543000_epsg32632"
@@ -1233,6 +1256,63 @@ std::string metadata_item(const std::string& path, const char* key)
     const std::string out = v ? v : "";
     GDALClose(ds);
     return out;
+}
+
+// The outermost ring goes only when it holds the only nodata.
+void test_trim_outer_nodata_ring()
+{
+    constexpr int nx = 9, ny = 7;
+    const auto make = [&](const std::string& path, const std::vector<int>& nodata_cells)
+    {
+        GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), path.c_str(), nx, ny, 1, GDT_Float32, nullptr);
+        double gt[6] = {500000.0, 90.0, 0.0, 5150000.0, 0.0, -90.0};
+        GDALSetGeoTransform(ds, gt);
+        GDALSetMetadataItem(ds, "LSDTT_DEM_SOURCE", "cop90_aws", nullptr);
+        std::vector<float> z(nx * ny);
+        for (int i = 0; i < nx * ny; ++i) z[static_cast<std::size_t>(i)] = static_cast<float>(100 + i);
+        for (const int i : nodata_cells) z[static_cast<std::size_t>(i)] = -9999.0f;
+        GDALRasterBandH band = GDALGetRasterBand(ds, 1);
+        GDALSetRasterNoDataValue(band, -9999.0);
+        const CPLErr e = GDALRasterIO(band, GF_Write, 0, 0, nx, ny, z.data(), nx, ny, GDT_Float32, 0, 0);
+        GDALClose(ds);
+        check("trim: fixture written", e == CE_None);
+    };
+    const std::string path = "/vsimem/trim.tif";
+    int w = 0, h = 0;
+
+    make(path, {0, 4, nx * 3});                      // a corner, the top and the west side
+    check("trim: nodata in the outer ring only is trimmed",
+          lsdtt::trim_outer_nodata_ring(path, &w, &h) && w == nx - 2 && h == ny - 2);
+    {
+        GDALDatasetH ds = GDALOpen(path.c_str(), GA_ReadOnly);
+        double gt[6] = {};
+        GDALGetGeoTransform(ds, gt);
+        std::vector<float> z((nx - 2) * (ny - 2));
+        const CPLErr e = GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Read, 0, 0, nx - 2, ny - 2, z.data(), nx - 2,
+                                      ny - 2, GDT_Float32, 0, 0);
+        bool same = e == CE_None && GDALGetRasterXSize(ds) == nx - 2 && GDALGetRasterYSize(ds) == ny - 2;
+        for (int r = 0; r < ny - 2; ++r)
+            for (int c = 0; c < nx - 2; ++c)
+                same = same && z[static_cast<std::size_t>(r * (nx - 2) + c)] ==
+                                   static_cast<float>(100 + (r + 1) * nx + c + 1);
+        GDALClose(ds);
+        check("trim: the other pixels keep their values", same);
+        check("trim: they keep their place on the grid",
+              gt[0] == 500090.0 && gt[3] == 5149910.0 && gt[1] == 90.0 && gt[5] == -90.0);
+    }
+    check("trim: metadata kept", metadata_item(path, "LSDTT_DEM_SOURCE") == "cop90_aws");
+    check("trim: a second call changes nothing", !lsdtt::trim_outer_nodata_ring(path));
+
+    make(path, {0, 4, nx * 3 + 4});                  // one nodata pixel further in
+    check("trim: a DEM with nodata further in is left alone", !lsdtt::trim_outer_nodata_ring(path));
+    make(path, {});
+    check("trim: a DEM without nodata is left alone", !lsdtt::trim_outer_nodata_ring(path));
+    VSIUnlink(path.c_str());
+
+    bool threw = false;
+    try { (void)lsdtt::trim_outer_nodata_ring("/vsimem/no_such_file.tif"); }
+    catch (const std::runtime_error&) { threw = true; }
+    check("trim: a missing file is an error", threw);
 }
 
 void test_catalogue_warp_offline()
@@ -3444,6 +3524,7 @@ void run_cog_bytes_network_tests(const std::string& output_dir)
     // are held to a looser bound and reported.
     const cog_case cases[] = {
         {lsdtt::lsdtt_dem_source::cop30_aws, "cop30_aws", 10.40, 46.50, 10.413, 46.509, 30.0},
+        {lsdtt::lsdtt_dem_source::cop90_aws, "cop90_aws", 10.40, 46.50, 10.44, 46.53, 90.0, 0.30},
         {lsdtt::lsdtt_dem_source::planetary_computer, "planetary_computer", 10.40, 46.50, 10.413,
          46.509, 30.0},
         {lsdtt::lsdtt_dem_source::us_3dep, "us_3dep", -105.28, 39.97, -105.268, 39.979, 10.0},
@@ -4102,6 +4183,7 @@ int main(int argc, char** argv)
     std::cout << "\n";
     test_stac_parsing();
     std::cout << "\n";
+    test_trim_outer_nodata_ring();
     test_catalogue_warp_offline();
     std::cout << "\n";
     test_polar_sources();
