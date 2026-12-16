@@ -89,7 +89,8 @@ enum class lsdtt_dem_source
     gb_sct_lidar,         // Scottish Remote Sensing Portal lidar, public S3. No key.
     jp_gsi,               // GSI elevation tiles 1/5/10 m (Japan), XYZ PNG. No key.
     gem15,                // Google GEM-15 v1.1 15 m DTM/DSM (near-global), static STAC. No key.
-    cop90_aws             // Copernicus GLO-90, AWS Open Data. No key.
+    cop90_aws,            // Copernicus GLO-90, AWS Open Data. No key.
+    gb_eng_lidar          // Environment Agency lidar composite 1/2 m (England), WCS. No key.
 };
 
 // Parse a user-facing source name ("cop30_aws", ...). Returns false if unknown.
@@ -191,6 +192,20 @@ struct lsdtt_dem_source_info
     // The service has no nodata value and returns 0 outside the country (and
     // over sea): 0 is set as nodata, so a border is not a cliff to 0 m.
     bool   wcs_zero_is_nodata = false;
+    // Services that publish one coverage per resolution and surface model,
+    // each at its own URL (Environment Agency): one layer per pair, used in
+    // place of wcs_url, wcs_coverage_by_model and wcs_pixel_metres (see
+    // fetch_detail::wcs_layer_info). wcs_url and wcs_coverage_by_model still
+    // name the default layer, which the link check probes. Every layer's grid
+    // must lie on wcs_origin_x / wcs_origin_y.
+    struct wcs_layer
+    {
+        double      resolution_metres = 0.0;
+        std::string model;          // "dtm" or "dsm"
+        std::string url;            // base URL, without a query
+        std::string coverage_id;
+    };
+    std::vector<wcs_layer> wcs_layers;
     // Grid-keyed public bucket (no catalogue): file names are computed from
     // coordinates in grid_epsg, and a file that does not exist means no data
     // there. Collections are listed oldest first; one is used per fetch

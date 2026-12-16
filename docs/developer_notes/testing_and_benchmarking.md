@@ -6026,6 +6026,24 @@ PROJ grids installed, so sizes, ranges and metadata are asserted instead.
 - A stale `.aux.xml` statistics file made a corrected output look unchanged:
   clear it before reading `gdalinfo -stats` on a rewritten file.
 
+### England lidar composite (2026-12-16)
+
+`gb_eng_lidar` (Environment Agency LIDAR Composite, 1 m and 2 m, DTM and
+first-return DSM) goes through the WCS route. Each of its four products is a
+separate service with its own coverage id, so the row lists them in
+`wcs_layers`. Offline checks in `unit_raster_fetch`: one layer per
+(resolution, model) pair, the 2 m DSM resolves to its own URL and coverage, a
+pair the row does not serve is refused, a row without layers is unchanged, the
+GetCoverage URL is pinned (axes `E` / `N`), every published grid corner lies on
+the row's origin, and requests over Paris or at 0.5 m are refused before any
+request. `network_raster_fetch` fetches a 256 x 256 window at 1 m (DTM) and at
+2 m (DSM) in the Yorkshire Dales.
+
+The service refuses responses over 50 MB, so chunks are 3000 x 3000 cells
+(36 MB as Float32). A 6540 x 4455 output at 1 m in EPSG:27700 took six
+requests and 64 s; its top-left 100 x 100 cells were identical (maximum difference 0.0) to a direct GetCoverage of the same window,
+so on the native grid the fetch does not change the values.
+
 ---
 
 ## 10b. Surface metrics (`lsdtt-surface-metrics`)

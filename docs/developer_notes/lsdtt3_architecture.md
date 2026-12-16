@@ -1383,7 +1383,7 @@ Current CLI programs are:
   key file, never a parameter — `lsdtt_secret`), and a catalogue of keyless
   national and polar high-resolution sources (US 3DEP, ArcticDEM / REMA, Norway,
   Netherlands, Spain, Poland, Canada HRDEM, swissALTI3D, New Zealand, Scotland,
-  Japan) reached by STAC, WCS or grid-keyed buckets
+  England, Japan) reached by STAC, WCS or grid-keyed buckets
   (`dem_source_catalogue()` in `lsdtt_raster_fetch`). Size limits
   (`max_output_pixels`, `max_download_megabytes`, `max_tiles`) are checked
   before downloading; every output carries provenance metadata. Outlets mode
@@ -1977,8 +1977,13 @@ whose CRS and spacing heuristics a fetch must not apply). Sources:
 (resolutions, surface models, vertical datum, coverage, attribution, access by
 STAC, WCS or grid-keyed bucket): `us_3dep`, `arctic_arcticdem`,
 `antarctic_rema`, `no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`, `ca_hrdem`,
-`ch_swissalti3d`, `nz_lidar`, `gb_sct_lidar`, `jp_gsi`. Size limits are
-checked before any download; every output carries provenance metadata.
+`ch_swissalti3d`, `nz_lidar`, `gb_sct_lidar`, `gb_eng_lidar`, `jp_gsi`. A WCS
+row whose service publishes one coverage per resolution and surface model, each
+at its own URL (`gb_eng_lidar`), lists them in `wcs_layers`;
+`fetch_detail::wcs_layer_info` turns it into a single-coverage row before the
+size check and the fetch, so the chunking and staging code sees one coverage.
+Size limits are checked before any download; every output carries provenance
+metadata.
 `lsdtt_raster_fetch_detail.hpp` exposes the cache key, STAC request bodies and
 warp arguments so offline tests pin exactly what a fetch asks GDAL to do.
 

@@ -253,6 +253,9 @@ int main(int argc, char* argv[])
         "gb_sct_lidar (Scotland, 0.5 or 1 m by survey phase, dtm or dsm, patchy; see "
         "source_collection_choice): lidar tiles "
         "read straight from public buckets, keyless. "
+        "gb_eng_lidar (England, Environment Agency lidar composite, 1 m (default) "
+        "or 2 m, dtm or dsm, patchy, heights above ODN): from the Environment "
+        "Agency WCS services, keyless, fetched on its native grid. "
         "jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI "
         "elevation tiles, keyless. "
         "gem15 (near-global 60 S to 84 N except Russia, China, Mongolia, Greenland and "
@@ -276,7 +279,8 @@ int main(int argc, char* argv[])
     help_map["source_resolution_metres"] = {"float","0",
         "Native resolution of the product to fetch (nominal metres).",
         "0 takes the source's default product (us_3dep, arctic_arcticdem, "
-        "antarctic_rema, jp_gsi: 10 m; ca_hrdem: 1 m; ch_swissalti3d: 2 m; the WCS sources, "
+        "antarctic_rema, jp_gsi: 10 m; ca_hrdem, gb_eng_lidar: 1 m; ch_swissalti3d: 2 m; "
+        "the other WCS sources, "
         "nz_lidar, gb_sct_lidar and gem15 (15 m) offer one resolution each). For "
         "planetary_computer, 0 uses every item the search returns and a value "
         "keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). "

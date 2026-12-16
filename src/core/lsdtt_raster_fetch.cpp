@@ -1070,6 +1070,27 @@ fetch_extent output_area_in(const lsdtt_fetch_options& o, int native_epsg, int t
 } // namespace
 
 
+bool wcs_layer_info(const lsdtt_dem_source_info& info,
+                    double                       resolution_metres,
+                    const std::string&           model,
+                    lsdtt_dem_source_info&       out)
+{
+    out = info;
+    if (info.wcs_layers.empty()) return true;
+    for (const lsdtt_dem_source_info::wcs_layer& layer : info.wcs_layers)
+    {
+        if (layer.model == model &&
+            std::abs(layer.resolution_metres - resolution_metres) < 1e-9)
+        {
+            out.wcs_url = layer.url;
+            out.wcs_coverage_by_model = {{layer.model, layer.coverage_id}};
+            out.wcs_pixel_metres = layer.resolution_metres;
+            return true;
+        }
+    }
+    return false;
+}
+
 fetch_extent wcs_native_extent(const lsdtt_fetch_options&   o,
                                const lsdtt_dem_source_info& info,
                                int                          target_epsg)
@@ -1922,6 +1943,7 @@ std::string dem_source_name(lsdtt_dem_source source)
         case lsdtt_dem_source::ch_swissalti3d:     return "ch_swissalti3d";
         case lsdtt_dem_source::nz_lidar:           return "nz_lidar";
         case lsdtt_dem_source::gb_sct_lidar:       return "gb_sct_lidar";
+        case lsdtt_dem_source::gb_eng_lidar:       return "gb_eng_lidar";
         case lsdtt_dem_source::jp_gsi:             return "jp_gsi";
         case lsdtt_dem_source::gem15:              return "gem15";
     }
@@ -2496,6 +2518,71 @@ const std::vector<lsdtt_dem_source_info>& dem_source_catalogue()
         sct.link_probe_expected = "tiff";
         sct.link_probe_range_bytes = 16384;
         rows.push_back(sct);
+
+        // Environment Agency lidar composite (England). One WCS per product,
+        // each with its own URL and coverage id; checked live 2026-12-16:
+        // Fees NONE, AccessConstraints NONE, axes E / N, Float32 GeoTIFF with
+        // nodata -3.4028e38, and a 50 MB limit per response (3000 x 3000
+        // Float32 is 36 MB). The DTM grids start at (80000, 665000) and the
+        // DSM grids at (133000, 657601) at 1 m and (133000, 657602) at 2 m:
+        // all of them lie on the 2 m lattice of the British National Grid
+        // origin except the 1 m DSM, which lies on its 1 m lattice, so the
+        // origin (0, 0) serves every layer.
+        lsdtt_dem_source_info eng;
+        eng.id = lsdtt_dem_source::gb_eng_lidar;
+        eng.name = "gb_eng_lidar";
+        eng.title = "Environment Agency lidar composite (England)";
+        eng.provider = "Environment Agency, via the environment.data.gov.uk WCS services";
+        eng.licence_attribution =
+            "LIDAR Composite DTM / First Return DSM, Environment Agency, from the "
+            "environment.data.gov.uk WCS (no fees or access constraints declared by "
+            "the service; published under the Open Government Licence v3.0). "
+            "Contains Environment Agency information (c) Environment Agency "
+            "copyright and/or database right.";
+        eng.coverage_text = "England (a composite of surveys: gaps remain, mostly in "
+                            "upland and some rural areas)";
+        eng.description =
+            "Environment Agency LIDAR Composite -- dtm is a DIGITAL TERRAIN MODEL "
+            "(bare earth, from airborne lidar); dsm is the First Return DIGITAL "
+            "SURFACE MODEL (canopy and buildings included). 1 m (default) or 2 m on "
+            "the British National Grid (EPSG:27700). Heights in metres above "
+            "Ordnance Datum Newlyn (ODN). The composite merges surveys of different "
+            "years, and areas no survey covered are NoData.";
+        eng.accessed = "2026-12-16";
+        eng.native_resolutions_metres = {1.0, 2.0};
+        eng.default_resolution_metres = 1.0;
+        eng.surface_models = {"dtm", "dsm"};
+        eng.default_surface_model = "dtm";
+        eng.vertical_datum = "ODN";
+        eng.coverage_envelopes = {{-7.11, 49.85, 2.09, 55.88}};
+        eng.native_grid_projected = true;
+        {
+            const std::string base = "https://environment.data.gov.uk/spatialdata/";
+            eng.wcs_layers = {
+                {1.0, "dtm", base + "lidar-composite-digital-terrain-model-dtm-1m/wcs",
+                 "13787b9a-26a4-4775-8523-806d13af58fc__Lidar_Composite_Elevation_DTM_1m"},
+                {2.0, "dtm", base + "lidar-composite-digital-terrain-model-dtm-2m/wcs",
+                 "09ea3b37-df3a-4e8b-ac69-fb0842227b04__Lidar_Composite_Elevation_DTM_2m"},
+                {1.0, "dsm", base + "lidar-composite-digital-surface-model-first-return-dsm-1m/wcs",
+                 "df4e3ec3-315e-48aa-aaaf-b5ae74d7b2bb__Lidar_Composite_Elevation_FZ_DSM_1m"},
+                {2.0, "dsm", base + "lidar-composite-digital-surface-model-first-return-dsm-2m/wcs",
+                 "54167602-36c8-4b2b-80ec-ebb6267b6b1e__Lidar_Composite_Elevation_FZ_DSM_2m"}};
+        }
+        eng.wcs_url = eng.wcs_layers.front().url;   // the default layer (dtm, 1 m)
+        eng.wcs_version = "2.0.1";
+        eng.wcs_coverage_by_model = {{"dtm", eng.wcs_layers.front().coverage_id}};
+        eng.wcs_format = "image/tiff";
+        eng.wcs_native_epsg = 27700;
+        eng.wcs_origin_x = 0.0;
+        eng.wcs_origin_y = 0.0;
+        eng.wcs_pixel_metres = 1.0;
+        eng.wcs_x_axis = "E";
+        eng.wcs_y_axis = "N";
+        eng.wcs_max_chunk_side = 3000;   // the service refuses responses over 50 MB
+        eng.link_probe_url = wcs_capabilities_url(eng);
+        eng.link_probe_kind = lsdtt_link_probe_kind::xml_capabilities;
+        eng.link_probe_expected = eng.wcs_coverage_by_model.front().second;
+        rows.push_back(eng);
 
         lsdtt_dem_source_info jp;
         jp.id = lsdtt_dem_source::jp_gsi;
@@ -3425,14 +3512,22 @@ bool preflight_size(const lsdtt_fetch_options& o, int epsg, std::string& error)
     double cell_degrees = 1.0 / 3600.0;   // GLO-30 and the 1 arc-second products
     if (!info.wcs_url.empty())
     {
-        // The native cells requested, exactly as the chunk planner will ask.
+        // The native cells requested, exactly as the chunk planner will ask,
+        // on the layer for the chosen resolution and surface model.
+        lsdtt_dem_source_info layer;
+        if (!fetch_detail::wcs_layer_info(info, resolved_source_resolution(o, info),
+                                          resolved_surface_model(o, info), layer))
+        {
+            error = info.name + " has no coverage for that resolution and surface model";
+            return false;
+        }
         double cells = 0.0;
         try
         {
             const fetch_detail::fetch_extent native =
-                fetch_detail::wcs_native_extent(o, info, o.use_frame ? 0 : epsg);
-            cells = ((native.x_max - native.x_min) / info.wcs_pixel_metres) *
-                    ((native.y_max - native.y_min) / info.wcs_pixel_metres);
+                fetch_detail::wcs_native_extent(o, layer, o.use_frame ? 0 : epsg);
+            cells = ((native.x_max - native.x_min) / layer.wcs_pixel_metres) *
+                    ((native.y_max - native.y_min) / layer.wcs_pixel_metres);
         }
         catch (const std::exception& e)
         {
@@ -3443,7 +3538,7 @@ bool preflight_size(const lsdtt_fetch_options& o, int epsg, std::string& error)
         {
             error = "the " + info.name + " download would be " +
                     format_double(cells, 0) + " native " +
-                    list_of({info.wcs_pixel_metres}) + " m cells, more than "
+                    list_of({layer.wcs_pixel_metres}) + " m cells, more than "
                     "max_output_pixels (" + std::to_string(o.max_output_pixels) +
                     "); fetch a smaller area or raise max_output_pixels";
             return false;
@@ -4546,7 +4641,13 @@ lsdtt_fetch_result fetch_catalogue_source(const lsdtt_fetch_options& options,
     const double res = resolved_source_resolution(options, info);
     const std::string model = resolved_surface_model(options, info);
     if (!info.wcs_url.empty())
-        return fetch_wcs_source(options, info, res, model, out_path, result);
+    {
+        lsdtt_dem_source_info layer;
+        if (!fetch_detail::wcs_layer_info(info, res, model, layer))
+            return make_error("lsdtt::fetch_dem: " + info.name + " has no coverage at " +
+                              list_of({res}) + " m for " + model);
+        return fetch_wcs_source(options, layer, res, model, out_path, result);
+    }
     if (!info.grid_base_url.empty())
         return fetch_grid_source(options, info, res, model, out_path, result);
     if (!info.xyz_layers.empty())

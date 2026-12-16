@@ -58,6 +58,16 @@ std::string catalogue_stac_collection(const lsdtt_dem_source_info& info,
 
 // ---- WCS (catalogue rows with a wcs_url) ----
 
+// The row as a single-coverage WCS row for one resolution and surface model.
+// A row with wcs_layers comes back with wcs_url, wcs_coverage_by_model (that
+// model only) and wcs_pixel_metres taken from the matching layer; a row
+// without layers comes back unchanged. False, with the row unchanged, if the
+// row has layers but none for that pair.
+bool wcs_layer_info(const lsdtt_dem_source_info& info,
+                    double                       resolution_metres,
+                    const std::string&           model,
+                    lsdtt_dem_source_info&       out);
+
 // The native-grid extent to request: the output area (the snapped target
 // extent, or the bbox in frame mode) transformed to the native CRS, snapped
 // outward to native pixel edges and padded for the resampling kernel.

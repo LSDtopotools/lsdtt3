@@ -481,7 +481,7 @@ retry cap.
 | `cop30_aws` | **no** | Copernicus GLO-30 on AWS Open Data. Global 30 m. The default; start here. |
 | `planetary_computer` | **no** | Microsoft Planetary Computer. Asset URLs are signed automatically. Opens up many other STAC collections. |
 | `opentopography` | **yes** | OpenTopography REST API. Free key; needed for its other datasets. |
-| `us_3dep`, `arctic_arcticdem`, `antarctic_rema`, `no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`, `ca_hrdem`, `ch_swissalti3d`, `nz_lidar`, `gb_sct_lidar`, `jp_gsi` | **no** | National and polar high-resolution DEMs; see the next section. |
+| `us_3dep`, `arctic_arcticdem`, `antarctic_rema`, `no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`, `ca_hrdem`, `ch_swissalti3d`, `nz_lidar`, `gb_sct_lidar`, `gb_eng_lidar`, `jp_gsi` | **no** | National and polar high-resolution DEMs; see the next section. |
 
 Anything else is an error, never a silent substitution to a different provider.
 `lsdtt-fetch-raster -h dem_source` prints every source with its surface or
@@ -576,6 +576,7 @@ an account or a key.
 | `ch_swissalti3d` | swisstopo swissALTI3D | DTM | 0.5, 2 (2) | LN02 | Switzerland, Liechtenstein |
 | `nz_lidar` | LINZ national lidar DEM / DSM | DTM or DSM | 1 | NZVD2016 | New Zealand |
 | `gb_sct_lidar` | Lidar for Scotland (SRSP) | DTM or DSM | 0.5 or 1 by survey phase | ODN | parts of Scotland |
+| `gb_eng_lidar` | Environment Agency LIDAR Composite | DTM or DSM (first return) | 1, 2 (1) | ODN | England, with gaps |
 | `jp_gsi` | GSI elevation tiles | DTM | 1, 5, 10 (10) | Tokyo Bay mean sea level | Japan (10 m everywhere; 5 m and 1 m where lidar exists) |
 
 Resolutions are nominal. Every output is reprojected onto square cells at
@@ -591,9 +592,9 @@ explains their behaviour:
   `ch_swissalti3d`): the catalogue is searched for the files covering the
   area, which are read directly as cloud-optimised GeoTIFFs. `ch_swissalti3d`
   uses the latest acquisition of each 1 km tile.
-- *Web Coverage Services* (`no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`): the
-  mapping agency's server is asked for exact windows of its stored grid, split
-  into requests of a few thousand pixels a side. A response that is not exactly
+- *Web Coverage Services* (`no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`,
+  `gb_eng_lidar`): the mapping agency's server is asked for exact windows of
+  its stored grid, split into requests of a few thousand pixels a side. A response that is not exactly
   the requested native grid is refused, so the server never resamples and the
   only resampling is lsdtt3's own.
 - *Public buckets keyed by tile name* (`nz_lidar`, `gb_sct_lidar`): file names
@@ -625,7 +626,8 @@ percentage of your area they cover. GEM-15 is CC BY 4.0; cite Batchu et al.
 A **DSM** (digital surface model) includes canopy and buildings; a **DTM**
 (digital terrain model) is bare earth. Analysed as ground, a DSM turns forest
 into roughness and buildings into hills. `surface_model_choice` picks one where
-a source offers both (`nl_ahn`, `ca_hrdem`, `nz_lidar`, `gb_sct_lidar`). Asking
+a source offers both (`nl_ahn`, `ca_hrdem`, `nz_lidar`, `gb_sct_lidar`,
+`gb_eng_lidar`). Asking
 for a product a source does not have is an error, never a substitution.
 
 **No vertical datum conversion is done.** The datum is recorded in the output
@@ -680,7 +682,7 @@ limit.
 - A request outside a source's coverage is refused before any request is made,
   with a pointer to `cop30_aws` for global coverage.
 - Coverage inside the national boundaries is often patchy (`ca_hrdem`,
-  `gb_sct_lidar`, the 5 m and 1 m `jp_gsi` layers). Whenever part of the output
+  `gb_sct_lidar`, `gb_eng_lidar`, the 5 m and 1 m `jp_gsi` layers). Whenever part of the output
   is NoData the run prints a warning with the percentage, and
   `LSDTT_VALID_PERCENT` records it.
 - `nl_ahn`'s terrain model has gaps where buildings and water were removed.
@@ -788,7 +790,7 @@ but most require that credit.
 | Source | Why |
 |---|---|
 | France, RGE ALTI (IGN) | No Web Coverage Service could be found on the national platform, and its map service returns tiles already resampled from a coarser geographic grid, so no native-grid fetch is possible. |
-| England, Environment Agency 1 m composite; Finland (NLS); Denmark; Australia (GA); Austria; Copernicus EEA-10; TanDEM-X 12 m | Not keyless, or no confirmed public access. |
+| Finland (NLS); Denmark; Australia (GA); Austria; Copernicus EEA-10; TanDEM-X 12 m | Not keyless, or no confirmed public access. |
 | AWS Terrain Tiles (`elevation-tiles-prod`) | A composite of mixed native resolutions, upsampled from 30–90 m data in most places: a fine tile grid there would advertise detail the data does not have. |
 | Copernicus Data Space (CDSE) | See below. |
 
@@ -1261,9 +1263,9 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `dem_source` | `string` | `cop30_aws` | `param` | - | Which provider to fetch from. | cop30_aws: Copernicus GLO-30 on AWS Open Data. Public and keyless, global 30 m coverage -- start here. cop90_aws: Copernicus GLO-90, the 90 m version, for large areas. opentopography: the OpenTopography REST API, which offers other datasets but needs a free API key (see ot_dem_type). planetary_computer: Microsoft Planetary Computer. Also keyless -- its asset URLs are signed automatically for you -- and gives access to many other STAC collections (see pc_collection). us_3dep: USGS 3DEP seamless, a bare-earth terrain model at nominal 10 m (default) or 30 m, keyless, US coverage only. arctic_arcticdem / antarctic_rema: the Polar Geospatial Center ArcticDEM and REMA mosaics, SURFACE models at nominal 10 m (default), 2 m or 32 m, keyless, heights above the WGS84 ellipsoid. no_dtm (Norway, 1 m), nl_ahn (Netherlands, 0.5 m, dtm or dsm), es_mdt (Spain, 5 m), pl_nmt (Poland, 1 m): national lidar terrain models from the mapping agencies' WCS services, keyless, fetched on their native grid. ca_hrdem (Canada, 1 or 2 m, dtm or dsm, patchy) and ch_swissalti3d (Switzerland, 2 or 0.5 m): national lidar models from STAC catalogues, keyless. nz_lidar (New Zealand, 1 m, dtm or dsm; needs a GDAL with LERC, otherwise OpenTopography has the LINZ lidar with an API key) and gb_sct_lidar (Scotland, 0.5 or 1 m by survey phase, dtm or dsm, patchy; see source_collection_choice): lidar tiles read straight from public buckets, keyless. jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI elevation tiles, keyless. gem15 (near-global 60 S to 84 N except Russia, China, Mongolia, Greenland and Antarctica; 15 m; dtm, the default, or dsm; EGM2008): Google GEM-15 v1.1, experimental, keyless; water, salt pans, snow/ice and some dense forest are NoData. Run -h dem_source for every source with its surface or terrain model, datum, resolutions and coverage. Any other value is an error rather than a silent substitution. |
+| `dem_source` | `string` | `cop30_aws` | `param` | - | Which provider to fetch from. | cop30_aws: Copernicus GLO-30 on AWS Open Data. Public and keyless, global 30 m coverage -- start here. cop90_aws: Copernicus GLO-90, the 90 m version, for large areas. opentopography: the OpenTopography REST API, which offers other datasets but needs a free API key (see ot_dem_type). planetary_computer: Microsoft Planetary Computer. Also keyless -- its asset URLs are signed automatically for you -- and gives access to many other STAC collections (see pc_collection). us_3dep: USGS 3DEP seamless, a bare-earth terrain model at nominal 10 m (default) or 30 m, keyless, US coverage only. arctic_arcticdem / antarctic_rema: the Polar Geospatial Center ArcticDEM and REMA mosaics, SURFACE models at nominal 10 m (default), 2 m or 32 m, keyless, heights above the WGS84 ellipsoid. no_dtm (Norway, 1 m), nl_ahn (Netherlands, 0.5 m, dtm or dsm), es_mdt (Spain, 5 m), pl_nmt (Poland, 1 m): national lidar terrain models from the mapping agencies' WCS services, keyless, fetched on their native grid. ca_hrdem (Canada, 1 or 2 m, dtm or dsm, patchy) and ch_swissalti3d (Switzerland, 2 or 0.5 m): national lidar models from STAC catalogues, keyless. nz_lidar (New Zealand, 1 m, dtm or dsm; needs a GDAL with LERC, otherwise OpenTopography has the LINZ lidar with an API key) and gb_sct_lidar (Scotland, 0.5 or 1 m by survey phase, dtm or dsm, patchy; see source_collection_choice): lidar tiles read straight from public buckets, keyless. gb_eng_lidar (England, Environment Agency lidar composite, 1 m (default) or 2 m, dtm or dsm, patchy, heights above ODN): from the Environment Agency WCS services, keyless, fetched on its native grid. jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI elevation tiles, keyless. gem15 (near-global 60 S to 84 N except Russia, China, Mongolia, Greenland and Antarctica; 15 m; dtm, the default, or dsm; EGM2008): Google GEM-15 v1.1, experimental, keyless; water, salt pans, snow/ice and some dense forest are NoData. Run -h dem_source for every source with its surface or terrain model, datum, resolutions and coverage. Any other value is an error rather than a silent substitution. |
 | `pc_collection` | `string` | `cop-dem-glo-30` | `param` | - | Planetary Computer STAC collection (only used when dem_source is planetary_computer). | Examples: cop-dem-glo-30, cop-dem-glo-90, nasadem, alos-dem, 3dep-seamless. Browse the full catalogue at https://planetarycomputer.microsoft.com/catalog. No account or key is needed: asset URLs are signed automatically. |
-| `source_resolution_metres` | `float` | `0` | `param` | - | Native resolution of the product to fetch (nominal metres). | 0 takes the source's default product (us_3dep, arctic_arcticdem, antarctic_rema, jp_gsi: 10 m; ca_hrdem: 1 m; ch_swissalti3d: 2 m; the WCS sources, nz_lidar, gb_sct_lidar and gem15 (15 m) offer one resolution each). For planetary_computer, 0 uses every item the search returns and a value keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). A value the source does not offer is an error listing what it offers. Not used by cop30_aws, cop90_aws or opentopography. |
+| `source_resolution_metres` | `float` | `0` | `param` | - | Native resolution of the product to fetch (nominal metres). | 0 takes the source's default product (us_3dep, arctic_arcticdem, antarctic_rema, jp_gsi: 10 m; ca_hrdem, gb_eng_lidar: 1 m; ch_swissalti3d: 2 m; the other WCS sources, nz_lidar, gb_sct_lidar and gem15 (15 m) offer one resolution each). For planetary_computer, 0 uses every item the search returns and a value keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). A value the source does not offer is an error listing what it offers. Not used by cop30_aws, cop90_aws or opentopography. |
 | `surface_model_choice` | `string` | `source_default` | `param` | - | Surface model (dsm: canopy and buildings) or terrain model (dtm: bare earth). | source_default, dtm or dsm. source_default takes the terrain model where the source has one. Asking for a product the source lacks is an error; cop30_aws and cop90_aws are surface models only. |
 | `source_collection_choice` | `string` | `latest` | `param` | - | Which survey collection to use, for sources published as several (gb_sct_lidar). | latest takes the newest collection with tiles in the area and warns if older ones also cover it. A collection name uses that one only: for gb_sct_lidar phase-1, phase-2 (1 m), phase-3, phase-4, phase-5, phase-6 or national-lidar-programme (0.5 m). Collections are never mixed in one DEM. Any other value, or a value other than latest for another source, is an error. |
 | `pc_asset` | `string` | `data` | `param` | - | Asset key within each Planetary Computer STAC item. | Most elevation collections expose the raster as 'data'. Change this only if the collection you are using names it differently. |

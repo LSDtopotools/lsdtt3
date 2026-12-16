@@ -1032,6 +1032,34 @@ void test_dem_source_catalogue()
                   every_model_sized);
             continue;
         }
+        if (!info.wcs_url.empty() && !info.wcs_layers.empty())
+        {
+            // One layer for every offered (resolution, model) pair, each on
+            // the row's origin lattice, and the row's own URL is the default.
+            bool every_pair_served = true;
+            for (double res : info.native_resolutions_metres)
+                for (const std::string& m : info.surface_models)
+                {
+                    int n = 0;
+                    for (const auto& l : info.wcs_layers)
+                        if (l.model == m && l.resolution_metres == res &&
+                            !l.url.empty() && !l.coverage_id.empty()) ++n;
+                    if (n != 1) every_pair_served = false;
+                }
+            bool default_is_row = false;
+            for (const auto& l : info.wcs_layers)
+                if (l.model == info.default_surface_model &&
+                    l.resolution_metres == info.default_resolution_metres &&
+                    l.url == info.wcs_url && l.resolution_metres == info.wcs_pixel_metres)
+                    default_is_row = true;
+            check("catalogue: " + info.name + " has a WCS layer per resolution and model",
+                  every_pair_served && default_is_row &&
+                  info.wcs_layers.size() ==
+                      info.native_resolutions_metres.size() * info.surface_models.size() &&
+                  info.wcs_native_epsg > 0 && info.wcs_max_chunk_side > 0 &&
+                  (info.wcs_version == "1.0.0" || info.wcs_version == "2.0.1"));
+            continue;
+        }
         if (!info.wcs_url.empty())
         {
             bool every_model_served = true;
@@ -2055,6 +2083,46 @@ void test_wcs_sources()
           "&COVERAGEID=DTM_PL-KRON86-NH_TIFF&FORMAT=image/tiff"
           "&SUBSET=x(637000.343266,637100.343266)&SUBSET=y(486000.66941,486100.66941)");
 
+    // ---- layered rows: one coverage per resolution and model (England) ----
+    {
+        const auto& eng = lsdtt::dem_source_info(lsdtt_dem_source::gb_eng_lidar);
+        lsdtt::lsdtt_dem_source_info layer;
+        const bool dsm2 = fd::wcs_layer_info(eng, 2.0, "dsm", layer);
+        check("wcs: England 2 m dsm resolves to its own service, coverage and pixel",
+              dsm2 && layer.wcs_pixel_metres == 2.0 &&
+              layer.wcs_url == "https://environment.data.gov.uk/spatialdata/"
+                               "lidar-composite-digital-surface-model-first-return-dsm-2m/wcs" &&
+              layer.wcs_coverage_by_model.size() == 1 &&
+              layer.wcs_coverage_by_model[0].first == "dsm" &&
+              layer.wcs_coverage_by_model[0].second ==
+                  "54167602-36c8-4b2b-80ec-ebb6267b6b1e__Lidar_Composite_Elevation_FZ_DSM_2m",
+              layer.wcs_url);
+        check("wcs: a layered row refuses a pair it does not serve",
+              !fd::wcs_layer_info(eng, 0.5, "dtm", layer));
+        check("wcs: a row without layers comes back unchanged",
+              fd::wcs_layer_info(pl, 1.0, "dtm", layer) && layer.wcs_url == pl.wcs_url &&
+              layer.wcs_pixel_metres == pl.wcs_pixel_metres);
+        lsdtt::lsdtt_dem_source_info dtm1;
+        fd::wcs_layer_info(eng, 1.0, "dtm", dtm1);
+        check("wcs: England URL (WCS 2.0.1, E/N subsets on the BNG metre grid)",
+              fd::wcs_getcoverage_url(dtm1, dtm1.wcs_coverage_by_model[0].second,
+                                      {410000, 447000, 411000, 448000}) ==
+              "https://environment.data.gov.uk/spatialdata/"
+              "lidar-composite-digital-terrain-model-dtm-1m/wcs?SERVICE=WCS&VERSION=2.0.1"
+              "&REQUEST=GetCoverage&COVERAGEID=13787b9a-26a4-4775-8523-806d13af58fc__"
+              "Lidar_Composite_Elevation_DTM_1m&FORMAT=image/tiff"
+              "&SUBSET=E(410000,411000)&SUBSET=N(447000,448000)");
+        // Every published grid corner lies on the row's lattice at its own
+        // resolution (DescribeCoverage, 2026-12-16).
+        const double corners[4][3] = {{1.0, 80000.0, 665000.0}, {2.0, 80000.0, 665000.0},
+                                      {1.0, 133000.0, 657601.0}, {2.0, 133000.0, 657602.0}};
+        bool lattice = true;
+        for (const auto& c : corners)
+            if (!on_lattice(c[1], eng.wcs_origin_x, c[0]) ||
+                !on_lattice(c[2], eng.wcs_origin_y, c[0])) lattice = false;
+        check("wcs: England's DTM and DSM grids all lie on the row's origin", lattice);
+    }
+
     // ---- exception reports (as returned by the services, trimmed) ----
     const std::string ows = R"(<?xml version="1.0" encoding="UTF-8"?>
 <ows:ExceptionReport xmlns:ows="http://www.opengis.net/ows/2.0" version="2.0.1" xml:lang="en-US">
@@ -2104,6 +2172,17 @@ Request image size exceeds allowed limit.
     o.surface_model_choice = "dsm";
     r = lsdtt::fetch_dem(o, "/vsimem/never_written.tif");
     check("wcs: Spain has no surface model", refused(r, "es_mdt has no dsm product"), r.message);
+    o.source = lsdtt_dem_source::gb_eng_lidar;
+    o.west = 2.30; o.south = 48.80; o.east = 2.35; o.north = 48.85;
+    o.surface_model_choice = "dtm";
+    r = lsdtt::fetch_dem(o, "/vsimem/never_written.tif");
+    check("wcs: England over Paris is refused", refused(r, "outside gb_eng_lidar coverage"),
+          r.message);
+    o.west = -2.08; o.south = 54.10; o.east = -2.05; o.north = 54.115;
+    o.source_resolution_metres = 0.5;
+    r = lsdtt::fetch_dem(o, "/vsimem/never_written.tif");
+    check("wcs: England has no 0.5 m product", refused(r, "0.5"), r.message);
+    o.source_resolution_metres = 0.0;
     o.source = lsdtt_dem_source::nl_ahn;
     o.west = 5.10; o.south = 52.08; o.east = 5.12; o.north = 52.09;
     o.surface_model_choice = "source_default";
@@ -4081,7 +4160,9 @@ int run_network_tests(const std::string& output_dir)
         {lsdtt::lsdtt_dem_source::es_mdt, "es_mdt", -3.98, 40.78, -3.95, 40.80, 5.0,
          32630, "REDNAP (Alicante)", 1700.0f, 2500.0f, 99.0},
         {lsdtt::lsdtt_dem_source::pl_nmt, "pl_nmt", 19.97, 49.24, 19.98, 49.25, 1.0,
-         32634, "PL-KRON86-NH", 800.0f, 2000.0f, 99.0}};
+         32634, "PL-KRON86-NH", 800.0f, 2000.0f, 99.0},
+        {lsdtt::lsdtt_dem_source::gb_eng_lidar, "gb_eng_lidar", -2.08, 54.10, -2.05, 54.115,
+         1.0, 32630, "ODN", 200.0f, 500.0f, 99.0}};
     for (const wcs_case& wc : wcs_cases)
     {
         lsdtt::lsdtt_fetch_options wo;
@@ -4117,6 +4198,33 @@ int run_network_tests(const std::string& output_dir)
               metadata_item(path, "LSDTT_SURFACE_MODEL") == "DTM" &&
               metadata_item(path, "LSDTT_VERTICAL_DATUM") == wc.datum &&
               !metadata_item(path, "LSDTT_DOWNLOAD_MEGABYTES").empty());
+    }
+
+    // England's other layers sit at other URLs: the 2 m surface model.
+    {
+        lsdtt::lsdtt_fetch_options eo;
+        eo.source = lsdtt::lsdtt_dem_source::gb_eng_lidar;
+        eo.west = -2.08; eo.south = 54.10; eo.east = -2.05; eo.north = 54.115;
+        eo.source_resolution_metres = 2.0;
+        eo.surface_model_choice = "dsm";
+        eo.grid_spacing = 2.0;
+        eo.size_px = 256;
+        const std::string path = output_dir + "/fetch_gb_eng_lidar_dsm2_256.tif";
+        const auto e = lsdtt::fetch_dem(eo, path);
+        if (e.skipped)
+        {
+            std::cout << "SKIP(gb_eng_lidar dsm 2 m): " << e.message << "\n";
+        }
+        else
+        {
+            const raster_content c = read_raster_content(path);
+            std::int64_t valid = 0;
+            for (float v : c.values) if (v != -9999.0f) ++valid;
+            check("network: gb_eng_lidar 2 m dsm fetch succeeded, 2 m cells, all valid",
+                  e.ok && c.ok && c.geotransform[1] == 2.0 && valid == 256 * 256, e.message);
+            check("network: gb_eng_lidar 2 m dsm provenance says DSM",
+                  metadata_item(path, "LSDTT_SURFACE_MODEL") == "DSM");
+        }
     }
     return 0;
 }
