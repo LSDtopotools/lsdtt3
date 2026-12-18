@@ -239,6 +239,47 @@ int main(int argc, char* argv[])
               "a missing absolute file is reported by its real path");
     }
 
+    // --- read_fname with or without its extension ---------------------------
+    // The help says read_fname works either way; without the extension the
+    // path used to be read_path + stem, which no raster is called.
+    {
+        auto full_read_path = [](const std::filesystem::path& dir,
+                                 const std::string& param_text) {
+            write_file(dir / "run.param", param_text);
+            try
+            {
+                lsdtt::lsdtt_param_parser pp(dir.string(), "run.param");
+                return pp.get_full_read_path();
+            }
+            catch (const std::exception& e)
+            {
+                return std::string("THREW: ") + e.what();
+            }
+        };
+        const std::filesystem::path ext_dir = work / "read_ext";
+        write_file(ext_dir / "dem.tif", "not really a raster");
+        std::string got = full_read_path(ext_dir, "read_fname: dem\n");
+        check(std::filesystem::path(got).filename() == "dem.tif",
+              "read_fname without extension finds dem.tif (got '" + got + "')");
+        got = full_read_path(ext_dir, "read_fname: dem.tif\n");
+        check(std::filesystem::path(got).filename() == "dem.tif",
+              "read_fname with extension is unchanged (got '" + got + "')");
+        write_file(ext_dir / "dem.bil", "x");
+        got = full_read_path(ext_dir, "read_fname: dem.bil\n");
+        check(std::filesystem::path(got).filename() == "dem.bil",
+              "an explicit extension wins over the search (got '" + got + "')");
+        got = full_read_path(ext_dir, "read_fname: dem\n");
+        check(std::filesystem::path(got).filename() == "dem.tif",
+              "two matches: .tif is preferred (got '" + got + "')");
+        write_file(ext_dir / "dem", "x");
+        got = full_read_path(ext_dir, "read_fname: dem\n");
+        check(std::filesystem::path(got).filename() == "dem",
+              "a file named exactly read_fname is used as is (got '" + got + "')");
+        got = full_read_path(ext_dir, "read_fname: nothing_here\n");
+        check(std::filesystem::path(got).filename() == "nothing_here",
+              "no match: the name is kept, so the error names it (got '" + got + "')");
+    }
+
     // --- silence -------------------------------------------------------------
     {
         std::ostringstream captured;

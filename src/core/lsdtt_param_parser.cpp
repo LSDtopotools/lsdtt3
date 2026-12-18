@@ -1004,8 +1004,42 @@ void lsdtt_param_parser::check_paths()
             read_ext_   = ext;
             read_fname_ = stem(read_fname_);
         }
-        // If no extension found, read_ext_ remains empty -
-        // get_full_read_path() will return path + fname without extension
+        else
+        {
+            // No extension given. If no file has exactly that name, look for
+            // the raster it names ("my_dem" -> "my_dem.tif"), so that
+            // read_fname works with or without its extension, as the help
+            // says. A file named exactly read_fname still wins, and GDAL
+            // virtual paths (/vsicurl/ ...) are left alone.
+            const std::string base = read_path_ + read_fname_;
+            std::error_code ec;
+            if (base.rfind("/vsi", 0) != 0 && !std::filesystem::exists(base, ec))
+            {
+                static const char* const raster_exts[] = {
+                    ".tif", ".tiff", ".TIF", ".TIFF", ".bil", ".flt", ".asc",
+                    ".img", ".vrt", ".nc", ".hgt"};
+                std::vector<std::string> found;
+                for (const char* e : raster_exts)
+                    if (std::filesystem::is_regular_file(base + e, ec))
+                        found.push_back(e);
+                if (!found.empty())
+                {
+                    read_ext_ = found.front();
+                    if (found.size() > 1)
+                    {
+                        std::cout << "lsdtt_param_parser: WARNING: read_fname '"
+                                  << read_fname_ << "' has no extension and matches "
+                                  << found.size() << " files (";
+                        for (std::size_t i = 0; i < found.size(); ++i)
+                            std::cout << (i ? ", " : "") << read_fname_ << found[i];
+                        std::cout << "); using " << read_fname_ << read_ext_
+                                  << ". Give the extension to choose another.\n";
+                    }
+                }
+            }
+            // Nothing found: read_ext_ stays empty and the CLI reports the
+            // missing file by the name it was given.
+        }
     }
     else
     {

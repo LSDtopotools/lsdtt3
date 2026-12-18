@@ -4625,8 +4625,8 @@ lsdtt_fetch_result fetch_static_stac_source(const lsdtt_fetch_options&   options
             format_double(100.0 * static_cast<double>(missing) / static_cast<double>(inside), 2) +
             " % (" + std::to_string(missing) + " of " + std::to_string(inside) + ") of the output "
             "cells inside the listed GEM-15 cells are NoData: GEM-15 masks water bodies, salt pans, snow and ice, and some dense forest. "
-            "They are filled in this run with run_fetched_nodata_fill: true (from a second DEM, "
-            "nodata_fill_secondary_source), or afterwards by lsdtt-raster-preprocessing "
+            "To fill them, rerun with run_fetched_nodata_fill: true (from a second DEM, "
+            "nodata_fill_secondary_source), or use lsdtt-raster-preprocessing afterwards "
             "(interior_nodata_method: fill, holes that do not touch the DEM edge only)");
     return written;
 }
