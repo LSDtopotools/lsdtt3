@@ -9,7 +9,7 @@
 [![Docs build](https://img.shields.io/github/actions/workflow/status/LSDtopotools/lsdtt3/docs.yml?label=docs%20build)](https://github.com/LSDtopotools/lsdtt3/actions/workflows/docs.yml)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24110423.svg)](https://doi.org/10.5281/zenodo.24110423)
 
-A ground-up redesign of [LSDTopoTools2](https://github.com/LSDtopotools/LSDTopoTools2). Like LSDTopoTools2 but better in almost every way. lsdtt3 was built with LLM assistance so you will no longer get amazing lsdtt2 messages like "This index is impossible, how did I get here?". We apologise if the bizarre messages were the primary reason you used lsdtt2. If your goal is topographic analysis, or geomorphic research, you will find lsdtt3 is better. 
+Welcome to lsdtt3. *lsdtt3* is a ground-up redesign of [LSDTopoTools2](https://github.com/LSDtopotools/LSDTopoTools2). It has much of the same functionality of LSDTopoTools2 but improves it in flexibility, reliability, speed, and performance. lsdtt3 was built with LLM assistance so you will no longer get amazing lsdtt2 messages like "This index is impossible, how did I get here?". We apologise if the bizarre messages were the primary reason you used lsdtt2. If your goal is topographic analysis, or geomorphic research, you will almost certainly find lsdtt3 is better. 
 
 **Copyright:** Simon M. Mudd  
 **Licence:** AGPL-3.0-or-later  
@@ -17,12 +17,12 @@ A ground-up redesign of [LSDTopoTools2](https://github.com/LSDtopotools/LSDTopoT
 
 **Additional authors of ported lsdtt2 code:** Fiona Clubb, Stuart Grieve, David Milodowski, Martin Hurst, Declan Valters 
 
-**Documentation: <https://lsdtopotools.github.io/lsdtt3/>** — installation,
+**Documentation: <https://lsdtopotools.github.io/lsdtt3/>** this covers installation,
 guides, the design and algorithms, and a reference page for every
 command-line tool. Each tool also documents itself: `<tool> -h` lists every
 parameter it accepts, and `<tool> -h <parameter_name>` explains one.
 
-**Examples: <https://github.com/LSDtopotools/lsdtt3_notebooks>** — worked
+**Examples: <https://github.com/LSDtopotools/lsdtt3_notebooks>** this includes worked
 examples of lsdtt3 on real landscapes (channels, chi and k<sub>sn</sub>,
 lithology, cross sections, floodplains, field data, hydrology and landscape
 evolution), as notebooks you can run in Google Colab without installing
@@ -32,27 +32,27 @@ anything.
 
 ## Overview
 
-lsdtt3 is a C++ library, a set of command-line tools and a Python package for topographic analysis, and various geomorphic and hydrologic analyses. It follows on from [LSDTopoTools2](https://github.com/LSDtopotools/LSDTopoTools2) but has been rewritten from the ground up, while retaining the core scientific functionality of LSDTopoTools2. `lsdtt3` has updated architecture more suited to modern C++17, optional GPU support (well it will when we write it).
+lsdtt3 is a C++ library, a set of command-line tools and a Python package for topographic analysis, and various geomorphic and hydrologic analyses. It follows on from [LSDTopoTools2](https://github.com/LSDtopotools/LSDTopoTools2) but has been rewritten from the ground up, while retaining the core scientific functionality of LSDTopoTools2. 
 
 If you use this software please cite (you may need to cite a different version):
 
 Mudd, S. M., Vervoordeldonk, R., Gailleton, B., Hawksworth, M. E., Clubb, F. J., Grieve, S. W. D., Milodowski, D. T., Valters, D., & Hurst, M. D. (2026). LSDTopoTools3 (lsdtt3): topographic analysis for geomorphology (Version v0.10.0) [Computer software]. Zenodo. https://doi.org/10.5281/zenodo.24371283
 
-**lsdtt3 is not backward-compatible with LSDTopoTools2.**
+**lsdtt3 is not backward-compatible with LSDTopoTools2.** The interface is (very) similar, but we have adopted parameter naming conventions so users can make educated guesses about parameters as they now follow defined patterns. This means that the messy parameter free-for-all in lsdtt2 has been replaced. 
 
 Key improvements over LSDTopoTools2:
 
 - Reads any GDAL-supported format (GeoTIFF, COG, VRT, BIL, ASC, …). [VRT](https://gdal.org/en/stable/programs/gdalbuildvrt.html) is especially useful for large tiled datasets.
-- A command line interface for downloading data from OpenTopography.org. No additional sofware is needed to get datasets for analysis. Theer are also a number of additional download tools for lithology, erosion rates, and various vector files. 
+- A command line interface for downloading data from a wide range of sources, including keyless DEMs from [Planetary Computer](https://planetarycomputer.microsoft.com/) and a wide range of data using an API key (you need to supply your own) from OpenTopography.org. No additional sofware is needed to get datasets for analysis. There are also a number of additional download tools for lithology, erosion rates, and various vector files (rivers, dams, shorelines, etc). 
 - Writes vector outputs (GeoPackage, FlatGeobuf, CSV) with correct georeferencing via GDAL/OGR.
 - Automatic projection handling: If input data is not projected, converts to UTM below ±75°, polar stereographic at high latitude, optional Lambert LAEA for wide-extent rasters spanning more than two UTM zones.
 - If input raster is projected, keeps the projection. So regional projections (e.g., British National Grid) can be retained for both input and output. Can also ingest projected coordinates from other planets (e.g., Mars or Titan)
 - Cloud Optimised GeoTIFF (COG) output by default. Calculates internally time savings of COG format so small rasters are output as standard GeoTIFF.
-- 64-bit pixel indexing — can process DEMs larger than 40,000 × 40,000 pixels. You will need a very high memory compute node for this! But the authors wanted to retain the ability to analyse the largest drainage basins on Earth at high resolution without resorting to tiling. Elswhere data types are used to reduce memory consumption (8 bit, and 32 bit data used where approriate).
+- 64-bit pixel indexing (this comes at some cost in memory) so that lsdtt3 can process DEMs larger than 40,000 × 40,000 pixels. You will need a very high memory compute node for this! But the authors wanted to retain the ability to analyse the largest drainage basins on Earth at high resolution without resorting to tiling. Elswhere data types are used to reduce memory consumption (8 bit, and 32 bit data used where approriate).
 - D8 and DAG (D-infinity / MFD) flow routing. D8 retains the relationships between pixels and their upslope neigbours through an object called the s-vector for O(1) upslope-set queries. 
 - CPU and GPU backends behind a shared abstract interface (GPU functionality is significantly reduced compared to CPU, however).
-- Analysis routines as stateless free functions as opposed to objects. The reason this was done was to reduce the amount of spaghetti code in the package, and in addition reduce the chances of needing a full rebuild any time a small modification is made, problems both present in LSDTopoTools2. Analyses are also clustered by task so (hopefully) it is easier to find the functions you want (although a side effect of this is that there are many more command line interfaces than previously). In other words, we have not thrown the kitchen sink at something called lsdtt-basic-metrics this time (it no longer exists). The names of the CLI tools should give users a reasonable idea of what they are meant to do. 
-- OpenMP multithreading for selected routines; many operations are substantially faster than the equivalent LSDTopoTools2 code. We have a testing and benchmarking document that has some concrete numbers attached to this statement, see it in the `/docs` directory. 
+- Analysis routines as stateless free functions as opposed to objects. The reason this was done was to reduce the amount of spaghetti code in the package, and in addition reduce the chances of needing a full rebuild any time a small modification is made, problems both present in LSDTopoTools2. Analyses are also clustered by task so (hopefully) it is easier to find the functions you want (although a side effect of this is that there are (many) more command line interfaces than previously). In other words, we have not thrown the kitchen sink at something called lsdtt-basic-metrics this time (it no longer exists). The names of the CLI tools should give users a reasonable idea of what they are meant to do. 
+- OpenMP multithreading for selected routines; many operations are substantially faster than the equivalent LSDTopoTools2 code. We have a testing and benchmarking document that has some concrete numbers attached to this statement, see it in the `/docs` directory. Unfortunately this is less great than it sounds since it is very, very challenging to get reasonable speedups for multiple cores. 
 - A Python package (`import lsdtt3`) that wraps the same C++ routines and keeps rasters and results in memory, so a script or notebook can chain analyses without parameter files. Where a Python function and a CLI share an option, they call the same C++ code and give the same result.
 - Many algorithms made more robust and/or faster (e.g., Spectral analysis, proximity tools, metrics based on moving windows, landscape evolution models). 
 - Overall, users should have more flexibility/ease for file I/O, should see less memory consumption (and as a result be able to process bigger datasets and have fewer segmentation faults), and should see speedup of a number of key algorithms.
@@ -73,7 +73,7 @@ ways to get the tools, both pre-built, with no compiler and no GDAL install:
 
 | Route | Command | Gives you | Best when |
 |---|---|---|---|
-| **Release package** | download, unpack, `source setenv.sh` (below) | all 46 tools on Linux; the 9 QGIS-plugin tools on native Windows and macOS | no Python needed: servers, containers, the QGIS plugin |
+| **Release package** | download, unpack, `source setenv.sh` (below) | all 46 (this number can change) tools on Linux; the 9 QGIS-plugin tools on native Windows and macOS | no Python needed: servers, containers, the QGIS plugin |
 | **pip** | `python -m pip install lsdtt3` (Python 3.12 or later) | all 46 tools **and** the Python bindings, on Linux, macOS and Windows | you already use conda, pixi or a virtual environment; native macOS or Windows |
 
 Both carry their own GDAL and PROJ. Use one route per machine: if both are on

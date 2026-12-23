@@ -4,7 +4,7 @@
   <img src="LSD-logo.png" alt="LSDTopoTools3 logo" width="220">
 </p>
 
-**LSDTopoTools3** (lsdtt3) is a C++17 library and set of command-line tools for topographic analysis of digital elevation models (DEMs). It also includes two basic landscape evolution models (lems, once is minimalistic, one has a few extra bells and whistles), tools for analysis of cosmogenic radionuclides (CRNs), a simple flooding model and two hydrologic models, and tools for downloading both DEMs and lithologic data. It is a ground-up redesign of [LSDTopoTools2](https://github.com/LSDtopotools/LSDTopoTools2), with faster algorithms and performance enhancements, built-in handling of a wide range of raster and vector data formats, python bindings and an API, a QGIS plugin, and a rigorous testing regime that includes benchmarking against similar software packages. Basically it improves every component of LSDTopoTools2. We hope you like it!
+**LSDTopoTools3** (lsdtt3) is a C++17 library and set of command-line tools for topographic analysis of digital elevation models (DEMs). It also includes two basic flavours of landscape evolution model (lems, once is minimalistic, one has a few extra bells and whistles), tools for analysis of cosmogenic radionuclides (CRNs), a simple flooding model and two hydrologic models, and tools for downloading both DEMs, lithologic data, and selected vector data. It is a ground-up redesign of [LSDTopoTools2](https://github.com/LSDtopotools/LSDTopoTools2), with faster algorithms and performance enhancements, built-in handling of a wide range of raster and vector data formats, python bindings and an API, a QGIS plugin, and a rigorous testing regime that includes benchmarking against similar software packages. Basically it improves every component of LSDTopoTools2. We hope you like it!
 
 ---
 
@@ -47,8 +47,5 @@ If you use lsdtt3 in research, please cite it:
 
 > Mudd, S. M., Vervoordeldonk, R., Gailleton, B., Hawksworth, M. E., Clubb, F. J., Grieve, S. W. D., Milodowski, D. T., Valters, D., & Hurst, M. D. (2026). LSDTopoTools3 (lsdtt3): topographic analysis for geomorphology. Zenodo. [https://doi.org/10.5281/zenodo.24110423](https://doi.org/10.5281/zenodo.24110423)
 
-Please also cite the original LSDTopoTools2:
-
-> Mudd, S. M., Clubb, F. J., Grieve, S. W. D., Milodowski, D. T., Gailleton, B., Hurst, M. D., Valters, D. V., Wickert, A. D., & Hutton, E. W. H. (2023). LSDtopotools/LSDTopoTools2: LSDTopoTools2 v0.9. Zenodo. [https://doi.org/10.5281/zenodo.8076231](https://doi.org/10.5281/zenodo.8076231)
 
 **Copyright:** Simon M. Mudd | **Licence:** AGPL-3.0-or-later
