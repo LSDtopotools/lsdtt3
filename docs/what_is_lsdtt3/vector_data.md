@@ -21,14 +21,14 @@ before you write a parameter file expecting an output you cannot have.
 | Shapefile | `.shp` | yes | **no** |
 | CSV | `.csv` | yes | yes |
 
-Two things that surprise people:
+Two things that surprise people (an LLM wrote that. Why would anyone be surprised by this? just note these features):
 
 **GeoJSON and Shapefile are read-only.** lsdtt3 will happily take your basin
 outlines or channel heads in either, but it writes FlatGeobuf or GeoPackage. If
-you need a Shapefile at the end, `ogr2ogr` it — we are not going to add an
+you need a Shapefile at the end, `ogr2ogr` it: we are not going to add an
 output format whose field names are capped at ten characters.
 
-**CSV is deliberately plain.** It carries no CRS and gets no `.prj` sidecar. It
+**CSV is deliberately plain.** It carries no CRS and gets no accompanying `.prj` file. It
 is the simple output: coordinates and attributes, nothing else. If you want
 georeferencing that survives the trip into a GIS, write FlatGeobuf or
 GeoPackage, both of which carry the CRS properly. The point-writing path emits
@@ -36,7 +36,7 @@ latitude and longitude in WGS84 so a bare CSV is at least unambiguous.
 
 One practical note on GeoPackage: it is SQLite underneath, and SQLite does not
 always behave on network or Windows-mounted filesystems. If you are working
-under WSL2 on a `/mnt/c` path and a GeoPackage write fails, that is why —
+under WSL2 on a `/mnt/c` path and a GeoPackage write fails, that is why:
 lsdtt3 warns you when it spots this. Use FlatGeobuf instead.
 
 ## Multipart Geometry
@@ -60,3 +60,4 @@ accurate to the metre if PROJ has the national correction grid. lsdtt3 carries
 the British (OSTN15) and US NAD27 grids, and warns when a conversion needs one
 it does not have; without it, polygons and points can be shifted by a metre or
 more relative to the DEM. See [A note on datums and PROJ grids](note_on_grids.md).
+s

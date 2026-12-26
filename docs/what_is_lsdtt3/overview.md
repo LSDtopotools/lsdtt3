@@ -54,7 +54,7 @@ For a **10 000 × 10 000 float32 DEM (10^8 cells, all valid)**:
 | Peak during construction | ~76 bytes/cell → ~7.6 GB | lower; transients are scoped, not held to end of function |
 
 **About 20 % less memory for the same D8 topology, and ~65 % less if you do not
-need the upslope index.** The gap comes from storing less redundant information. 
+need the upslope index.** The better performance comes from storing less redundant information. 
 
 - lsdtt3 keeps **8 raster-scaled arrays; LSDTopoTools2 keeps 13.** Row and
   column indices (8 bytes/cell) are derived from the flat index rather than
@@ -65,9 +65,9 @@ need the upslope index.** The gap comes from storing less redundant information.
 - Construction transients are scoped so they are released before the object is
   returned, rather than staying alive until the constructor exits.
 
-**Where lsdtt3 deliberately uses more memory:** every node index is 64-bit, against
-32-bit in LSDTopoTools2. That doubles the cost of the index arrays, and lsdtt3
-is still smaller overall. Wer sink this cost in order to retain the ability to process very large rasters. 
+**The one place where lsdtt3 deliberately uses more memory:** every node index is 64-bit, against
+32-bit in LSDTopoTools2. In the flow routing object, pixels are given indices (in lsdtt3, this is called a "flat" because it is a flattened index into a matrix). The lead developer (SMM) was a bit worried that for very large DEMs (i.e., country-scale lidar DEMS) the index would run out of integers. So in lsdtt3 we have chosen to use a 64-bit integer, so there is no plausible way for that error to occur. That doubles the cost of the index arrays, and lsdtt3
+is still smaller overall.
 
 ### Very large DEMs
 
@@ -81,7 +81,7 @@ mosaics tractable. If memory is still the binding constraint, the upslope index
 can be switched off to trade O(1) upslope-set queries for a 2.3× smaller flow
 object. 
 
-> **How these numbers were obtained.** The lsdtt3 figures are **measured** —
+> **How these numbers were obtained.** The lsdtt3 figures are **measured** (by some routines run by an LLM) —
 > resident-set growth across construction, 43.0 bytes/cell at both 1.6 × 10⁷ and
 > 3.6 × 10⁷ cells, matching the analytic model exactly and linear in cell count,
 > extrapolated to 10⁸. The LSDTopoTools2 figures are **derived from its source**
@@ -93,7 +93,7 @@ object.
 
 ## How it is structured
 
-lsdtt3 is organised as a set of free functions grouped by task, compiled into a shared library and linked into individual command-line executables. Because each analysis file is independent, editing one routine does not trigger a full rebuild.
+lsdtt3 is organised as a set of free functions(that is, not member function inside of an object) grouped by task, compiled into a shared library and linked into individual command-line executables. Because each analysis file is independent, editing one routine does not trigger a full rebuild.
 
 The build system is CMake. Optional dependencies (FFTW3, Eigen3, NetCDF) are detected automatically; tools that need a missing library are skipped rather than failing the build.
 
@@ -110,7 +110,7 @@ lsdtt3 is aimed at geomorphologists, physical geographers, hydrologists and eart
 - integrate topographic analysis into scripted pipelines.
 
 
-[The lsdtt3 command-line tools](lsdtt3_clis.md) lists all 48 and what each is
+[The lsdtt3 command-line tools](lsdtt3_clis.md) lists all 49 (this number grows through time, it is like the number of pages in the UK tax code) and what each is
 for. For reproducible multi-stage pipelines with Snakemake + Pixi, see
 [Workflows](workflows.md).
 
@@ -119,7 +119,7 @@ for. For reproducible multi-stage pipelines with Snakemake + Pixi, see
 The command line is the primary interface (well, at least it is the interface that the developers use), but not the only one:
 
 - **Command line.** Every tool, every parameter. Driven by a parameter file
-  — see [Your first analysis](first_analysis.md).
+  — see [Your first analysis](first_analysis.md). This contains the complete functionality of lsdtt3.
 - **[Python bindings](../python/index.md).** Much of the library is exposed
   directly to Python, which suits exploratory work and stitching steps
   together without writing parameter files. There are guides for loading and
@@ -165,17 +165,17 @@ lsdtt3 is best run on Linux, and pre-built Linux packages are the main way to
 install it. They are self-contained: no compiler, no library installation, no
 `sudo`.
 
-- **Windows** — run the Linux package inside WSL2. This is the recommended
+- **Windows**: run the Linux package inside WSL2. This is the recommended
   route and gives the full tool set; in our testing it is also faster than a
   native Windows build on the same machine. A native Windows package is
   provided as well, but it is a reduced build intended as the QGIS plugin
   backend. 
-- **macOS** — for the full tool set, run the Linux package inside a
+- **macOS**: for the full tool set, run the Linux package inside a
   Multipass Ubuntu VM. Native macOS packages (Apple Silicon and Intel, macOS 15
   or later) are provided from 0.9.1, but like the native Windows package they
   are a reduced build, the backend for the QGIS plugin. The Python package
-  runs natively on macOS.
-- **Google Colab** — the Linux package works there with nothing installed
+  runs natively on macOS. Note that the python package also installes the CLIs in MacOS. 
+- **Google Colab**: the Linux package works there with nothing installed
   locally at all, and so does the Python package (the Linux wheel).
 
 See [Installation](install_lsdtt3.md) for all of these.

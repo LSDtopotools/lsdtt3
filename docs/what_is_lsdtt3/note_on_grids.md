@@ -2,8 +2,8 @@
 
 **Short version.** Changing from one projection to another on the same datum
 (for example WGS 84 longitude and latitude to WGS 84 / UTM) is exact. Changing
-**datum** is not: the most accurate methods use a correction grid. lsdtt3
-carries a small set of grids. If a conversion needs one it does not carry,
+**datum** is not: the most accurate methods use a correction grid. The full implementation of PROJ has all these grids but the file sizes are huge. lsdtt3 carries a small set of grids, so that the distributable package is a reasonable size. 
+If a conversion needs one it does not carry,
 the tool prints a warning naming the grid and still runs, using a less
 accurate method that is usually off by about a metre, sometimes several, and
 by tens of metres for some old datums. If you need metre-scale accuracy, fetch
@@ -19,7 +19,7 @@ mapping agencies publish the correction as a grid, and PROJ (the library GDAL,
 QGIS and lsdtt3 use for coordinates) reads those grids.
 
 Without the grid, PROJ falls back to a formula fitted over a whole country
-(a Helmert transformation) or, for some datums, to a rough "ballpark"
+(using something called a Helmert transformation) or, for some datums, to a rough "ballpark"
 conversion. It does not stop: the coordinates look right, in the right place,
 and are wrong by a metre or more. At 1 m lidar resolution that is a shift of
 one to several cells.

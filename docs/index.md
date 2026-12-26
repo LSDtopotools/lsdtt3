@@ -10,7 +10,7 @@
 
 ## Quick links
 
-| I want to… | Go to |
+| I want to... | Go to |
 |---|---|
 | Understand what lsdtt3 does | [Overview](what_is_lsdtt3/overview.md) |
 | **Install lsdtt3** | [Installation](what_is_lsdtt3/install_lsdtt3.md) — Linux, Windows, macOS, Colab |
@@ -25,19 +25,19 @@
 
 ## Some of the capabilities at a glance
 
-**DEM preparation** — reproject, fill, breach depressions, clip to valid extent.
+**DEM preparation**: reproject, fill, breach depressions, clip to valid extent.
 
-**Surface analysis** — hillshade, curvature, roughness, local relief, Frangi filter, cloth-drape incision depth.
+**Surface analysis**: hillshade, curvature, roughness, local relief, Frangi filter, cloth-drape incision depth.
 
-**Flow routing** — D8, D-infinity, and MFD routing; topographic wetness index; 64-bit pixel indexing for very large DEMs.
+**Flow routing**: D8, D-infinity, and MFD routing; topographic wetness index; 64-bit pixel indexing for very large DEMs.
 
-**Channel networks** — channel extraction, junction networks, Strahler ordering; export to CSV, GeoPackage, or FlatGeobuf.
+**Channel networks**: channel extraction, junction networks, Strahler ordering; export to CSV, GeoPackage, or FlatGeobuf.
 
-**Basin analysis** — basin delineation, hydromorphic statistics, chi analysis and k_sn inversion.
+**Basin analysis**: basin delineation, hydromorphic statistics, chi analysis and k_sn inversion.
 
-**Cosmogenic nuclides** — basin-averaged CRN erosion rates, concentration prediction, 1-D transient column simulation.
+**Cosmogenic nuclides**: basin-averaged CRN erosion rates, concentration prediction, various scenario building including 1-D transient column simulation and testing of transient landscape evolution and storage on CRN concentrations.
 
-**Landscape evolution** — implicit stream-power incision, linear and nonlinear hillslope transport, uniform uplift, and more exotic configurations.
+**Landscape evolution**: implicit stream-power incision, linear and nonlinear hillslope transport, uniform uplift, and a number of more exotic configurations.
 
 ---
 

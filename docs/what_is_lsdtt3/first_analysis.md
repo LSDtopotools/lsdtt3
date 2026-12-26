@@ -47,7 +47,7 @@ These rules cover everything:
 - **Numbers are plain numbers, with no units.** A whole-number parameter takes
   a whole number: `1000`, not `1e3` or `1000.0`. Other numbers can be written
   `0.5`, `2` or `1e-4`.
-- **Blank lines are fine.** So is any order — the file is a set of settings,
+- **Blank lines are fine.** So is any order. The parameter file is a set of settings,
   not a script. If a key appears twice, the last value is used.
 
 A value the tool cannot read stops the run before anything is computed, with a
@@ -72,7 +72,7 @@ Every tool reads and writes through the same four parameters:
 | `read_path` | Directory the input lives in |
 | `read_fname` | Input filename |
 | `write_path` | Directory outputs go to |
-| `write_fname` | **Stem** for output filenames — no extension |
+| `write_fname` | **Stem** for output filenames: this has no extension. Use `write_output_format` to change formats |
 
 `read_fname` may include the extension (`my_dem.tif`) and lsdtt3 will split it
 off. `write_fname` is a stem only: the tool appends its own descriptor and
@@ -105,7 +105,7 @@ If you omit `read_path` from the file itself, it defaults to the directory the
 parameter file is in, however you named the file — which is why keeping the
 parameter file next to the data is a common and convenient habit.
 
-The only bare flags any lsdtt3 tool accepts are `-h` / `--help`, `-v` /
+The only flags any lsdtt3 tool accepts are `-h` / `--help`, `-v` /
 `--version` and `-c` (citation). Everything else goes in the file.
 
 ### How a run ends
@@ -167,8 +167,8 @@ lsdtt-raster-preprocessing hillshade.param
 
 You get `/home/alice/output/my_dem_hillshade.tif`. Open it in QGIS, or any image
 viewer if you wrote PNG. A hillshade is the fastest way to confirm that your
-DEM loaded with the geometry you expected — if it looks inverted or striped,
-something is wrong with the data before any analysis starts.
+DEM loaded with the geometry you expected. if it looks inverted or striped,
+something is wrong with the data before any analysis starts. Although if you change projections and use a "nearest" resampling method (the default is bilinear, you would need to do this deliberately) you will get striping in the DEM. Using nearest neighbour resampling is an extremely common mistake in DEM processing. 
 
 !!! warning "Check your vertical units (applies to people working in the USA, which inexplicably still uses imperial units)"
 
@@ -232,11 +232,9 @@ The same content is on this site under
 [Command line reference](../cli_reference/cli_reference_lsdtt_channel_extraction.md),
 which is easier to search.
 
-To see what a tool actually used at runtime — including defaults you never set
-— look at the `_ingested_params.param` file it writes next to your outputs.
-That file is a complete, re-runnable record of the run, which makes it the
-right thing to keep for reproducibility. (A default that means "not set", such
-as `nan`, is written as a comment: leaving the key out gives the same default.)
+To see what a tool actually used at runtime *including defaults you never set* look at the `_ingested_params.param` file it writes next to your outputs.
+That file is a complete, re-runnable record of the run. If you send this file along with the DEM another user should be able to precisely reproduce your outputs as long as they have the same version of lsdtt3. A default that means "not set", such
+as `nan`, is written as a comment: leaving the key out gives the same default.
 
 `lsdtt-channel-extraction -h json` prints the same parameter list as a single
 JSON document and nothing else, for programs that read it.
@@ -260,7 +258,7 @@ or the `warnings` list in the run summary, and check the key against `--help`.
 **The tool cannot find your DEM.** `read_path` and `read_fname` are
 concatenated, so a missing trailing slash on the path is the usual cause,
 though lsdtt3 tries to repair that. Check the `lsdtt_param_parser: read :`
-line the tool prints — it shows the full path it resolved.
+line the tool prints: it shows the full path it resolved.
 
 **Outputs are not where you expected.** `write_path` defaults to `read_path`,
 not to the current directory.
