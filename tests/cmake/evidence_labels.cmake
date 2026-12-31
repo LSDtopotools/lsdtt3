@@ -897,6 +897,7 @@ lsdtt_evidence(unit_raster_fetch unit exact_solution negative)
 lsdtt_evidence(unit_fetch_link_health unit exact_solution negative)  # hand-built truth table + loopback replies
 lsdtt_evidence(unit_dem_grouping unit exact_solution)
 lsdtt_evidence(unit_outlet_dem_sizing unit exact_solution negative)  # analytic valleys: the basin is length x width
+lsdtt_evidence(unit_outlet_basin_verification unit exact_solution metamorphic negative)  # analytic valleys; the same basin with and without a nodata ring
 lsdtt_evidence(unit_fetch_lithology unit exact_solution)
 lsdtt_evidence(unit_fetch_erosion_rates unit exact_solution)
 lsdtt_evidence(unit_fetch_river_lines_prepare unit exact_solution)

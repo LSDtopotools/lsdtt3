@@ -14,6 +14,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <utility>
 
 #include <ogr_spatialref.h>
 
@@ -52,18 +53,17 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
 
     const lsdtt_raster_meta& meta = dem.get_meta();
     const lsdtt_array2d_u8& mask = dem.get_mask_array();
-    lsdtt_flowinfo_options flow_options;
-    flow_options.boundary_conditions = "oooo";
-    flow_options.interior_nodata_is_outlet = true;
-    flow_options.allow_pits_as_outlets = true;
-
-    lsdtt_flowinfo flow;
-    try { flow.create(dem.get_data_array(), mask, meta, flow_options); }
+    lsdtt_filled_outlet_routing routing;
+    try { routing = route_filled_outlet_dem(dem); }
     catch (const std::exception& e)
     {
         out.message = std::string("could not build flow routing for verification: ") + e.what();
         return out;
     }
+    // The routing grid may be one ring larger than the DEM: everything below
+    // is in rows and columns of the DEM, converted where the routing is asked.
+    const lsdtt_flow_base& flow = *routing.flow;
+    const int pad = routing.pad;
 
     OGRSpatialReference wgs84;
     wgs84.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
@@ -121,7 +121,7 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
         }
 
         const lsdtt_snap_result result = snap_pixel_by_method(
-            flow, row, col, snapping, square_options, downstream_options);
+            flow, row + pad, col + pad, snapping, square_options, downstream_options);
         if (result.status != lsdtt_snap_status::success)
         {
             all_ok = false;
@@ -132,16 +132,24 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
         }
         const std::int64_t snapped = result.snapped_flat;
 
-        out.snapped_outlets.push_back({outlets[index].point_id, snapped,
-                                       flow.row_from_flat_unchecked(snapped),
-                                       flow.col_from_flat_unchecked(snapped)});
+        const int snapped_row = flow.row_from_flat_unchecked(snapped) - pad;
+        const int snapped_col = flow.col_from_flat_unchecked(snapped) - pad;
+        out.snapped_outlets.push_back({outlets[index].point_id,
+                                       static_cast<std::int64_t>(snapped_row) * cols + snapped_col,
+                                       snapped_row, snapped_col});
+        // The tight box keeps the outlet as given, which snapping may have
+        // moved out of its basin, so that it can be placed on the next DEM.
+        row_min = std::min(row_min, row); row_max = std::max(row_max, row);
+        col_min = std::min(col_min, col); col_max = std::max(col_max, col);
 
+        // Every pixel is visited, also after a failure, so the margins
+        // describe the whole basin.
         for (const std::int64_t flat : flow.upslope_nodes(snapped))
         {
-            const int basin_row = flow.row_from_flat_unchecked(flat);
-            const int basin_col = flow.col_from_flat_unchecked(flat);
+            const int basin_row = flow.row_from_flat_unchecked(flat) - pad;
+            const int basin_col = flow.col_from_flat_unchecked(flat) - pad;
             has_pixels = true;
-            const std::size_t flat_index = static_cast<std::size_t>(flat);
+            const std::size_t flat_index = static_cast<std::size_t>(basin_row) * cols + basin_col;
             if (out.basin_labels[flat_index] < 0)
                 out.basin_labels[flat_index] = outlets[index].point_id;
             row_min = std::min(row_min, basin_row); row_max = std::max(row_max, basin_row);
@@ -151,7 +159,7 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
             out.min_edge_margin_pixels = std::min(out.min_edge_margin_pixels, static_cast<double>(edge));
             if (edge < options.required_edge_buffer_pixels)
             {
-                all_ok = false; failure = "basin pixel buffer to raster edge is too small"; break;
+                all_ok = false; failure = "basin pixel buffer to raster edge is too small";
             }
 
             bool found_nodata = false;
@@ -170,13 +178,14 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
                 out.min_nodata_margin_pixels, static_cast<double>(nodata_margin));
             if (found_nodata && nodata_margin <= options.required_nodata_buffer_pixels)
             {
-                all_ok = false; failure = "basin pixel buffer to nodata is too small"; break;
+                all_ok = false;
+                if (failure.empty()) failure = "basin pixel buffer to nodata is too small";
             }
         }
-        if (!all_ok) break;
     }
 
-    if (has_pixels)
+    // A box from a basin that is not wholly on the DEM would cut it.
+    if (has_pixels && all_ok)
     {
         const int r0 = std::max(0, row_min - options.tight_bbox_buffer_pixels);
         const int r1 = std::min(rows - 1, row_max + options.tight_bbox_buffer_pixels);
@@ -206,6 +215,57 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
     out.ok = all_ok;
     out.message = all_ok ? "verification passed" : failure;
     return out;
+}
+
+lsdtt_outlet_group_refetch::lsdtt_outlet_group_refetch(const lsdtt_lonlat_box& first,
+                                                       const lsdtt_outlet_refetch_options& options)
+    : box_(first), options_(options), budget_(options.verify ? std::max(1, options.max_iters) : 1)
+{
+}
+
+lsdtt_outlet_refetch_action lsdtt_outlet_group_refetch::next(
+    const lsdtt_outlet_basin_verification_result& check)
+{
+    const auto area = [](const lsdtt_lonlat_box& b)
+    {
+        return approximate_bbox_area_km2(b.west, b.south, b.east, b.north);
+    };
+    ++n_checked_;
+
+    if (check.ok)
+    {
+        const lsdtt_lonlat_box tight{check.tight_west, check.tight_south, check.tight_east,
+                                     check.tight_north};
+        if (options_.tight_refetch && !tight_done_ && check.tight_bbox_valid &&
+            area(tight) < 0.98 * area(box_))
+        {
+            tight_done_ = true;
+            have_verified_ = true;
+            verified_ = box_;
+            box_ = tight;
+            ++budget_;
+            return lsdtt_outlet_refetch_action::refetch_tight;
+        }
+        return lsdtt_outlet_refetch_action::keep;
+    }
+
+    if (options_.verify && n_checked_ < budget_)
+    {
+        const double cx = 0.5 * (box_.west + box_.east), cy = 0.5 * (box_.south + box_.north);
+        const double hx = 0.5 * (box_.east - box_.west) * options_.expand_factor;
+        const double hy = 0.5 * (box_.north - box_.south) * options_.expand_factor;
+        box_ = {std::max(-180.0, cx - hx), std::max(-90.0, cy - hy),
+                std::min(180.0, cx + hx), std::min(90.0, cy + hy)};
+        return lsdtt_outlet_refetch_action::refetch_wider;
+    }
+    if (have_verified_)
+    {
+        have_verified_ = false;
+        box_ = verified_;
+        ++budget_;
+        return lsdtt_outlet_refetch_action::refetch_verified;
+    }
+    return options_.verify ? lsdtt_outlet_refetch_action::fail : lsdtt_outlet_refetch_action::keep;
 }
 
 } // namespace lsdtt

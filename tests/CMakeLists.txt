@@ -12052,6 +12052,15 @@ target_link_libraries(lsdtt-test-outlet-dem-sizing PRIVATE lsdtt3_cpu)
 add_test(NAME unit_outlet_dem_sizing COMMAND lsdtt-test-outlet-dem-sizing)
 lsdtt_set_tests_properties(unit_outlet_dem_sizing PROPERTIES LABELS "fetch")
 
+# The basin check of lsdtt-fetch-raster outlet mode (outlet_box_choice: radius)
+# and fetch_dem_for_outlets: a pit does not cut the basin, a basin that runs off
+# the DEM gives no tight box, and which box is fetched next. Analytic valleys;
+# no network.
+add_executable(lsdtt-test-outlet-basin-verification cpp/test_outlet_basin_verification.cpp)
+target_link_libraries(lsdtt-test-outlet-basin-verification PRIVATE lsdtt3_cpu)
+add_test(NAME unit_outlet_basin_verification COMMAND lsdtt-test-outlet-basin-verification)
+lsdtt_set_tests_properties(unit_outlet_basin_verification PROPERTIES LABELS "fetch")
+
 # Macrostrat lithology fetch (lsdtt-fetch-lithology), offline: tile maths, the
 # API parsers, the lith_primary rule, and a fetch from a committed synthetic
 # vector tile (tests/data/macrostrat_tiles). Skips (77) without GDAL's MVT driver.

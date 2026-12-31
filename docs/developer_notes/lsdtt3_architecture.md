@@ -185,7 +185,7 @@ lsdtt3/
 │   │   ├── lsdtt_zero_order_basin_manager_cpu.hpp/.cpp           — basins whose outlets are channel-head source pixels
 │   │   ├── lsdtt_outlet_resolution_cpu.hpp/.cpp                  — turning a request for basin outlets into flat indices
 │   │   ├── lsdtt_sample_basins_cpu.hpp/.cpp                      — points to basins: the shared snap stage, completeness, area check, nesting
-│   │   ├── lsdtt_outlet_basin_verification_cpu.hpp/.cpp          — checking outlet basins fit inside a fetched DEM
+│   │   ├── lsdtt_outlet_basin_verification_cpu.hpp/.cpp          — checking outlet basins fit inside a fetched DEM, and which box to fetch next
 │   │   ├── lsdtt_raster_algebra.hpp/.cpp                     — element-wise raster algebra
 │   │   ├── lsdtt_raster_surface_metrics_cpu.hpp/.cpp         — hillshade, moving window, polyfit metrics, surface-shape (SMAP) classification
 │   │   ├── lsdtt_surface_texture_cpu.hpp/.cpp                — MADk2, moving_window_iqr, NVD roughness metrics
@@ -1986,6 +1986,18 @@ Size limits are checked before any download; every output carries provenance
 metadata.
 `lsdtt_raster_fetch_detail.hpp` exposes the cache key, STAC request bodies and
 warp arguments so offline tests pin exactly what a fetch asks GDAL to do.
+
+A mosaic of source tiles goes through `fetch_detail::open_source_tiles`, never
+straight to `GDALBuildVRT`: that skips a file it cannot open, and the gap reads
+as 0 m. A tile is taken as open ocean only when the Copernicus bucket answers
+HTTP 404 for it; any other failure stops the fetch.
+
+Outlets mode (`outlet_box_choice: radius`) checks each group DEM with
+`verify_outlet_group_basins` and asks `lsdtt_outlet_group_refetch` which box to
+fetch next (both in `lsdtt_outlet_basin_verification_cpu`, the check shared with
+the Python `fetch_dem_for_outlets`). `route_filled_outlet_dem`
+(`lsdtt_outlet_dem_sizing_cpu`) fills and routes a fetched DEM for both outlet
+modes: on a raw DEM a basin stops at the first pit.
 
 ---
 

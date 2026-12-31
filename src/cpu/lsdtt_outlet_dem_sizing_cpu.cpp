@@ -138,6 +138,26 @@ lsdtt_raster_cpu with_edge_nodata_inside(const lsdtt_raster_cpu& dem)
 }
 } // namespace
 
+lsdtt_filled_outlet_routing route_filled_outlet_dem(const lsdtt_raster_cpu& raw, int n_threads)
+{
+    const lsdtt_raster_cpu dem = with_edge_nodata_inside(raw);
+    lsdtt_filled_outlet_routing out;
+    out.pad = (dem.get_meta().n_rows - raw.get_meta().n_rows) / 2;
+
+    // Fill before routing, as the analysis CLIs do.
+    const lsdtt_raster_cpu filled = fill_pits(dem, 0.0001f, n_threads);
+    out.meta = filled.get_meta();
+    out.mask = filled.get_mask_array();
+    lsdtt_flowinfo_options fo;
+    fo.boundary_conditions = "oooo";
+    fo.interior_nodata_is_outlet = true;
+    fo.build_topological_order = true;
+    fo.build_s_vector = true;
+    fo.n_threads = n_threads;
+    out.flow = make_flow_base(filled.get_data_array(), filled.get_mask_array(), filled.get_meta(), fo);
+    return out;
+}
+
 struct lsdtt_outlet_basin_dem::impl
 {
     lsdtt_lonlat_box requested;
@@ -151,24 +171,16 @@ lsdtt_outlet_basin_dem::lsdtt_outlet_basin_dem(const lsdtt_raster_cpu& raw, cons
                                                int n_threads)
     : m(std::make_unique<impl>())
 {
-    const lsdtt_raster_cpu dem = with_edge_nodata_inside(raw);
     m->requested = requested;
-    m->meta = dem.get_meta();
+    m->meta = raw.get_meta();
     if (m->meta.crs_wkt.empty()) throw std::runtime_error("the DEM has no projection");
     m->to_dem = lsdtt_coordinate_transform::from_source_epsg(4326, m->meta.crs_wkt);
     m->to_lonlat = lsdtt_coordinate_transform::from_epsg(m->meta.crs_wkt, 4326);
 
-    // A pit in the raw DEM would cut the basin short, so fill before routing,
-    // as the analysis CLIs do.
-    const lsdtt_raster_cpu filled = fill_pits(dem, 0.0001f, n_threads);
-    m->mask = filled.get_mask_array();
-    lsdtt_flowinfo_options fo;
-    fo.boundary_conditions = "oooo";
-    fo.interior_nodata_is_outlet = true;
-    fo.build_topological_order = true;
-    fo.build_s_vector = true;
-    fo.n_threads = n_threads;
-    m->flow = make_flow_base(filled.get_data_array(), filled.get_mask_array(), filled.get_meta(), fo);
+    lsdtt_filled_outlet_routing routing = route_filled_outlet_dem(raw, n_threads);
+    m->meta = routing.meta;
+    m->mask = std::move(routing.mask);
+    m->flow = std::move(routing.flow);
 }
 
 lsdtt_outlet_basin_dem::~lsdtt_outlet_basin_dem() = default;

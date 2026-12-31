@@ -3579,6 +3579,10 @@ bool preflight_size(const lsdtt_fetch_options& o, int epsg, std::string& error)
             resolved_source_resolution(o, info), o.grid_spacing);
         cell_degrees = read_res / 111320.0;
     }
+    else if (o.source == lsdtt_dem_source::cop90_aws)
+    {
+        cell_degrees = 3.0 / 3600.0;      // GLO-90
+    }
     else if (o.source == lsdtt_dem_source::planetary_computer &&
              o.source_resolution_metres > 0.0)
     {
@@ -5054,7 +5058,7 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
     // ---------------------------------------------------------------------
     if (!dem_source_info(options.source).legacy_path)
     {
-        const lsdtt_fetch_result catalogue_result =
+        lsdtt_fetch_result catalogue_result =
             fetch_catalogue_source(options, out_path, result);
         // An output with no valid cell (allow_no_valid_cells) is never cached:
         // a later fetch without a fill would otherwise reuse it.
@@ -5065,8 +5069,8 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
         if (catalogue_result.ok && !no_valid_cells && !cached_path.empty() &&
             cached_path != out_path)
         {
-            quiet_gdal_errors quiet;
-            CPLCopyFile(cached_path.c_str(), out_path.c_str());
+            const std::string problem = fetch_detail::store_in_cache(out_path, cached_path);
+            if (!problem.empty()) catalogue_result.warnings.push_back(problem);
         }
         return catalogue_result;
     }
@@ -5119,8 +5123,8 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
 
         if (warped_result.ok && !cached_path.empty() && cached_path != out_path)
         {
-            quiet_gdal_errors quiet;
-            CPLCopyFile(cached_path.c_str(), out_path.c_str());
+            const std::string problem = fetch_detail::store_in_cache(out_path, cached_path);
+            if (!problem.empty()) warped_result.warnings.push_back(problem);
         }
         return warped_result;
     }
@@ -5156,52 +5160,53 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
         }
     }
 
+    std::vector<std::string> source_paths = pc_urls;
+    if (options.source != lsdtt_dem_source::planetary_computer)
+        for (const std::string& tile : result.tiles)
+            source_paths.push_back(copernicus_tile_url(tile));
+
+    // Declared before `source`: a mosaic reads from these datasets, so they
+    // are closed after it.
+    struct tile_closer
+    {
+        fetch_detail::opened_source_tiles tiles;
+        ~tile_closer() { for (void* ds : tiles.datasets) GDALClose(ds); }
+    } opened;
     gdal_dataset_guard source;
+    if (source_paths.size() == 1)
     {
         quiet_gdal_errors quiet;   // an offline probe must not spray stderr
-
-        if (!pc_urls.empty())
+        source.reset(GDALOpen(source_paths[0].c_str(), GA_ReadOnly));
+    }
+    else
+    {
+        std::string tile_error;
+        if (!fetch_detail::open_source_tiles(source_paths, result.tiles,
+                                             is_copernicus_aws(options.source),
+                                             opened.tiles, tile_error))
         {
-            if (pc_urls.size() == 1)
-            {
-                source.reset(GDALOpen(pc_urls[0].c_str(), GA_ReadOnly));
-            }
-            else
-            {
-                std::vector<const char*> url_ptrs;
-                url_ptrs.reserve(pc_urls.size());
-                for (const std::string& url : pc_urls) url_ptrs.push_back(url.c_str());
-
-                source.reset(GDALBuildVRT(
-                    "/vsimem/lsdtt_fetch_mosaic.vrt",
-                    static_cast<int>(url_ptrs.size()),
-                    nullptr, url_ptrs.data(), nullptr, nullptr));
-            }
+            return fetch_detail::diagnose_link_failure(
+                dem_source_info(options.source), options,
+                make_skip("lsdtt::fetch_dem: " + tile_error));
         }
-        else if (result.tiles.size() == 1)
+        // With no tile at all, result.tiles stays whole for the message below.
+        if (!opened.tiles.datasets.empty())
         {
-            source.reset(GDALOpen(copernicus_tile_url(result.tiles[0]).c_str(),
-                                  GA_ReadOnly));
-        }
-        else
-        {
-            std::vector<std::string> urls;
-            std::vector<const char*> url_ptrs;
-            urls.reserve(result.tiles.size());
-            url_ptrs.reserve(result.tiles.size());
-            for (const std::string& tile : result.tiles)
+            if (!opened.tiles.absent.empty())
             {
-                urls.push_back(copernicus_tile_url(tile));
+                std::string list;
+                for (const std::string& tile : opened.tiles.absent)
+                    list += (list.empty() ? "" : ", ") + tile;
+                result.warnings.push_back(
+                    std::to_string(opened.tiles.absent.size()) + " of " +
+                    std::to_string(result.tiles.size()) + " Copernicus tiles do not exist (" +
+                    list + "), as over open ocean: that area is 0 m or NoData in the output");
+                result.tiles = opened.tiles.present;
             }
-            for (const std::string& url : urls) url_ptrs.push_back(url.c_str());
-
-            source.reset(GDALBuildVRT(
-                "/vsimem/lsdtt_fetch_mosaic.vrt",
-                static_cast<int>(url_ptrs.size()),
-                nullptr,
-                url_ptrs.data(),
-                nullptr,
-                nullptr));
+            quiet_gdal_errors quiet;
+            source.reset(GDALBuildVRT("/vsimem/lsdtt_fetch_mosaic.vrt",
+                                      static_cast<int>(opened.tiles.datasets.size()),
+                                      opened.tiles.datasets.data(), nullptr, nullptr, nullptr));
         }
     }
 
@@ -5296,8 +5301,8 @@ lsdtt_fetch_result fetch_dem_impl(const lsdtt_fetch_options& options,
     {
         // A cache write failure must not fail the fetch: the caller already
         // has the raster they asked for.
-        quiet_gdal_errors quiet;
-        CPLCopyFile(cached_path.c_str(), out_path.c_str());
+        const std::string problem = fetch_detail::store_in_cache(out_path, cached_path);
+        if (!problem.empty()) final_result.warnings.push_back(problem);
     }
 
     return final_result;
@@ -5618,6 +5623,75 @@ lsdtt_fetch_result fetch_detail::opentopography_download_failure(
     if (opentopography_auth_or_quota(download_error)) return skip;
     return diagnose_link_failure_impl(dem_source_info(lsdtt_dem_source::opentopography),
                                       options, skip, link_fine_rule::keep_original, "");
+}
+
+bool fetch_detail::open_source_tiles(const std::vector<std::string>& paths,
+                                     const std::vector<std::string>& names,
+                                     bool                            absent_allowed,
+                                     opened_source_tiles&            out,
+                                     std::string&                    error)
+{
+    const auto open_quietly = [](const std::string& path)
+    {
+        quiet_gdal_errors quiet;
+        return GDALOpen(path.c_str(), GA_ReadOnly);
+    };
+    for (std::size_t i = 0; i < paths.size(); ++i)
+    {
+        const std::string& path = paths[i];
+        const std::string& name = names.at(i);
+        GDALDatasetH ds = open_quietly(path);
+        if (ds == nullptr)
+        {
+            std::string reason = "it could not be opened";
+            const std::string vsicurl = "/vsicurl/";
+            if (absent_allowed && path.rfind(vsicurl, 0) == 0)
+            {
+                const lsdtt_link_prober& hook = link_prober_hook();
+                const std::string url = path.substr(vsicurl.size());
+                const lsdtt_http_request_options request = link_probe_request_options();
+                const lsdtt_http_probe_result reply =
+                    hook ? hook(url, request, 4096, 65536) : http_probe(url, request, 4096, 65536);
+                if (reply.transport_ok && reply.http_status == 404)
+                {
+                    out.absent.push_back(name);
+                    continue;
+                }
+                reason = reply.transport_ok ? "HTTP " + std::to_string(reply.http_status)
+                                            : "no reply from the server";
+            }
+            // A dropped connection: once more, without GDAL's memory of it.
+            VSICurlPartialClearCache(path.c_str());
+            ds = open_quietly(path);
+            if (ds == nullptr)
+            {
+                error = "source tile " + name + " could not be read (" + reason +
+                        "). Nothing was written: without that tile its area would be 0 m "
+                        "in the DEM. Try again";
+                return false;
+            }
+        }
+        out.datasets.push_back(ds);
+        out.present.push_back(name);
+    }
+    return true;
+}
+
+std::string fetch_detail::store_in_cache(const std::string& out_path,
+                                         const std::string& cached_path)
+{
+    const std::string directory = CPLGetPath(cached_path.c_str());
+    const std::string partial = cached_path + ".part";
+    quiet_gdal_errors quiet;
+    if (!directory.empty() && VSIMkdirRecursive(directory.c_str(), 0755) != 0)
+        return "nothing was cached: could not create cache_dir " + directory;
+    if (CPLCopyFile(partial.c_str(), out_path.c_str()) != 0 ||
+        VSIRename(partial.c_str(), cached_path.c_str()) != 0)
+    {
+        VSIUnlink(partial.c_str());
+        return "nothing was cached: could not write " + cached_path;
+    }
+    return "";
 }
 
 lsdtt_link_prober fetch_detail::set_link_prober(lsdtt_link_prober prober)

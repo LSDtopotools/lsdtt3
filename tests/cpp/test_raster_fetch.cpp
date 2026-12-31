@@ -3232,6 +3232,135 @@ void test_link_diagnosis(const std::string& data_dir, const std::string& output_
 }
 
 // =============================================================================
+// Mosaics of source tiles: one that will not open must never turn into 0 m
+// (GDALBuildVRT skips it). Only a 404 from the Copernicus bucket is open ocean.
+// The /vsicurl/ URLs are on a reserved name that never resolves, and their HTTP
+// status is canned, so nothing here needs the network. And the cache writer.
+// =============================================================================
+void test_copernicus_download_estimate()
+{
+    // 2 x 2 degrees of Float32: 7200^2 cells of 1 arc-second (207.4 MB), or
+    // 2400^2 of 3 arc-seconds (23.0 MB). With no HTTP, a request that passes
+    // the size check is a skip.
+    const bool previous = lsdtt::fetch_detail::set_simulate_no_http(true);
+    lsdtt::lsdtt_fetch_options o;
+    o.west = -2.0; o.south = 50.0; o.east = 0.0; o.north = 52.0;
+    o.grid_spacing = 90.0;
+    const auto fetch = [&](lsdtt::lsdtt_dem_source source, double limit)
+    {
+        o.source = source;
+        o.max_download_megabytes = limit;
+        return lsdtt::fetch_dem(o, "/vsimem/estimate.tif");
+    };
+    lsdtt::lsdtt_fetch_result r = fetch(lsdtt::lsdtt_dem_source::cop30_aws, 200.0);
+    check("download estimate: cop30_aws, 1 arc-second cells",
+          !r.ok && !r.skipped && contains(r.message, "207.4 MB"), r.message);
+    r = fetch(lsdtt::lsdtt_dem_source::cop90_aws, 20.0);
+    check("download estimate: cop90_aws, 3 arc-second cells",
+          !r.ok && !r.skipped && contains(r.message, "23.0 MB"), r.message);
+    r = fetch(lsdtt::lsdtt_dem_source::cop90_aws, 25.0);
+    check("download estimate: cop90_aws within the limit is not refused", r.skipped, r.message);
+    lsdtt::fetch_detail::set_simulate_no_http(previous);
+}
+
+void test_source_tiles_and_cache(const std::string& output_dir)
+{
+    namespace fd = lsdtt::fetch_detail;
+    namespace fs = std::filesystem;
+    const auto make_tile = [](const std::string& path, double west)
+    {
+        GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), path.c_str(), 10, 10, 1,
+                                     GDT_Float32, nullptr);
+        double gt[6] = {west, 0.1, 0.0, 51.0, 0.0, -0.1};
+        GDALSetGeoTransform(ds, gt);
+        GDALFillRaster(GDALGetRasterBand(ds, 1), 500.0, 0.0);
+        GDALClose(ds);
+    };
+    make_tile("/vsimem/tile_a.tif", 0.0);
+    make_tile("/vsimem/tile_c.tif", 2.0);
+    const std::string remote = "https://tiles.invalid/b.tif";
+    const std::vector<std::string> names = {"A", "B", "C"};
+    int n_asked = 0;
+    lsdtt::lsdtt_http_probe_result reply;
+    const lsdtt::lsdtt_link_prober previous = fd::set_link_prober(
+        [&](const std::string& url, const lsdtt::lsdtt_http_request_options&, std::int64_t, std::size_t)
+        {
+            ++n_asked;
+            return url == remote ? reply : lsdtt::lsdtt_http_probe_result{};
+        });
+    const auto open = [&](const std::string& middle, bool absent_allowed, fd::opened_source_tiles& t,
+                          std::string& error)
+    {
+        n_asked = 0;
+        const bool ok = fd::open_source_tiles({"/vsimem/tile_a.tif", middle, "/vsimem/tile_c.tif"},
+                                              names, absent_allowed, t, error);
+        for (void* ds : t.datasets) GDALClose(ds);
+        return ok;
+    };
+    {
+        fd::opened_source_tiles t;
+        std::string error;
+        const bool ok = open("/vsimem/tile_a.tif", true, t, error);
+        check("source tiles: all open, no request made",
+              ok && t.present == names && t.absent.empty() && n_asked == 0, error);
+    }
+    {
+        fd::opened_source_tiles t;
+        std::string error;
+        reply = {};
+        reply.transport_ok = true;
+        reply.http_status = 404;
+        const bool ok = open("/vsicurl/" + remote, true, t, error);
+        check("source tiles: a 404 is a tile that does not exist",
+              ok && t.absent == std::vector<std::string>{"B"} && t.datasets.size() == 2 &&
+                  t.present == std::vector<std::string>({"A", "C"}), error);
+        fd::opened_source_tiles u;
+        check("source tiles: a listed item (planetary_computer) may not be absent",
+              !open("/vsicurl/" + remote, false, u, error) && n_asked == 0 &&
+                  contains(error, "tile B") && !contains(error, "tiles.invalid"), error);
+    }
+    for (const int status : {403, 503, 0})
+    {
+        fd::opened_source_tiles t;
+        std::string error;
+        reply = {};
+        reply.transport_ok = status != 0;
+        reply.http_status = status;
+        check("source tiles: status " + std::to_string(status) + " stops the fetch, naming the tile",
+              !open("/vsicurl/" + remote, true, t, error) && t.absent.empty() &&
+                  contains(error, "tile B") &&
+                  contains(error, status ? "HTTP " + std::to_string(status) : "no reply"), error);
+    }
+    fd::set_link_prober(previous);
+
+    // ---- the cache ----
+    const fs::path root = fs::path(output_dir) / "fetch_cache_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    const std::string source = (root / "dem.tif").string();
+    make_tile(source, 0.0);
+    const fs::path entry = root / "new" / "nested" / "key.tif";
+    std::string problem = fd::store_in_cache(source, entry.string());
+    check("cache: a missing cache_dir is created and filled",
+          problem.empty() && fs::exists(entry) && fs::file_size(entry) == fs::file_size(source), problem);
+    check("cache: no partial copy is left", !fs::exists(entry.string() + ".part"));
+    problem = fd::store_in_cache(source, entry.string());
+    check("cache: an entry is replaced", problem.empty() && fs::exists(entry), problem);
+    // A file where the directory should be: cannot be created, whoever runs this.
+    problem = fd::store_in_cache(source, source + "/key.tif");
+    check("cache: a cache_dir that cannot be made is a warning naming it",
+          contains(problem, "nothing was cached") && contains(problem, source), problem);
+    problem = fd::store_in_cache((root / "absent.tif").string(), (root / "k.tif").string());
+    check("cache: a failed copy is a warning and leaves nothing",
+          contains(problem, "could not write") && !fs::exists(root / "k.tif") &&
+              !fs::exists(root / "k.tif.part"), problem);
+    fs::remove_all(root, ec);
+    VSIUnlink("/vsimem/tile_a.tif");
+    VSIUnlink("/vsimem/tile_c.tif");
+}
+
+// =============================================================================
 // Bytes downloaded through /vsicurl/, for the area-of-interest-only rule
 // (only the blocks the area touches travel). GDAL 3.4.1 has no
 // VSINetworkStats, so CPL_DEBUG is switched on and the VSICURL
@@ -4321,6 +4450,10 @@ int main(int argc, char** argv)
     test_gem15_static_stac(data_dir, output_dir);
     std::cout << "\n";
     test_link_diagnosis(data_dir, output_dir);
+    std::cout << "\n";
+    test_copernicus_download_estimate();
+    std::cout << "\n";
+    test_source_tiles_and_cache(output_dir);
 
     std::cout << "\n" << g_n_checks - g_n_failed << " / " << g_n_checks
               << " checks passed\n";

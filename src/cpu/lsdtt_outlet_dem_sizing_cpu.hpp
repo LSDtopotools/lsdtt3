@@ -104,6 +104,22 @@ struct lsdtt_outlet_basin_extent
     }
 };
 
+// A fetched DEM with its pits filled, routed so that a basin runs to the edge
+// of the data. A pit in the raw DEM would cut the basin short.
+//
+// A DEM whose only nodata is in its outermost ring gets one more ring of
+// nodata, so that ring counts as exits: `pad` is 1 then, else 0. Rows, columns
+// and flat indices of `flow` are on `meta`, i.e. pad larger than on the DEM.
+struct lsdtt_filled_outlet_routing
+{
+    lsdtt_raster_meta meta;
+    lsdtt_array2d_u8 mask;
+    std::unique_ptr<lsdtt_flow_base> flow;
+    int pad = 0;
+};
+[[nodiscard]] lsdtt_filled_outlet_routing route_filled_outlet_dem(const lsdtt_raster_cpu& dem,
+                                                                  int n_threads = 0);
+
 // A DEM filled and routed once, for any number of outlets. `requested` is the
 // box the DEM was fetched for: its sides are the ones a basin can reach.
 class lsdtt_outlet_basin_dem

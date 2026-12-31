@@ -9,6 +9,12 @@
 //
 // Verify that outlet basins are safely contained by a fetched DEM and derive
 // a tight WGS84 envelope around their combined footprint.
+//
+// The DEM is filled before it is routed (route_filled_outlet_dem): on the raw
+// DEM a basin would stop at the first pit.
+//
+// Used by lsdtt-fetch-raster (bounds_mode outlets, outlet_box_choice radius)
+// and by fetch_dem_for_outlets in the Python binding.
 
 #pragma once
 
@@ -17,6 +23,7 @@
 #include <vector>
 
 #include "../core/lsdtt_dem_grouping.hpp"
+#include "lsdtt_outlet_dem_sizing_cpu.hpp"
 
 namespace lsdtt {
 
@@ -33,6 +40,7 @@ struct lsdtt_outlet_basin_verification_options
     int tight_bbox_buffer_pixels = 10;
 };
 
+// Rows, columns and flat indices are on the DEM as given.
 struct lsdtt_verified_outlet
 {
     int outlet_id = -1;
@@ -44,8 +52,13 @@ struct lsdtt_verified_outlet
 struct lsdtt_outlet_basin_verification_result
 {
     bool ok = false;
+    // Over every pixel of every basin that could be delineated; -1 if none.
+    // The nodata margin is capped at required_nodata_buffer_pixels + 1.
     double min_edge_margin_pixels = -1.0;
     double min_nodata_margin_pixels = -1.0;
+    // The tight box holds every basin of the group and every outlet as given.
+    // It is valid only when ok: a basin that runs off the DEM, or an outlet
+    // that could not be placed, has no known extent.
     bool tight_bbox_valid = false;
     double tight_west = 0.0;
     double tight_south = 0.0;
@@ -62,5 +75,47 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
     const lsdtt_dem_group& group,
     const std::vector<lsdtt_outlet_bounds_record>& outlets,
     const lsdtt_outlet_basin_verification_options& options = {});
+
+// -----------------------------------------------------------------------------
+// Which box to fetch next for a group, given the check of the last DEM.
+//
+//   the check passed      fetch the tight box once, if it is at least 2 %
+//                         smaller; otherwise keep the DEM
+//   the check failed      widen the box about its centre, up to max_iters
+//                         fetches; then fail (verify) or keep the DEM (!verify)
+//   the tight box failed  widen it while fetches remain, then go back to the
+//                         box that passed
+//
+// box() is always the box of the last DEM or, after a refetch action, the box
+// to fetch now. A refetch action is always meant to be followed by a fetch, so
+// box() describes the DEM on disk when the action is keep or fail.
+// -----------------------------------------------------------------------------
+enum class lsdtt_outlet_refetch_action { keep, fail, refetch_tight, refetch_wider, refetch_verified };
+
+struct lsdtt_outlet_refetch_options
+{
+    bool verify = true;          // a failed check widens the box, and can fail the group
+    int max_iters = 3;           // fetches allowed for the check; the tight one is extra
+    double expand_factor = 1.25;
+    bool tight_refetch = true;
+};
+
+class lsdtt_outlet_group_refetch
+{
+public:
+    lsdtt_outlet_group_refetch(const lsdtt_lonlat_box& first, const lsdtt_outlet_refetch_options& options);
+
+    [[nodiscard]] lsdtt_outlet_refetch_action next(const lsdtt_outlet_basin_verification_result& check);
+    [[nodiscard]] const lsdtt_lonlat_box& box() const { return box_; }
+
+private:
+    lsdtt_lonlat_box box_;
+    lsdtt_outlet_refetch_options options_;
+    int n_checked_ = 0;
+    int budget_ = 1;
+    bool tight_done_ = false;
+    bool have_verified_ = false;
+    lsdtt_lonlat_box verified_;
+};
 
 } // namespace lsdtt

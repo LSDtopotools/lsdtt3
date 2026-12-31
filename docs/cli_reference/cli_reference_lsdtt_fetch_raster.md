@@ -462,7 +462,16 @@ If `write_basin_outlines_fgb: true`, basin outlines are written per group as
 
 Verification is basin-pixel-wide (not outlet-only): if any basin pixel violates
 edge/nodata buffers, that group is refetched with expanded bounds until pass or
-retry cap.
+retry cap. The pits of the DEM are filled for the check (the DEM written is the
+raw one), so a basin is not cut short at a pit.
+
+Tight bounds are used only for basins that are wholly on the DEM. The tight
+fetch does not count towards `final_verify_max_iters`; if its DEM fails the
+check, the wider bounds that passed are fetched again.
+
+In `<write_fname>_dem_groups.csv`, `final_verify_passed` is 1 only when the check
+was made and passed. With `verify_final_resolution_basins: false` it is 0, the
+DEM is kept, and `message` says what the check would have found.
 
 ### Source
 
@@ -823,7 +832,13 @@ large spurious depression in flow routing.
 | `http_timeout_seconds` | int | `60` | Maximum seconds for one HTTP request |
 | `http_connect_timeout_seconds` | int | `15` | Maximum seconds to establish a connection |
 | `http_max_retry` | int | `3` | Retries on a transient failure |
-| `cache_dir` | string | *(empty)* | Optional cache directory; empty means no caching |
+| `cache_dir` | string | *(empty)* | Optional cache directory, created if missing; empty means no caching. If it cannot be written, the fetch succeeds with a warning |
+
+When a box needs several source tiles (`cop30_aws`, `cop90_aws`,
+`planetary_computer`), every one must be read. A Copernicus tile that does not
+exist (HTTP 404), as over open ocean, is named in a warning and its area is 0 m or
+NoData. A tile that fails for any other reason stops the fetch and nothing is
+written, so a dropped connection cannot leave a square of 0 m in the DEM.
 
 Keep the connect timeout short so an offline machine fails promptly rather than
 hanging. Cloud storage occasionally returns 5xx responses; the retries absorb
@@ -1333,7 +1348,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `http_timeout_seconds` | `int` | `60` | `param` | - | Maximum seconds for an individual HTTP request. | Bounds how long an unresponsive server can stall the fetch. |
 | `http_connect_timeout_seconds` | `int` | `15` | `param` | - | Maximum seconds to establish a connection. | Keep this short so an offline machine fails promptly. |
 | `http_max_retry` | `int` | `3` | `param` | - | Number of retries on a transient HTTP failure. | Cloud storage occasionally returns 5xx responses; retrying absorbs those without failing the run. |
-| `cache_dir` | `string` | - | `param` | - | Optional directory for caching fetched rasters. | Empty (the default) means no caching: the fetch always runs. When set, a previously fetched raster covering the same request is reused instead of downloading again. |
+| `cache_dir` | `string` | - | `param` | - | Optional directory for caching fetched rasters, created if it does not exist. | Empty (the default) means no caching: the fetch always runs. When set, a previously fetched raster covering the same request is reused instead of downloading again. |
 | `run_source_link_check` | `bool` | `false` | `param` | - | Check that each download link this tool uses still works, then stop. | Sends one small keyless request per link (a catalogue or capabilities document, an API document, or the first kilobytes of one fixed file; no key and nothing about you) and prints a table: source, the URL checked (query masked), the outcome, the HTTP status and the time taken. Outcomes: fine (the link serves what it should); stale (the link fails while other hosts answer: the provider has moved or removed the data, so the tool needs updating); offline (no host answered: check your connection); not_judged (HTTP 401, 403, 407 or 429: a key, a proxy or throttling). Checks every DEM source, or only dem_source when dem_source is set in the parameter file. Downloads no data and needs no bounding box. Exits 0 only if every link checked is fine. Ordinary fetches make the same check by themselves when a fetch fails, and stop with an error naming the link if it is stale. |
 
 ### Void filling

@@ -392,6 +392,37 @@ set_link_probe_overrides(std::vector<std::pair<lsdtt_dem_source, lsdtt_link_prob
 bool set_simulate_no_http(bool simulate);
 bool set_quiet_passes_debug(bool pass);
 
+// ---- Source tiles of the legacy path (cop30_aws, cop90_aws, planetary_computer) ----
+
+// Opens every tile of a mosaic. GDALBuildVRT skips a file it cannot open with
+// no more than a warning, and the gap then reads as 0 m; so each tile is opened
+// here, and one that will not open is accounted for:
+//   absent_allowed and its server answers HTTP 404: `absent` (Copernicus has no
+//     tile over open ocean). The status comes from one small request through
+//     the link prober (set_link_prober).
+//   anything else (after one more try): false, with `error` naming the tile.
+// `names` are used in messages, so a signed URL is never shown. The datasets
+// (GDALDatasetH) are the caller's to close, also when false is returned.
+struct opened_source_tiles
+{
+    std::vector<void*>       datasets;
+    std::vector<std::string> present;   // names, in step with datasets
+    std::vector<std::string> absent;
+};
+bool open_source_tiles(const std::vector<std::string>& paths,
+                       const std::vector<std::string>& names,
+                       bool                            absent_allowed,
+                       opened_source_tiles&            out,
+                       std::string&                    error);
+
+// ---- Cache ----
+
+// Copies a finished fetch into the cache, creating the directory. The copy is
+// made beside the entry and renamed, so an interrupted copy is never served.
+// Returns "" or a warning saying why nothing was cached: the fetch itself is
+// good either way.
+std::string store_in_cache(const std::string& out_path, const std::string& cached_path);
+
 // Pre-flight size estimates. Pixels of the output grid for `extent` at
 // grid_spacing; bytes downloaded for `n_cells` source cells of `bytes_per_cell`.
 std::int64_t estimate_output_pixels(const fetch_extent& extent, double grid_spacing);
