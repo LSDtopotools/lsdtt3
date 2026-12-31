@@ -3752,7 +3752,9 @@ void run_cog_bytes_network_tests(const std::string& output_dir)
     // are held to a looser bound and reported.
     const cog_case cases[] = {
         {lsdtt::lsdtt_dem_source::cop30_aws, "cop30_aws", 10.40, 46.50, 10.413, 46.509, 30.0},
-        {lsdtt::lsdtt_dem_source::cop90_aws, "cop90_aws", 10.40, 46.50, 10.44, 46.53, 90.0, 0.30},
+        // A GLO-90 file holds its full resolution in one block (1200 x 1200 cells
+        // in a 2048 x 2048 block), so any window reads about 74 % of the file.
+        {lsdtt::lsdtt_dem_source::cop90_aws, "cop90_aws", 10.40, 46.50, 10.44, 46.53, 90.0, 0.80},
         {lsdtt::lsdtt_dem_source::planetary_computer, "planetary_computer", 10.40, 46.50, 10.413,
          46.509, 30.0},
         {lsdtt::lsdtt_dem_source::us_3dep, "us_3dep", -105.28, 39.97, -105.268, 39.979, 10.0},

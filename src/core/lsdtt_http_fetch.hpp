@@ -39,10 +39,11 @@ bool http_fetch_available();
 
 // GET (post_body empty) or POST (JSON body) `url`; the response body goes to
 // `body`. Returns false with `error` set on a transport failure or an empty
-// response. Never throws.
+// response. Never throws. empty_reply (optional) tells the two apart: true when
+// the server answered without an HTTP error and the body was empty.
 bool http_request_body(const std::string& url, const std::string& post_body,
                        const lsdtt_http_request_options& opts, std::string& body,
-                       std::string& error);
+                       std::string& error, bool* empty_reply = nullptr);
 
 // -----------------------------------------------------------------------------
 // http_probe

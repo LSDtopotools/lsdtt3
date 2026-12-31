@@ -132,7 +132,8 @@ struct lsdtt_macrostrat_vocabulary_row   // one per distinct lith_primary
 struct lsdtt_macrostrat_fetch_result
 {
     int epsg = 0;
-    std::size_t n_tiles = 0, n_tiles_missing = 0, n_features = 0, n_map_units = 0;
+    std::size_t n_tiles = 0, n_features = 0, n_map_units = 0;
+    std::size_t n_tiles_empty = 0;         // read, with no content: sea, or not mapped
     std::size_t n_bytes = 0;               // bytes downloaded (tiles + API)
     std::vector<lsdtt_macrostrat_vocabulary_row> vocabulary;   // by area, largest first
     std::vector<lsdtt_macrostrat_source> sources;
@@ -141,9 +142,15 @@ struct lsdtt_macrostrat_fetch_result
 
 // Fetches the tiles, merges their units, looks up the map units (optional),
 // writes opts.out_path (layer "units") and returns the summary. Throws
-// std::runtime_error on a failure that leaves no usable output (no tile read,
-// too many tiles, an unwritable output); a failed API lookup is a warning and
+// std::runtime_error on a failure that leaves no usable output (a tile that
+// could not be read, too many tiles, an output CRS that is not projected in
+// metres, an unwritable output); a failed API lookup is a warning and
 // lith_primary then falls back to the tile's lith text.
+//
+// Every tile must be read, or nothing is written: a gap would look like an area
+// without map units. A tile the server returns empty (HTTP 200, no bytes), or an
+// empty file in tile_dir, is read: Macrostrat has no map units there. Those are
+// counted and named in a warning.
 lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetch_options& opts);
 
 // Link health (B3). The probes are keyless and small: a fixed zoom-10 tile

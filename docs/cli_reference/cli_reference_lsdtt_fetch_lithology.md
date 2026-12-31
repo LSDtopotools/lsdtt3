@@ -35,6 +35,11 @@ lsdtt-fetch-lithology -h                       # print help and exit
 4. Reprojects to the WGS 84 UTM zone of the box centre (or `output_epsg`) and
    writes the layer.
 
+Every tile must be read. If one cannot be downloaded (after a retry) or read, the
+run stops, names it and writes nothing, because the gap would look like an area
+with no geology. A tile Macrostrat serves empty is different: it holds no map units
+(open sea, or not mapped), so the run goes on and names it in a warning.
+
 The tiles need GDAL's MVT driver (`ogrinfo --formats | grep MVT`).
 
 ## lith_primary
@@ -128,7 +133,9 @@ for the outputs and the caveats on reading the contrasts.
 ## Working offline
 
 `macrostrat_tile_dir` reads tiles from a directory laid out as
-`<dir>/{z}/{x}/{y}.mvt` (or `.pbf`) instead of downloading them. With
+`<dir>/{z}/{x}/{y}.mvt` (or `.pbf`) instead of downloading them. Every tile the box
+needs must be there; the run stops and lists any that are not. Use an empty file for
+a tile that has no map units. With
 `lookup_map_units: false` nothing is downloaded at all.
 
 A failed Macrostrat API lookup does not stop the run (the tiles' lithology text
@@ -193,8 +200,8 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `max_tiles` | `int` | `256` | `param` | - | Refuse a request needing more tiles, source files or service requests than this. | A guard against an accidental continental request, checked before anything is downloaded. Raise it deliberately for large areas. |
 | `request_delay_milliseconds` | `int` | `200` | `param` | - | Pause after every request to Macrostrat. | Keeps a large fetch polite to a service that publishes no rate limit. |
 | `lookup_map_units` | `bool` | `true` | `param` | - | Look up each map unit's linked lithologies and the source maps in the Macrostrat API. | Adds lith_ids, lith_names, lith_type and lith_class and the full attribution. Without it lith_primary comes from the tiles' lith text only. |
-| `output_epsg` | `int` | `0` | `param` | - | EPSG code of the output layer. 0 (default) = the WGS 84 UTM zone of the box centre. | Must be a projected CRS in metres for lsdtt-lithology-erodibility; Web Mercator (EPSG:3857, the tiles' own) is refused by lsdtt because it distorts distances. |
-| `macrostrat_tile_dir` | `string` | - | `param` | - | Read the tiles from a local directory instead of downloading them. | Tiles must be at &lt;dir&gt;/{z}/{x}/{y}.mvt (or .pbf), e.g. a previously downloaded set. Combine with lookup_map_units: false to work entirely offline. |
+| `output_epsg` | `int` | `0` | `param` | - | EPSG code of the output layer. 0 (default) = the WGS 84 UTM zone of the box centre. | Must be a projected CRS in metres; anything else is refused. Web Mercator (EPSG:3857, the tiles' own) is refused too because it distorts distances. |
+| `macrostrat_tile_dir` | `string` | - | `param` | - | Read the tiles from a local directory instead of downloading them. | Tiles must be at &lt;dir&gt;/{z}/{x}/{y}.mvt (or .pbf), e.g. a previously downloaded set. Every tile the box needs must be there, or the run stops; an empty file stands for a tile with no map units. Combine with lookup_map_units: false to work entirely offline. |
 
 ### Network
 

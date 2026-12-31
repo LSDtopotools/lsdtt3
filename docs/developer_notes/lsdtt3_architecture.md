@@ -3974,7 +3974,7 @@ GDAL-free headers; never print (notes and warnings are returned).
 Macrostrat's map API answers per point, so an area comes from its vector tiles
 (`https://tiles.macrostrat.org/carto/{z}/{x}/{y}.mvt`, layer `units`, EPSG:3857).
 
-- `http_request_body(url, post_body, opts, body, error)`: one GET (or POST) through
+- `http_request_body(url, post_body, opts, body, error, empty_reply)`: one GET (or POST) through
   GDAL's curl with timeouts and retries. `lsdtt_raster_fetch` uses it too.
 - `slippy_tiles_for_bbox`, `slippy_tile_bounds_3857`, `utm_epsg_for`: tile maths.
 - `parse_macrostrat_lithologies` / `_map_unit_liths` / `_sources`: the API's
@@ -3987,9 +3987,13 @@ Macrostrat's map API answers per point, so an area comes from its vector tiles
   `<tile_dir>/{z}/{x}/{y}.mvt|.pbf`), each through a `/vsimem` path carrying z/x/y
   because that is how the MVT driver georeferences a single tile; keeps features
   whose envelope overlaps the box; batches the API lookups 100 map ids at a time;
-  reprojects to the UTM zone of the box centre (or `target_epsg`) and writes layer
-  `units`. Too many tiles, no readable tile or no units are errors; a failed API
-  lookup is a warning and `lith_primary` falls back to the tiles' text.
+  reprojects to the UTM zone of the box centre (or `target_epsg`, which must be
+  projected in metres) and writes layer `units`. Every tile must be read: an absent,
+  failed or corrupt one is an error and nothing is written, as are too many tiles
+  and a box with no units. A tile with no bytes (HTTP 200, or an empty file) is how
+  Macrostrat serves an area with no map units, so it is a warning; `empty_reply` of
+  `http_request_body` tells it from a failure. A failed API lookup is a warning and
+  `lith_primary` falls back to the tiles' text.
 - `macrostrat_attribution_text(result)`: the CC BY 4.0 citation (Peters, Husson &
   Czaplewski 2018) and each source map.
 
