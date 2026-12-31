@@ -96,13 +96,18 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
     const std::vector<lsdtt_outlet_bounds_record>& outlets,
     const lsdtt_outlet_basin_verification_options& options = {});
 
+// Whose parameters the advice names: those of lsdtt-fetch-raster ("name: value")
+// or the keywords of fetch_dem_for_outlets in the Python binding ("name=value").
+enum class lsdtt_outlet_advice_style { cli, python };
+
 // Which outlets failed, why, and what to change so that they pass: several
-// lines, naming the parameters of lsdtt-fetch-raster. Empty when there is no
-// failed outlet. box is the box of the DEM that was checked.
+// lines. Empty when there is no failed outlet. box is the box of the DEM that
+// was checked.
 [[nodiscard]] std::string outlet_group_failure_advice(
     const lsdtt_outlet_basin_verification_result& check,
     const lsdtt_outlet_basin_verification_options& options,
-    const lsdtt_lonlat_box& box, double grid_spacing_m);
+    const lsdtt_lonlat_box& box, double grid_spacing_m,
+    lsdtt_outlet_advice_style style = lsdtt_outlet_advice_style::cli);
 
 // -----------------------------------------------------------------------------
 // Which box to fetch next for a group, given the check of the last DEM.

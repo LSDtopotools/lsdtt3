@@ -239,8 +239,10 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
 
 std::string outlet_group_failure_advice(const lsdtt_outlet_basin_verification_result& check,
                                         const lsdtt_outlet_basin_verification_options& options,
-                                        const lsdtt_lonlat_box& box, double grid_spacing_m)
+                                        const lsdtt_lonlat_box& box, double grid_spacing_m,
+                                        lsdtt_outlet_advice_style style)
 {
+    const bool python = style == lsdtt_outlet_advice_style::python;
     using reason = lsdtt_outlet_check_failure;
     std::ostringstream text;
     // "outlet 3 (-2.65, 55.6), outlet 8 (...)" for one reason; empty if none.
@@ -266,28 +268,40 @@ std::string outlet_group_failure_advice(const lsdtt_outlet_basin_verification_re
     const double half_km = 0.5 * km_per_degree *
         std::max(box.north - box.south, (box.east - box.west) * std::cos(mid_latitude));
     const int radius_km = std::max(1, static_cast<int>(std::ceil(2.0 * half_km)));
+    const std::string set_radius =
+        (python ? "initial_radius_km=" : "prefetch_initial_radius_km: ") + std::to_string(radius_km);
+    const char* source_name = python ? "source" : "dem_source";
+    const char* threshold_name = python ? "contributing_pixels_threshold"
+                                        : "basin_outlet_contributing_pixels_threshold";
 
     std::string who = outlets_with(reason::reaches_edge);
     if (!who.empty())
         text << "  The basin runs off the DEM, so its full extent is not known: " << who << "\n"
              << "  To fix this, do one of these:\n"
-             << "    - set prefetch_initial_radius_km: " << radius_km
+             << "    - set " << set_radius
              << " or more (this DEM reaches about " << static_cast<int>(std::lround(half_km))
              << " km from its centre)\n"
-             << "    - give the drainage area of each outlet (km^2) in a column of the outlet file,\n"
-             << "      name it in sample_points_reported_area_column, and set\n"
-             << "      outlet_box_choice: reported_area, which fits the DEM to each basin\n"
-             << "    - raise final_verify_max_iters or final_verify_expand_factor to widen further\n";
+             << (python
+                     ? "    - run the lsdtt-fetch-raster program with outlet_box_choice: reported_area,\n"
+                       "      which fits the DEM to each basin (it needs each outlet's drainage area)\n"
+                       "    - raise verify_max_iters or verify_expand_factor to widen further\n"
+                     : "    - give the drainage area of each outlet (km^2) in a column of the outlet file,\n"
+                       "      name it in sample_points_reported_area_column, and set\n"
+                       "      outlet_box_choice: reported_area, which fits the DEM to each basin\n"
+                       "    - raise final_verify_max_iters or final_verify_expand_factor to widen further\n");
 
     who = outlets_with(reason::near_nodata);
     if (!who.empty())
         text << "  The basin touches nodata: " << who << "\n"
              << "  To fix this, look at the DEM and do one of these:\n"
-             << "    - nodata along the side of the DEM: set prefetch_initial_radius_km: " << radius_km
-             << " or more\n"
-             << "    - a gap in the data: use another dem_source, or run_fetched_nodata_fill: true\n"
-             << "      in a separate run with bounds_mode: manual\n"
-             << "    - only the sea next to a coastal outlet: set final_basin_nodata_buffer_pixels: 0\n";
+             << "    - nodata along the side of the DEM: set " << set_radius << " or more\n"
+             << (python
+                     ? "    - a gap in the data: use another source, or fetch the group's area with\n"
+                       "      fetch_dem(..., run_fetched_nodata_fill=True)\n"
+                       "    - only the sea next to a coastal outlet: set nodata_buffer_pixels=0\n"
+                     : "    - a gap in the data: use another dem_source, or run_fetched_nodata_fill: true\n"
+                       "      in a separate run with bounds_mode: manual\n"
+                       "    - only the sea next to a coastal outlet: set final_basin_nodata_buffer_pixels: 0\n");
 
     who = outlets_with(reason::not_snapped);
     if (!who.empty())
@@ -295,21 +309,23 @@ std::string outlet_group_failure_advice(const lsdtt_outlet_basin_verification_re
         if (options.snapping_method == "none")
             text << "  There is no data at the outlet: " << who << "\n"
                  << "  To fix this, check its coordinates (WGS84 longitude, latitude), or use a\n"
-                 << "  dem_source that covers it\n";
+                 << "  " << source_name << " that covers it\n";
         else
             text << "  No channel was found for the outlet: " << who << "\n"
-                 << "  A channel needs basin_outlet_contributing_pixels_threshold: "
+                 << "  A channel needs " << threshold_name << (python ? "=" : ": ")
                  << options.contributing_pixels_threshold << " ("
                  << static_cast<double>(options.contributing_pixels_threshold) * grid_spacing_m *
                         grid_spacing_m / 1.0e6
                  << " km^2 at " << grid_spacing_m << " m)\n"
                  << "  To fix this, do one of these:\n"
                  << "    - check that the outlet lies on or next to its channel, and move it if not\n"
-                 << "    - set basin_outlet_snapping_method: largest_area, which takes the largest\n"
-                 << "      channel within basin_outlet_snap_max_search_radius_pixels ("
+                 << (python ? "    - set snapping_method=\"largest_area\", which takes the largest\n"
+                              "      channel within max_search_radius_pixels ("
+                            : "    - set basin_outlet_snapping_method: largest_area, which takes the largest\n"
+                              "      channel within basin_outlet_snap_max_search_radius_pixels (")
                  << options.max_search_radius_pixels << " now)\n"
-                 << "    - for a small basin, lower basin_outlet_contributing_pixels_threshold\n"
-                 << "    - for a large river, set prefetch_initial_radius_km: " << radius_km
+                 << "    - for a small basin, lower " << threshold_name << "\n"
+                 << "    - for a large river, set " << set_radius
                  << " or more, as the DEM may cut it\n";
     }
 
@@ -317,7 +333,7 @@ std::string outlet_group_failure_advice(const lsdtt_outlet_basin_verification_re
     if (!who.empty())
         text << "  The outlet is not on the DEM: " << who << "\n"
              << "  To fix this, check its coordinates (WGS84 longitude, latitude) and that the\n"
-             << "  dem_source covers it\n";
+             << "  " << source_name << " covers it\n";
     return text.str();
 }
 

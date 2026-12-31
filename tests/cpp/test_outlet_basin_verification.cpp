@@ -331,7 +331,7 @@ void test_grows_to_the_basin()
 } // namespace
 
 // Every failed outlet is named with its reason, and the advice names the
-// parameters to change. The numbers are those of the DEM's box.
+// parameters to change, of lsdtt-fetch-raster or of the Python function. The numbers are those of the DEM's box.
 void test_advice()
 {
     std::cout << "--- advice for failed outlets ---\n";
@@ -370,6 +370,81 @@ void test_advice()
     text = lsdtt::outlet_group_failure_advice(nodata, o, box, 30.0);
     check("near nodata: the sea is one of the cases",
           has(text, "outlet 9 (1, 2)") && has(text, "final_basin_nodata_buffer_pixels: 0"), text);
+
+    using advice_style = lsdtt::lsdtt_outlet_advice_style;
+    const auto advice_for = [&](reason why, advice_style style, const std::string& snapping = "downstream")
+    {
+        verification one;
+        one.failed_outlets.push_back({3, -2.65, 55.6, why});
+        lsdtt::lsdtt_outlet_basin_verification_options one_options = o;
+        one_options.snapping_method = snapping;
+        return lsdtt::outlet_group_failure_advice(one, one_options, box, 30.0, style);
+    };
+
+    // The whole text for lsdtt-fetch-raster, word for word.
+    const auto same_text = [](const std::string& name, const std::string& got, const std::string& expected)
+    { check("lsdtt-fetch-raster text: " + name, got == expected, got); };
+    same_text("basin cut", advice_for(reason::reaches_edge, advice_style::cli),
+        "  The basin runs off the DEM, so its full extent is not known: outlet 3 (-2.65, 55.6)\n"
+        "  To fix this, do one of these:\n"
+        "    - set prefetch_initial_radius_km: 45 or more (this DEM reaches about 22 km from its centre)\n"
+        "    - give the drainage area of each outlet (km^2) in a column of the outlet file,\n"
+        "      name it in sample_points_reported_area_column, and set\n"
+        "      outlet_box_choice: reported_area, which fits the DEM to each basin\n"
+        "    - raise final_verify_max_iters or final_verify_expand_factor to widen further\n");
+    same_text("near nodata", advice_for(reason::near_nodata, advice_style::cli),
+        "  The basin touches nodata: outlet 3 (-2.65, 55.6)\n"
+        "  To fix this, look at the DEM and do one of these:\n"
+        "    - nodata along the side of the DEM: set prefetch_initial_radius_km: 45 or more\n"
+        "    - a gap in the data: use another dem_source, or run_fetched_nodata_fill: true\n"
+        "      in a separate run with bounds_mode: manual\n"
+        "    - only the sea next to a coastal outlet: set final_basin_nodata_buffer_pixels: 0\n");
+    same_text("no channel", advice_for(reason::not_snapped, advice_style::cli),
+        "  No channel was found for the outlet: outlet 3 (-2.65, 55.6)\n"
+        "  A channel needs basin_outlet_contributing_pixels_threshold: 1000 (0.9 km^2 at 30 m)\n"
+        "  To fix this, do one of these:\n"
+        "    - check that the outlet lies on or next to its channel, and move it if not\n"
+        "    - set basin_outlet_snapping_method: largest_area, which takes the largest\n"
+        "      channel within basin_outlet_snap_max_search_radius_pixels (25 now)\n"
+        "    - for a small basin, lower basin_outlet_contributing_pixels_threshold\n"
+        "    - for a large river, set prefetch_initial_radius_km: 45 or more, as the DEM may cut it\n");
+    same_text("no data at the outlet", advice_for(reason::not_snapped, advice_style::cli, "none"),
+        "  There is no data at the outlet: outlet 3 (-2.65, 55.6)\n"
+        "  To fix this, check its coordinates (WGS84 longitude, latitude), or use a\n"
+        "  dem_source that covers it\n");
+    same_text("outlet off the DEM", advice_for(reason::outside_dem, advice_style::cli),
+        "  The outlet is not on the DEM: outlet 3 (-2.65, 55.6)\n"
+        "  To fix this, check its coordinates (WGS84 longitude, latitude) and that the\n"
+        "  dem_source covers it\n");
+    check("the lsdtt-fetch-raster text is the default",
+          lsdtt::outlet_group_failure_advice(nodata, o, box, 30.0) ==
+              lsdtt::outlet_group_failure_advice(nodata, o, box, 30.0, advice_style::cli));
+
+    // The text for Python names the keywords of fetch_dem_for_outlets, and no
+    // parameter that only lsdtt-fetch-raster has.
+    struct python_case { reason why; const char* snapping; std::vector<std::string> keywords; };
+    for (const python_case& c : std::vector<python_case>{
+             {reason::reaches_edge, "downstream", {"set initial_radius_km=45 ", "verify_max_iters",
+              "verify_expand_factor", "outlet_box_choice: reported_area"}},
+             {reason::near_nodata, "downstream", {"set initial_radius_km=45 ", "another source",
+              "nodata_buffer_pixels=0", "fetch_dem(..., run_fetched_nodata_fill=True)"}},
+             {reason::not_snapped, "downstream", {"contributing_pixels_threshold=1000 (0.9 km^2 at 30 m)",
+              "snapping_method=\"largest_area\"", "max_search_radius_pixels (25 now)",
+              "set initial_radius_km=45 "}},
+             {reason::not_snapped, "none", {"  source that covers it"}},
+             {reason::outside_dem, "downstream", {"  source covers it"}}})
+    {
+        text = advice_for(c.why, advice_style::python, c.snapping);
+        const std::string name = "Python text " + std::to_string(static_cast<int>(c.why)) + " (" + c.snapping + "): ";
+        bool named = has(text, "outlet 3 (-2.65, 55.6)");
+        for (const std::string& keyword : c.keywords) named = named && has(text, keyword);
+        check(name + "the outlet and the keywords", named, text);
+        bool none = true;
+        for (const char* cli_name : {"prefetch_", "final_verify_", "final_basin_", "basin_outlet_",
+                                     "dem_source", "bounds_mode"})
+            none = none && !has(text, cli_name);
+        check(name + "no lsdtt-fetch-raster parameter", none, text);
+    }
 
     const verification good = verify(dem_around(3000, 4000, 12000, 4000, false), {outlet_at(7, 0, 0)});
     check("a pass has no failed outlets and no advice",
