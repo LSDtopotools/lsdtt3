@@ -24,6 +24,9 @@ struct lsdtt_outlet_point_wgs84
 struct lsdtt_outlet_bounds_discovery_options
 {
     double initial_radius_km = 15.0;
+    // Checked, but not used here: one box of initial_radius_km is given to
+    // each outlet. outlet_box_choice: reported_area widens boxes itself
+    // (lsdtt_outlet_dem_sizing_cpu).
     double expand_factor = 1.8;
     int    max_iters = 6;
 };
@@ -64,9 +67,16 @@ load_outlet_points_wgs84(const std::string& input_path,
                          const std::string& latitude_field_name = "latitude",
                          const std::string& longitude_field_name = "longitude");
 
+// The box of initial_radius_km around each outlet, and the box around them all.
 lsdtt_outlet_bounds_discovery_result
 discover_outlet_bounds(const std::vector<lsdtt_outlet_point_wgs84>& points,
                        const lsdtt_outlet_bounds_discovery_options& options);
+
+// Whether outlet mode fetches the coarse DEM of the merged box: only when the
+// nested stages stop there (basin_nested_stop_level: coarse), where it is the
+// output. No later stage reads it.
+[[nodiscard]] bool coarse_prefetch_is_output(bool nested_enabled,
+                                             const std::string& nested_stop_level);
 
 bool write_outlet_bounds_status_csv(
     const std::string& out_csv,

@@ -46,6 +46,22 @@ std::string fetch_cache_key(const lsdtt_fetch_options& options);
 // The JSON body of the Planetary Computer STAC search.
 std::string pc_stac_search_body(const lsdtt_fetch_options& options);
 
+// The Planetary Computer search: every page (rel=next is followed, each page
+// asked with the original filter), items in search order, filtered by
+// source_resolution_metres. More than max_tiles items is an error (is_error),
+// as is a resolution no item has; a page that fails, a next link that repeats,
+// or an item without the asset is a failed search, never a shorter list.
+// `request` performs one request (an empty body is a GET); hrefs are unsigned.
+using stac_page_request = std::function<bool(const std::string& url, const std::string& body,
+                                             std::string& response, std::string& error)>;
+struct stac_item;
+bool pc_search_items(const lsdtt_fetch_options& options,
+                     const stac_page_request&   request,
+                     std::vector<stac_item>&    items,
+                     std::vector<std::string>&  warnings,
+                     bool&                      is_error,
+                     std::string&               error);
+
 // The JSON body of a catalogue source's STAC search: its collection for the
 // resolved resolution, the bbox, and the fields filter if the row has one.
 // For us_3dep (no fields filter) it equals pc_stac_search_body on that
@@ -132,6 +148,29 @@ std::vector<std::string> grid_keys_for_extent(
 fetch_extent grid_search_extent(const lsdtt_fetch_options&   options,
                                 const lsdtt_dem_source_info& info,
                                 int                          target_epsg);
+
+// The cell size of the data behind a source_collection_choice: that
+// collection's own where the row gives one, otherwise (and for "latest", which
+// is not known before the bucket has been asked) source_resolution_metres.
+double collection_resolution(const lsdtt_dem_source_info& info, const std::string& choice,
+                             double source_resolution_metres);
+
+// Which of a bucket's files exist. exists[i] is false only on an HTTP 404 for
+// urls[i]; any other failure is asked once more and then stops the search:
+// false, with `error` naming the file (names[i]) and the reason. A few requests
+// run at once, except through the link prober hook, which is called serially.
+bool find_existing_files(const std::vector<std::string>& urls,
+                         const std::vector<std::string>& names,
+                         std::vector<bool>&              exists,
+                         std::string&                    error);
+
+// The whole grid-keyed path for `info` (which may be a modified copy of a
+// catalogue row: the tests point grid_base_url at /vsimem). A grid_base_url
+// that is not http(s) is opened as a local path; whether a file exists is asked
+// through the link prober either way.
+lsdtt_fetch_result fetch_grid_source(const lsdtt_fetch_options&   options,
+                                     const lsdtt_dem_source_info& info,
+                                     const std::string&           out_path);
 
 // ---- XYZ elevation tiles (GSI) ----
 
@@ -392,6 +431,19 @@ set_link_probe_overrides(std::vector<std::pair<lsdtt_dem_source, lsdtt_link_prob
 bool set_simulate_no_http(bool simulate);
 bool set_quiet_passes_debug(bool pass);
 
+// ---- Does a source file exist? ----
+
+// One small request for a file, through the link prober (set_link_prober), and
+// what the reply means. Only an HTTP 404 says the file does not exist: a
+// timeout, a 5xx or a 403 says nothing about it.
+enum class source_file_state { present, absent, failed };
+struct source_file_reply
+{
+    source_file_state state = source_file_state::failed;
+    std::string       reason;   // "HTTP 503", "no reply from the server"
+};
+source_file_reply probe_source_file(const std::string& url);
+
 // ---- Source tiles of the legacy path (cop30_aws, cop90_aws, planetary_computer) ----
 
 // Opens every tile of a mosaic. GDALBuildVRT skips a file it cannot open with
@@ -414,6 +466,42 @@ bool open_source_tiles(const std::vector<std::string>& paths,
                        bool                            absent_allowed,
                        opened_source_tiles&            out,
                        std::string&                    error);
+
+// Tiles of one longitude spacing between two parallels. Copernicus longitude
+// spacing changes at 50, 60, 70, 80 and 85 degrees; the latitude spacing does
+// not, so bands meet along a parallel.
+struct native_spacing_band
+{
+    std::vector<int> tiles;      // indices into the datasets
+    double x_spacing = 0.0;      // degrees
+    double y_spacing = 0.0;
+    double west = 0.0;           // of the band's tiles
+    double east = 0.0;
+    double north = 0.0;
+    double south = 0.0;
+    // The window the request needs, in cells from (west, north). It leaves
+    // the tiles only where the request does (absent tiles).
+    int col_first = 0, col_end = 0;
+    int row_first = 0, row_end = 0;
+};
+
+// The bands of the tiles (GDALDatasetH, geographic) that the box needs, north to
+// south; bands the box does not reach are left out. Empty when the tiles are not
+// such bands (another CRS, or different spacings side by side or overlapping):
+// they are then one mosaic, as are the tiles of a single band.
+std::vector<native_spacing_band> native_spacing_bands(const lsdtt_fetch_options& options,
+                                                      const std::vector<void*>&  datasets);
+
+// Fetch two or more bands: each is cut on its own grid and warped once, with
+// the exact transform. Next to a parallel, where each band alone would give the
+// resampling kernel one side only, the cells are warped from a strip with rows
+// of both. `base` carries epsg, in_frame and warnings. Not ok and skipped if a
+// tile could not be read.
+lsdtt_fetch_result warp_spacing_bands(const lsdtt_fetch_options&              options,
+                                      const std::vector<void*>&               datasets,
+                                      const std::vector<native_spacing_band>& bands,
+                                      const lsdtt_fetch_result&               base,
+                                      const std::string&                      out_path);
 
 // ---- Cache ----
 

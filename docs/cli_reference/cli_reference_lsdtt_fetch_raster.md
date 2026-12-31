@@ -187,12 +187,12 @@ Silently preferring one would leave you unsure which area you actually got.
 |---|---|---|---|
 | `outlet_points_fname` | string | *(empty)* | Outlet point file for `bounds_mode: outlets` (CSV/FGB/GPKG/SHP and other GDAL vector point formats). |
 | `outlet_points_path` | string | *(empty)* | Optional directory for `outlet_points_fname`; falls back to `read_path`. |
-| `prefetch_source` | string | `cop30_aws` | Source used for coarse first-guess basin discovery (`cop30_aws`, `planetary_computer`, or `opentopography`). |
-| `prefetch_grid_spacing` | float | `90` | Grid spacing (m) used in coarse prefetch routing. |
-| `prefetch_initial_radius_km` | float | `100` | Initial radius for first-guess outlet bounds. |
-| `prefetch_expand_factor` | float | `1.8` | Expansion factor when retrying bounds. Must be >1. |
-| `prefetch_max_iters` | int | `6` | Max first-guess expansion iterations. |
-| `prefetch_edge_buffer_pixels` | int | `3` | Coarse-stage edge buffer target. |
+| `prefetch_source` | string | `cop30_aws` | Source of the coarse DEMs (`cop30_aws`, `cop90_aws`, `planetary_computer` or `opentopography`). `reported_area`: the DEMs that locate each basin (default there `cop90_aws`). `radius`: used only with `basin_nested_stop_level: coarse`. |
+| `prefetch_grid_spacing` | float | `90` | Grid spacing (m) of the DEM of `basin_nested_stop_level: coarse`. Not used otherwise. |
+| `prefetch_initial_radius_km` | float | `100` | Half-width of the first box around each outlet. With `reported_area`, only for outlets with no reported area. |
+| `prefetch_expand_factor` | float | `1.8` | `reported_area` only: how far each pass widens the box. Must be >1. |
+| `prefetch_max_iters` | int | `6` | `reported_area` only: the most boxes tried to locate a basin. |
+| `prefetch_edge_buffer_pixels` | int | `3` | `reported_area` only: margin between a basin and the edge of the DEM that locates it. Must be >=1. |
 | `basin_outlet_snapping_method` | string | `downstream` | Outlet snapping for basin delineation: `none`, `expanding_square`, `downstream`, or `largest_area`. `largest_area` takes the pixel with the most contributing pixels in the square of half-width `basin_outlet_snap_max_search_radius_pixels`, if it reaches the threshold (a wide square can jump onto a bigger neighbouring river). |
 | `basin_outlet_contributing_pixels_threshold` | int | `1000` | Minimum contributing-pixel threshold used during outlet snapping. |
 | `basin_outlet_snap_min_search_radius_pixels` | int | `0` | Minimum search radius for `expanding_square` snapping. |
@@ -200,8 +200,8 @@ Silently preferring one would leave you unsure which area you actually got.
 | `tight_basin_bbox_refetch` | bool | `true` | After basin delineation, refetch final group DEMs using tight basin bounds. |
 | `tight_basin_bbox_buffer_pixels` | int | `3` | Pixel buffer around basin envelope when forming tight refetch bounds. |
 | `basin_nested_enable` | bool | `true` | Enable staged outlet-mode nested fetching pipeline. |
-| `basin_nested_stop_level` | string | `30m` | Stop level for staged pipeline: `coarse`, `90m`, or `30m`. |
-| `coarse_prefetch_demtype` | string | `GEBCOIceTopo` | OT demtype for the coarse prefetch stage when OT prefetch is active. |
+| `basin_nested_stop_level` | string | `30m` | Stop level for staged pipeline: `coarse`, `90m`, or `30m`. `coarse` writes one DEM of all the outlets' boxes and stops; `90m` stops at the 90 m DEM of each group; `30m` goes on to `grid_spacing`. |
+| `coarse_prefetch_demtype` | string | `GEBCOIceTopo` | OpenTopography demtype of the DEM of `basin_nested_stop_level: coarse`, when `prefetch_source` is `opentopography`. |
 | `coastal_mask_mode` | string | `clip_bbox_edges` | `off` or `clip_bbox_edges` pre-download coastal bbox contraction. |
 | `coastal_mask_dataset` | string | `natural_earth_110m_land` | Default managed land-mask dataset id (used when no file override is set). |
 | `coastal_mask_auto_download` | bool | `false` | If default mask is missing, download Natural Earth `ne_110m_land.zip` into `read_path/coastal_masks/`. |
@@ -316,20 +316,20 @@ single-pixel micro-basins caused by unsnapped hillslope points.
 
 Recommended sequence:
 
-1. Start coarse for discovery (`prefetch_grid_spacing: 90` is the default).
-2. If you have an OpenTopography key, set `prefetch_source: opentopography` and
-   use `coarse_prefetch_demtype` for the coarse stage (default:
-   `GEBCOIceTopo`).
-3. Keep final output on your preferred source/resolution (`dem_source` and
+1. Set `prefetch_initial_radius_km` large enough to hold the basin. Each group is
+   fetched at 90 m to find the box of its basins, then at `grid_spacing`.
+2. Keep final output on your preferred source/resolution (`dem_source` and
    `grid_spacing`), with `verify_final_resolution_basins: true`.
-4. If any group still fails edge/nodata buffers, raise
-   `prefetch_initial_radius_km` and/or `prefetch_max_iters` first.
+3. If a group still fails because its basin runs off the DEM, raise
+   `prefetch_initial_radius_km`, or give the drainage areas and set
+   `outlet_box_choice: reported_area`. `prefetch_max_iters` and
+   `prefetch_expand_factor` have no effect with `outlet_box_choice: radius`; the
+   run warns if they are set.
 
-When nested prefetch is enabled, the coarse-stage fetch writes
-`<write_fname>_coarse_prefetch_DEM.tif` before final grouping/refinement. If
-`basin_nested_stop_level: coarse`, the workflow exits after that coarse output.
-If `discard_intermediate_rasters: true`, this coarse raster is removed when
-continuing to later stages.
+With `basin_nested_stop_level: coarse` the run writes
+`<write_fname>_coarse_prefetch_DEM.tif`, one DEM of all the outlets' boxes, and
+stops. If that fetch fails, it goes on to the group DEMs. At the other levels no
+coarse DEM is fetched.
 
 For grouped refinement:
 
@@ -345,16 +345,11 @@ For grouped refinement:
   For a one-pixel basin this gives a `7 x 7` raster footprint before any
   projection/resampling effects.
 
-Example profile (unknown basin extent, OT key available):
+Example profile (unknown basin extent):
 
 ```text
 bounds_mode: outlets
 outlet_points_fname: outlets.csv
-
-# coarse basin discovery pass
-prefetch_source: opentopography
-coarse_prefetch_demtype: GEBCOIceTopo
-prefetch_grid_spacing: 90
 
 # final DEM pass
 dem_source: cop30_aws
@@ -443,8 +438,9 @@ including requested/used source, bbox, area, and final verification metrics.
 
 If `write_fetch_extents_manifest: true`,
 `<write_fname>_fetch_extents_manifest.csv` records each staged fetch attempt
-(coarse prefetch, group 90 m, group final) with stage label, attempt number,
-source requested/used, spacing, exact bbox, area, and status.
+(coarse prefetch, only with `basin_nested_stop_level: coarse`; group 90 m; group
+final) with stage label, attempt number, source requested/used, spacing, exact
+bbox, area, and status.
 
 If `write_basin_outlines_fgb: true`, basin outlines are written per group as
 `<write_fname>_group_####_basin_outlines.fgb` at the retained stage
@@ -500,6 +496,22 @@ terrain model, datum, resolutions and coverage, without a network connection.
 verified to produce byte-identical output. Prefer `planetary_computer` when you
 want a collection other than GLO-30 (`nasadem`, `alos-dem`, `3dep-seamless`, …;
 browse <https://planetarycomputer.microsoft.com/catalog>).
+
+The search follows every page of results (earlier versions used the first 100
+items only). If more than `max_tiles` items cover the area, the fetch stops with
+an error before downloading: raise `max_tiles` or fetch a smaller area. If any
+page of the search fails, the fetch fails; it does not continue with part of the
+area.
+
+Copernicus tiles have a wider longitude spacing towards the poles; it changes at
+50, 60, 70, 80 and 85 degrees north and south. An area that crosses one of these
+parallels is read on each side's own grid and resampled once, with
+`resampling_method`. Earlier versions first resampled the whole area to an
+average spacing, which moved heights by up to about half a source cell in
+longitude. Such areas get a new entry in `cache_dir`; older entries for them are
+not reused, and the output can differ by one row or column in extent. Areas within
+one spacing are unchanged. The output of an area that crosses one is held in
+memory while it is made.
 
 #### OpenTopography datasets (`ot_dem_type`)
 
@@ -608,7 +620,12 @@ explains their behaviour:
   only resampling is lsdtt3's own.
 - *Public buckets keyed by tile name* (`nz_lidar`, `gb_sct_lidar`): file names
   are computed from the area (NZTopo50 sheets; Ordnance Survey grid squares). A
-  file that does not exist means there is no data there.
+  tile counts as absent only when the server answers HTTP 404. Any other failure
+  (timeout, HTTP 403 or 5xx) is asked once more and then stops the fetch, naming
+  the tile and the reason; no DEM is written. With `source_collection_choice:
+  latest` this applies to every collection, so a network failure cannot make the
+  fetch use an older survey. Run it again; if one collection keeps failing, name
+  another with `source_collection_choice`.
 - *Map tiles* (`jp_gsi`): GSI's elevation PNG tiles on the Web Mercator tile
   grid. GSI has already interpolated these tiles from its base DEM, so lsdtt3's
   reprojection is a second resampling. There is no fallback from a missing 5 m
@@ -750,6 +767,12 @@ collection with its own tile scheme, resolution and survey dates: `phase-1` and
 
 The collection used is recorded as `LSDTT_SOURCE_COLLECTIONS`. Each phase has
 its own attribution; see its record on spatialdata.gov.scot.
+
+`phase-1` and `phase-2` are 1 m data, the other collections 0.5 m.
+`LSDTT_SOURCE_RESOLUTION_METRES` records the resolution of the collection used,
+also for `latest`. The download estimate uses it when a collection is named; for
+`latest` it assumes 0.5 m. The default `grid_spacing` is 0.5 m for every
+collection, and a grid finer than the survey gives a warning.
 
 #### New Zealand and LERC
 
@@ -1119,6 +1142,14 @@ script should read the `status` column.
 **`WARNING: N outlet(s) are incomplete / not_snapped / area_mismatch ...`**
 The same with `outlet_box_choice: reported_area`: the input rows and what to
 change. The status of every outlet is in `<write_fname>_outlet_dem_sizes.csv`.
+
+**`FATAL: write_discovered_bounds never had any effect and has been removed`**
+Delete `write_discovered_bounds` and `write_discovered_basin_polygons` from the
+parameter file. `_ingested_params.param` files written by earlier versions contain
+both. The outlet boxes are in `<write_fname>_outlet_bounds_status.csv` and
+`<write_fname>_dem_groups.csv`, the basins in
+`<write_fname>_group_NNNN_basin_outlines.fgb`. `discovered_bounds_fname` gives a
+warning only.
 
 **`FATAL: give either bounds_fname or west/south/east/north, not both`**
 Exactly what it says — remove one.

@@ -1388,7 +1388,9 @@ Current CLI programs are:
   (`max_output_pixels`, `max_download_megabytes`, `max_tiles`) are checked
   before downloading; every output carries provenance metadata. Outlets mode
   fetches complete upstream basins (`lsdtt_outlet_bounds_discovery`,
-  `lsdtt_outlet_clusters`, `lsdtt_dem_grouping`). It can also fetch straight
+  `lsdtt_outlet_clusters`, `lsdtt_dem_grouping`). The coarse DEM of the merged box
+  is fetched only when it is the output (`coarse_prefetch_is_output`,
+  `basin_nested_stop_level: coarse`). It can also fetch straight
   into an oblique frame aligned with a feature (`lsdtt_oblique_frame`).
 
 - **`lsdtt-fetch-lithology.cpp`**  
@@ -1991,6 +1993,22 @@ A mosaic of source tiles goes through `fetch_detail::open_source_tiles`, never
 straight to `GDALBuildVRT`: that skips a file it cannot open, and the gap reads
 as 0 m. A tile is taken as open ocean only when the Copernicus bucket answers
 HTTP 404 for it; any other failure stops the fetch.
+
+Whether a remote file exists is asked with `fetch_detail::probe_source_file` (one
+file) or `find_existing_files` (many), never with `VSIStatExL`, which cannot tell
+a 404 from a failure. A collection with its own cell size sets
+`grid_collection::resolution_metres`.
+
+`native_spacing_bands` groups the legacy path's tiles into latitude bands of one
+longitude spacing. One band goes through the single VRT, cut and warp. Two or
+more go to `warp_spacing_bands`: one cut and one exact-transform (`-et 0`) warp
+per band into a MEM raster, each with its own XSCALE/YSCALE, then the cells next
+to each parallel are replaced from a strip holding rows of both bands, because a
+kernel at the edge of a source is one-sided. Do not pass tiles of several
+spacings to `GDALBuildVRT` with default options: it resamples them to the mean
+spacing with nearest neighbour. `pc_search_items` holds the Planetary Computer
+paging loop and takes the request function as an argument, so tests supply
+canned pages.
 
 Outlets mode (`outlet_box_choice: radius`) checks each group DEM with
 `verify_outlet_group_basins` and asks `lsdtt_outlet_group_refetch` which box to

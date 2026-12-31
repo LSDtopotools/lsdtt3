@@ -332,44 +332,52 @@ int main(int argc, char* argv[])
         "end of a run, so a key must never be written here.",
         "Source", "param", ""};
 
-    // --- Outlet-mode prefetch and fallback policy (E0 validation-only) ---
+    // --- Outlet-mode prefetch and fallback policy ---
     string_default_map["prefetch_source"] = "cop30_aws";
     help_map["prefetch_source"] = {"string","cop30_aws",
-        "Source for coarse prefetch in bounds_mode: outlets.",
-        "Defaults to keyless cop30_aws. Can be cop30_aws, cop90_aws, planetary_computer, "
-        "or opentopography. With outlet_box_choice: reported_area the default is cop90_aws.",
+        "Source of the coarse DEMs in bounds_mode: outlets.",
+        "Can be cop30_aws, cop90_aws, planetary_computer or opentopography. "
+        "outlet_box_choice: reported_area: the DEMs that locate each basin; the default there "
+        "is cop90_aws. outlet_box_choice: radius: only the DEM of basin_nested_stop_level: "
+        "coarse; otherwise not used.",
         "Source", "param", ""};
 
     float_default_map["prefetch_grid_spacing"] = 90.0f;
     help_map["prefetch_grid_spacing"] = {"float","90.0",
-        "Grid spacing (m) for coarse prefetch in bounds_mode: outlets.",
-        "Used for the low-resolution basin-discovery stage.",
+        "Grid spacing (m) of the DEM of basin_nested_stop_level: coarse.",
+        "Not used otherwise. outlet_box_choice: reported_area has "
+        "outlet_coarse_locate_grid_spacing instead.",
         "Output grid", "param", ""};
 
     float_default_map["prefetch_initial_radius_km"] = 100.0f;
     help_map["prefetch_initial_radius_km"] = {"float","100.0",
-        "Initial prefetch radius around each outlet (km).",
-        "Expanded iteratively when discovered basins touch edges.",
+        "Half-width of the first box around each outlet (km).",
+        "outlet_box_choice: radius: every outlet. If a basin runs off its DEM, raise this, or "
+        "use outlet_box_choice: reported_area. outlet_box_choice: reported_area: only outlets "
+        "with no reported area.",
         "Bounding box", "param", ""};
 
     bool_default_map["basin_nested_enable"] = true;
     help_map["basin_nested_enable"] = {"bool","true",
         "Enable staged outlet-mode nested fetching.",
-        "When true, outlet mode follows the staged coarse->90 m->30 m "
-        "workflow (subject to basin_nested_stop_level).",
+        "When true, each group is fetched at 90 m to find the box of its basins, then at "
+        "grid_spacing (subject to basin_nested_stop_level). Used with outlet_box_choice: radius.",
         "Bounding box", "param", ""};
 
     string_default_map["basin_nested_stop_level"] = "30m";
     help_map["basin_nested_stop_level"] = {"string","30m",
         "Where outlet-mode nested fetching stops.",
-        "One of: coarse, 90m, 30m.",
+        "One of: coarse, 90m, 30m. coarse writes one DEM of all the outlets' boxes "
+        "(prefetch_source, prefetch_grid_spacing) and stops; it is fetched for this level only. "
+        "90m stops at the 90 m DEM of each group. 30m goes on to grid_spacing. Used with "
+        "outlet_box_choice: radius.",
         "Bounding box", "param", ""};
 
     string_default_map["coarse_prefetch_demtype"] = "GEBCOIceTopo";
     help_map["coarse_prefetch_demtype"] = {"string","GEBCOIceTopo",
-        "OpenTopography demtype used for coarse nested prefetch.",
-        "Used in outlet mode when prefetch_source is opentopography and "
-        "credentials are available.",
+        "OpenTopography demtype of the DEM of basin_nested_stop_level: coarse.",
+        "Used when prefetch_source is opentopography and credentials are available. "
+        "Not used otherwise.",
         "Source", "param", ""};
 
     string_default_map["coastal_mask_mode"] = "clip_bbox_edges";
@@ -434,20 +442,23 @@ int main(int argc, char* argv[])
 
     float_default_map["prefetch_expand_factor"] = 1.8f;
     help_map["prefetch_expand_factor"] = {"float","1.8",
-        "Expansion multiplier for iterative coarse prefetch.",
-        "Must be > 1.0.",
+        "How far each pass widens the box that locates a basin, as a multiplier.",
+        "Used with outlet_box_choice: reported_area only. With outlet_box_choice: radius "
+        "see final_verify_expand_factor. Must be > 1.0.",
         "Bounding box", "param", ""};
 
     int_default_map["prefetch_max_iters"] = 6;
     help_map["prefetch_max_iters"] = {"int","6",
-        "Maximum prefetch expansion iterations per outlet/group.",
-        "Must be >= 1.",
+        "Maximum number of boxes tried to locate a basin.",
+        "Used with outlet_box_choice: reported_area only. With outlet_box_choice: radius, "
+        "raise prefetch_initial_radius_km for a basin that runs off its DEM. Must be >= 1.",
         "Bounding box", "param", ""};
 
     int_default_map["prefetch_edge_buffer_pixels"] = 3;
     help_map["prefetch_edge_buffer_pixels"] = {"int","3",
-        "Minimum coarse-stage basin margin from raster edge (pixels).",
-        "Must be >= 0.",
+        "Margin between a basin and the edge of the DEM that locates it (pixels).",
+        "Used with outlet_box_choice: reported_area only, where it must be >= 1. With "
+        "outlet_box_choice: radius see final_basin_edge_buffer_pixels.",
         "Bounding box", "param", ""};
 
     string_default_map["basin_outlet_snapping_method"] = "downstream";
@@ -503,24 +514,6 @@ int main(int argc, char* argv[])
         "Fallback source used after OpenTopography auth failure.",
         "Must be keyless: cop30_aws or planetary_computer.",
         "Source", "param", ""};
-
-    bool_default_map["write_discovered_bounds"] = false;
-    help_map["write_discovered_bounds"] = {"bool","false",
-        "Write discovered outlet-mode bounds for QC.",
-        "Used in bounds_mode: outlets.",
-        "Output grid", "param", ""};
-
-    bool_default_map["write_discovered_basin_polygons"] = false;
-    help_map["write_discovered_basin_polygons"] = {"bool","false",
-        "Write discovered basin polygons for QC.",
-        "Used in bounds_mode: outlets.",
-        "Output grid", "param", ""};
-
-    string_default_map["discovered_bounds_fname"] = "";
-    help_map["discovered_bounds_fname"] = {"string","",
-        "Optional filename override for discovered-bounds output.",
-        "Used only when write_discovered_bounds is true.",
-        "Output grid", "param", ""};
 
     // --- Outlet-mode group splitting (E0 validation-only) ---
     bool_default_map["auto_split_disconnected_basins"] = true;
@@ -790,6 +783,23 @@ int main(int argc, char* argv[])
          "basin_outlet_snap_min_search_radius_pixels"},
         {"basin_outlet_max_search_radius_pixels",
          "basin_outlet_snap_max_search_radius_pixels"} });
+    // 2026-12-31: declared but never read. The two bools asked for an output,
+    // so a run that went on would look as if it had written it.
+    pp.set_removed_keys({
+        {"write_discovered_bounds",
+         "write_discovered_bounds never had any effect and has been removed. With "
+         "outlet_box_choice: radius the box of each outlet is always written to "
+         "<write_fname>_outlet_bounds_status.csv, and the box of each DEM to "
+         "<write_fname>_dem_groups.csv (not with basin_nested_stop_level: coarse)"},
+        {"write_discovered_basin_polygons",
+         "write_discovered_basin_polygons never had any effect and has been removed. With "
+         "outlet_box_choice: radius the basin polygons of each DEM that is kept are written to "
+         "<write_fname>_group_NNNN_basin_outlines.fgb by write_basin_outlines_fgb, which is "
+         "true by default (not with basin_nested_stop_level: coarse)"} });
+    pp.set_ignored_keys({
+        {"discovered_bounds_fname",
+         "discovered_bounds_fname never had any effect and has been removed: the file names are "
+         "<write_fname>_outlet_bounds_status.csv and <write_fname>_dem_groups.csv"} });
     pp.parse_all_parameters(
         float_default_map,
         int_default_map,
@@ -1461,26 +1471,33 @@ int main(int argc, char* argv[])
     lsdtt::lsdtt_coastal_mask_resolution outlet_coastal_mask_resolution;
     bool have_outlet_coastal_mask = false;
     lsdtt::lsdtt_dem_source outlet_prefetch_source_selected = parsed_prefetch_source;
-    lsdtt::lsdtt_dem_source outlet_prefetch_source_requested = parsed_prefetch_source;
-    bool have_outlet_prefetch_plan = false;
     const bool size_to_basins =
         bounds_mode == "outlets" && to_lower_copy(sf["outlet_box_choice"]) == "reported_area";
+    const bool fetch_coarse_prefetch =
+        bounds_mode == "outlets" && !size_to_basins &&
+        lsdtt::coarse_prefetch_is_output(bf["basin_nested_enable"], sf["basin_nested_stop_level"]);
 
     if (bounds_mode == "outlets" && !size_to_basins)
     {
+        for (const char* key : {"prefetch_max_iters", "prefetch_expand_factor"})
+            if (pp.parameter_supplied(key))
+                std::cerr << "WARNING: " << key << " is set but is only used with "
+                             "outlet_box_choice: reported_area, so it is ignored. For a basin that "
+                             "runs off its DEM, raise prefetch_initial_radius_km or use "
+                             "outlet_box_choice: reported_area.\n";
+
         lsdtt::lsdtt_dem_source selected_prefetch_source = parsed_prefetch_source;
         bool prefetch_ot_key_ready = false;
         std::string prefetch_ot_key_source;
 
-        if (bf["basin_nested_enable"] &&
+        if (fetch_coarse_prefetch &&
             parsed_prefetch_source == lsdtt::lsdtt_dem_source::opentopography)
         {
             lsdtt::lsdtt_secret_request prefetch_key_request;
             prefetch_key_request.env_var = "OT_API_KEY";
             prefetch_key_request.file_env_var = "OT_API_KEY_FILE";
             prefetch_key_request.prompt = "OpenTopography API key (input hidden): ";
-            // Step 4 plumbing only: do not prompt yet before coarse-stage fetch
-            // execution is wired in.
+            // The fetch itself prompts for a key if there is none.
             prefetch_key_request.allow_prompt = false;
 
             const lsdtt::lsdtt_secret_result prefetch_secret =
@@ -1506,19 +1523,16 @@ int main(int argc, char* argv[])
             {
                 std::cerr << "WARNING: coarse prefetch requested opentopography but no "
                              "credential was resolved and fallback is disabled. "
-                             "Nested coarse prefetch may fail when Step 4 fetch "
-                             "execution is enabled. Reason: "
+                             "The coarse prefetch may fail. Reason: "
                           << prefetch_secret.message << "\n";
             }
         }
 
-        if (bf["basin_nested_enable"])
+        if (fetch_coarse_prefetch)
         {
-            have_outlet_prefetch_plan = true;
             outlet_prefetch_source_selected = selected_prefetch_source;
-            outlet_prefetch_source_requested = parsed_prefetch_source;
 
-            std::cout << "--- Nested prefetch plan (Step 4 plumbing) ---\n"
+            std::cout << "--- Coarse prefetch plan ---\n"
                       << "Requested source : "
                       << lsdtt::dem_source_name(parsed_prefetch_source) << "\n"
                       << "Selected source  : "
@@ -1593,8 +1607,6 @@ int main(int argc, char* argv[])
 
         lsdtt::lsdtt_outlet_bounds_discovery_options discovery_options;
         discovery_options.initial_radius_km = static_cast<double>(ff["prefetch_initial_radius_km"]);
-        discovery_options.expand_factor = static_cast<double>(ff["prefetch_expand_factor"]);
-        discovery_options.max_iters = ifs["prefetch_max_iters"];
 
         lsdtt::lsdtt_outlet_bounds_discovery_result discovery =
             lsdtt::discover_outlet_bounds(outlet_points, discovery_options);
@@ -2630,7 +2642,7 @@ int main(int argc, char* argv[])
                 << sanitize_csv_field(message) << '\n';
         };
 
-        if (nested_enabled && have_outlet_prefetch_plan)
+        if (fetch_coarse_prefetch)
         {
             lsdtt::lsdtt_fetch_options coarse_options = options;
             coarse_options.source = outlet_prefetch_source_selected;
@@ -2647,9 +2659,9 @@ int main(int argc, char* argv[])
 
             const std::string coarse_out_path = pp.make_output_path("_coarse_prefetch_DEM.tif");
 
-            std::cout << "--- Coarse prefetch fetch (Step 4) ---\n"
+            std::cout << "--- Coarse prefetch fetch ---\n"
                       << "Requested source : "
-                      << lsdtt::dem_source_name(outlet_prefetch_source_requested) << "\n"
+                      << lsdtt::dem_source_name(parsed_prefetch_source) << "\n"
                       << "Selected source  : "
                       << lsdtt::dem_source_name(coarse_options.source) << "\n"
                       << "Bounding box     : " << coarse_options.west << ", "
@@ -2681,22 +2693,6 @@ int main(int argc, char* argv[])
                                             "ok",
                                             coarse_safe_message);
                     print_fetch_success(coarse_used_options, coarse_result);
-
-                    if (nested_stop_level != "coarse" &&
-                        bf["discard_intermediate_rasters"])
-                    {
-                        std::error_code ec;
-                        if (std::filesystem::remove(coarse_out_path, ec))
-                        {
-                            std::cout << "Discarded intermediate coarse raster: "
-                                      << coarse_out_path << "\n\n";
-                        }
-                        else if (ec)
-                        {
-                            std::cerr << "WARNING: could not remove intermediate coarse raster '"
-                                      << coarse_out_path << "': " << ec.message() << "\n";
-                        }
-                    }
                 }
                 else
                 {
@@ -2727,7 +2723,7 @@ int main(int argc, char* argv[])
                           << "continuing with radius-derived outlet bounds.\n\n";
             }
 
-            if (nested_stop_level == "coarse" && coarse_prefetch_ok)
+            if (coarse_prefetch_ok)
             {
                 std::cout << "Stop level 'coarse' reached; skipping 90 m / 30 m stages.\n";
                 pp.print_help(

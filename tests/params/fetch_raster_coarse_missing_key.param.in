@@ -1,0 +1,10 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: fetch_coarse_missing_key
+
+# With basin_nested_stop_level: coarse the prefetch_source is used, so its key is
+# looked for. The missing outlet CSV stops the run before any network access.
+bounds_mode: outlets
+outlet_points_fname: no_such_outlets.csv
+basin_nested_stop_level: coarse
+prefetch_source: opentopography

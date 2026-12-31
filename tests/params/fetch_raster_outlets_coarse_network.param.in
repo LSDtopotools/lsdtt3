@@ -1,0 +1,14 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: fetch_outlets_coarse
+
+# Stops at the one coarse DEM of both outlets' boxes.
+bounds_mode: outlets
+outlet_points_fname: __READ_PATH__/bounds/outlets_ortler_pair.csv
+basin_nested_stop_level: coarse
+
+prefetch_source: cop90_aws
+prefetch_grid_spacing: 90
+prefetch_initial_radius_km: 1.2
+
+target_epsg: 32632

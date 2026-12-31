@@ -1,0 +1,7 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: fetch_ignored_discovered_bounds_fname
+
+# Named a file only: a warning, and the run goes on to the next problem, which
+# is that no area is given (offline).
+discovered_bounds_fname: my_bounds.csv

@@ -1,5 +1,6 @@
 // test_dem_grouping.cpp
 
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <string>
@@ -115,6 +116,54 @@ void test_outlet_discovery_csv_single_group()
     check("status csv write ok", wrote && error.empty());
 }
 
+// One box of the given radius per outlet, whatever max_iters and expand_factor.
+void test_outlet_discovery_one_box()
+{
+    lsdtt::lsdtt_outlet_point_wgs84 p;
+    p.point_id = 7;
+    lsdtt::lsdtt_outlet_point_wgs84 bad;
+    bad.point_id = 8;
+    bad.latitude = 95.0;
+
+    lsdtt::lsdtt_outlet_bounds_discovery_options o;
+    o.initial_radius_km = 111.32;
+    const auto once = lsdtt::discover_outlet_bounds({p, bad}, o);
+    o.max_iters = 1;
+    o.expand_factor = 3.0;
+    const auto other = lsdtt::discover_outlet_bounds({p, bad}, o);
+    check("outlet discovery: a bad coordinate keeps its row",
+          once.records.size() == 2 && other.records.size() == 2);
+    if (once.records.size() != 2 || other.records.size() != 2) return;
+
+    // 111.32 km is one degree at the equator.
+    const auto near = [](double a, double b) { return std::fabs(a - b) < 1.0e-9; };
+    const lsdtt::lsdtt_outlet_bounds_record& r = once.records[0];
+    check("outlet discovery: the box is the radius",
+          near(r.west, -1.0) && near(r.east, 1.0) && near(r.south, -1.0) && near(r.north, 1.0));
+    check("outlet discovery: one iteration, status ok",
+          r.iterations == 1 && r.status == "ok" && r.message == "radius-based first guess (E1)");
+    check("outlet discovery: max_iters and expand_factor change nothing",
+          other.records[0].west == r.west && other.records[0].north == r.north &&
+              other.records[0].iterations == 1);
+    check("outlet discovery: a bad coordinate has no box and is not merged",
+          once.records[1].status == "invalid_coordinate" && once.records[1].iterations == 0 &&
+              near(once.merged_north, 1.0));
+    o.max_iters = 0;
+    check("outlet discovery: max_iters is still checked", !lsdtt::discover_outlet_bounds({p}, o).ok);
+}
+
+void test_coarse_prefetch_only_as_output()
+{
+    check("coarse DEM: fetched for the stop level coarse",
+          lsdtt::coarse_prefetch_is_output(true, "coarse") &&
+              lsdtt::coarse_prefetch_is_output(true, "Coarse"));
+    check("coarse DEM: not fetched for 90m or 30m",
+          !lsdtt::coarse_prefetch_is_output(true, "90m") &&
+              !lsdtt::coarse_prefetch_is_output(true, "30m"));
+    check("coarse DEM: not fetched without the nested stages",
+          !lsdtt::coarse_prefetch_is_output(false, "coarse"));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -127,6 +176,8 @@ int main(int argc, char** argv)
     test_disconnect_split();
     test_max_basins_split_and_overlap();
     test_outlet_discovery_csv_single_group();
+    test_outlet_discovery_one_box();
+    test_coarse_prefetch_only_as_output();
 
     std::cout << "RESULT: " << (g_failed == 0 ? "PASS" : "FAIL")
               << " (" << (g_checks - g_failed) << "/" << g_checks << ")\n";

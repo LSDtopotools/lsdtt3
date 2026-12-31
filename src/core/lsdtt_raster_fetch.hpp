@@ -218,6 +218,7 @@ struct lsdtt_dem_source_info
         double      tile_height = 0.0;   // metres, northing
         double      origin_x = 0.0;      // a tile corner (west edge)
         double      origin_y = 0.0;      // a tile corner (south edge)
+        double      resolution_metres = 0.0;   // its cell size; 0 = the source's
     };
     std::string grid_base_url;               // https base; a file is base + key
     int         grid_epsg = 0;

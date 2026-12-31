@@ -41,6 +41,7 @@
 #include <vector>
 
 #include <gdal.h>
+#include <gdal_utils.h>
 #include <cpl_conv.h>
 #include <cpl_string.h>
 #include <cpl_error.h>
@@ -3380,6 +3381,657 @@ void test_source_tiles_and_cache(const std::string& output_dir)
     VSIUnlink("/vsimem/tile_c.tif");
 }
 
+// -----------------------------------------------------------------------------
+// Grid-keyed buckets: a tile that does not exist and a request that failed are
+// different things. The Scottish row, with its bucket moved to /vsimem and the
+// server's answers served by the link prober hook, fetches with no network.
+// -----------------------------------------------------------------------------
+struct offline_scottish_bucket
+{
+    lsdtt::lsdtt_dem_source_info row = lsdtt::dem_source_info(lsdtt::lsdtt_dem_source::gb_sct_lidar);
+    std::map<std::string, std::vector<int>> statuses;   // file -> replies in turn, the last repeats
+    std::map<std::string, int>              asked;
+    lsdtt::lsdtt_link_prober                previous;
+    std::vector<std::string>                files;
+
+    // The box lies in one tile of every scheme: NH24, NH24NE and NH2646.
+    static constexpr double x0 = 226400.0, y0 = 846400.0, side = 100.0;
+
+    offline_scottish_bucket()
+    {
+        row.grid_base_url = "/vsimem/sct_bucket/";
+        previous = lsdtt::fetch_detail::set_link_prober(
+            [this](const std::string& url, const lsdtt::lsdtt_http_request_options&,
+                   std::int64_t, std::size_t) {
+                const std::string file = url.substr(url.rfind('/') + 1);
+                const int n = asked[file]++;
+                const auto it = statuses.find(file);
+                if (it == statuses.end()) return canned_no_such_key();
+                const int status = it->second[std::min<std::size_t>(n, it->second.size() - 1)];
+                return status == 0 ? canned_transport_failure(url)
+                                   : canned_reply(status, "II*", "image/tiff");
+            });
+        // The link check's own probe: this source is reachable.
+        statuses["NH24_1M_DTM_PHASE1.tif"] = {206};
+    }
+    ~offline_scottish_bucket()
+    {
+        lsdtt::fetch_detail::set_link_prober(previous);
+        for (const std::string& f : files) VSIUnlink(f.c_str());
+    }
+
+    // The box's tile file name in one collection.
+    std::string key(const std::string& label) const
+    {
+        for (const auto& c : row.grid_collections)
+            if (c.label == label)
+                return lsdtt::fetch_detail::grid_keys_for_extent(
+                    c, {x0, y0, x0 + side, y0 + side}, "dtm").at(0);
+        return "";
+    }
+    std::string file(const std::string& label) const
+    {
+        const std::string k = key(label);
+        return k.substr(k.rfind('/') + 1);
+    }
+
+    // A readable tile of constant height, answering 206.
+    void add_tile(const std::string& label, double height)
+    {
+        const std::string path = row.grid_base_url + key(label);
+        GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), path.c_str(), 400, 400, 1,
+                                     GDT_Float32, nullptr);
+        double gt[6] = {x0 - 100.0, 1.0, 0.0, y0 + 300.0, 0.0, -1.0};
+        GDALSetGeoTransform(ds, gt);
+        OGRSpatialReferenceH srs = OSRNewSpatialReference(nullptr);
+        OSRImportFromEPSG(srs, 27700);
+        GDALSetSpatialRef(ds, srs);
+        OSRDestroySpatialReference(srs);
+        GDALFillRaster(GDALGetRasterBand(ds, 1), height, 0.0);
+        GDALClose(ds);
+        files.push_back(path);
+        statuses[file(label)] = {206};
+    }
+
+    lsdtt::lsdtt_fetch_options options(const std::string& choice) const
+    {
+        lsdtt::lsdtt_fetch_options o;
+        o.source = lsdtt::lsdtt_dem_source::gb_sct_lidar;
+        o.source_collection_choice = choice;
+        o.target_epsg = 27700;
+        o.grid_spacing = 1.0;
+        OGRSpatialReferenceH bng = OSRNewSpatialReference(nullptr);
+        OGRSpatialReferenceH geo = OSRNewSpatialReference(nullptr);
+        OSRImportFromEPSG(bng, 27700);
+        OSRImportFromEPSG(geo, 4326);
+        OSRSetAxisMappingStrategy(bng, OAMS_TRADITIONAL_GIS_ORDER);
+        OSRSetAxisMappingStrategy(geo, OAMS_TRADITIONAL_GIS_ORDER);
+        OGRCoordinateTransformationH ct = OCTNewCoordinateTransformation(bng, geo);
+        double x[2] = {x0 + 20.0, x0 + side - 20.0}, y[2] = {y0 + 20.0, y0 + side - 20.0};
+        OCTTransform(ct, 2, x, y, nullptr);
+        OCTDestroyCoordinateTransformation(ct);
+        OSRDestroySpatialReference(bng);
+        OSRDestroySpatialReference(geo);
+        o.west = x[0]; o.east = x[1]; o.south = y[0]; o.north = y[1];
+        return o;
+    }
+
+    lsdtt::lsdtt_fetch_result fetch(const std::string& choice, const std::string& out)
+    {
+        asked.clear();
+        VSIUnlink(out.c_str());
+        return lsdtt::fetch_detail::fetch_grid_source(options(choice), row, out);
+    }
+};
+
+bool vsi_exists(const std::string& path)
+{
+    VSIStatBufL stat;
+    return VSIStatL(path.c_str(), &stat) == 0;
+}
+
+void test_grid_tile_probing()
+{
+    const std::string out = "/vsimem/sct_out.tif";
+    for (const int status : {503, 403, 0})
+    {
+        const std::string reason = status ? "HTTP " + std::to_string(status) : "no reply";
+        offline_scottish_bucket b;
+        b.add_tile("phase-3", 300.0);
+        b.statuses[b.file("phase-3")] = {status};
+        auto r = b.fetch("phase-3", out);
+        check("grid tiles: " + reason + " stops the fetch, naming the tile, nothing written",
+              !r.ok && contains(r.message, b.file("phase-3")) && contains(r.message, reason) &&
+                  !vsi_exists(out) && b.asked[b.file("phase-3")] == 2, r.message);
+
+        // "latest": phase 6 cannot be settled, phase 3 is there.
+        b.statuses[b.file("phase-3")] = {206};
+        b.statuses[b.file("phase-6")] = {status};
+        r = b.fetch("latest", out);
+        check("grid tiles: latest, the newest collection answers " + reason +
+                  ": no fall back to an older phase",
+              !r.ok && contains(r.message, b.file("phase-6")) && contains(r.message, reason) &&
+                  !vsi_exists(out), r.message + " " + join(r.tiles));
+
+        // The other way round: a newer collection has the tile.
+        b.statuses[b.file("phase-6")] = {404};
+        b.add_tile("phase-4", 400.0);
+        b.statuses[b.file("phase-3")] = {status};
+        r = b.fetch("latest", out);
+        check("grid tiles: latest, an older collection answers " + reason + ": stops too",
+              !r.ok && contains(r.message, b.file("phase-3")) && !vsi_exists(out), r.message);
+    }
+    {
+        offline_scottish_bucket b;
+        b.add_tile("phase-3", 300.0);
+        b.add_tile("phase-6", 600.0);
+        b.statuses[b.file("phase-6")] = {503, 206};
+        const auto r = b.fetch("latest", out);
+        const raster_content c = read_raster_content(out);
+        check("grid tiles: a failure that succeeds when asked again is a tile that exists",
+              r.ok && r.tiles == std::vector<std::string>{b.file("phase-6")} && c.ok &&
+                  c.values.at(c.values.size() / 2) == 600.0f, r.message);
+        check("grid tiles: a key that does not exist is asked for once",
+              b.asked[b.file("phase-2")] == 1 && b.asked[b.file("national-lidar-programme")] == 1);
+    }
+    {
+        // Every reply a 404, and the bucket itself reachable.
+        offline_scottish_bucket b;
+        auto o = b.options("phase-3");
+        const auto r = lsdtt::fetch_dem(o, out);
+        check("grid tiles: all 404 is still \"no tiles exist in this area\"",
+              !r.ok && !r.skipped && contains(r.message, "no gb_sct_lidar dtm tiles of phase-3 "
+              "exist in this area (1 checked"), r.message);
+        b.statuses[b.file("phase-3")] = {503};
+        VSIUnlink(out.c_str());
+        const auto s = lsdtt::fetch_dem(o, out);
+        check("grid tiles: fetch_dem stops on a 503 too",
+              !s.ok && contains(s.message, b.file("phase-3")) && contains(s.message, "HTTP 503") &&
+                  !vsi_exists(out), s.message);
+    }
+    {
+        // The server says the tile exists, and then it cannot be opened, or its
+        // cells cannot be read.
+        offline_scottish_bucket b;
+        b.add_tile("phase-3", 300.0);
+        const std::string path = b.files.back();
+        VSILFILE* f = VSIFOpenL(path.c_str(), "r+b");
+        VSIFTruncateL(f, 20000);
+        VSIFCloseL(f);
+        CPLPushErrorHandler(CPLQuietErrorHandler);
+        auto r = b.fetch("phase-3", out);
+        CPLPopErrorHandler();
+        check("grid tiles: a tile whose cells cannot be read stops the fetch",
+              !r.ok, r.message);
+        check("grid tiles: ... and leaves no part-written DEM", !vsi_exists(out));
+        VSIUnlink(path.c_str());
+        r = b.fetch("phase-3", out);
+        check("grid tiles: a tile that exists but does not open stops the fetch, naming it",
+              !r.ok && contains(r.message, b.file("phase-3")) &&
+                  contains(r.message, "could not be opened") && !vsi_exists(out), r.message);
+    }
+    VSIUnlink(out.c_str());
+}
+
+void test_grid_collection_resolution()
+{
+    namespace fd = lsdtt::fetch_detail;
+    const std::string out = "/vsimem/sct_out.tif";
+    const auto& row = lsdtt::dem_source_info(lsdtt::lsdtt_dem_source::gb_sct_lidar);
+    for (const auto& c : row.grid_collections)
+    {
+        const std::string key = lower_ascii(c.key_template);
+        const double in_key = contains(key, "_1m_") ? 1.0 : contains(key, "_50cm_") ? 0.5 : 0.0;
+        check("collection resolution: " + c.label + " is the one in its file names",
+              in_key > 0.0 && c.resolution_metres == in_key, std::to_string(c.resolution_metres));
+    }
+
+    // One tile per collection used: the label follows the collection.
+    struct expected { const char* choice; const char* has; const char* resolution; };
+    for (const expected& e : {expected{"phase-1", "phase-1", "1"}, expected{"phase-3", "phase-3", "0.5"},
+                              expected{"latest", "phase-1", "1"}, expected{"latest", "phase-3", "0.5"}})
+    {
+        offline_scottish_bucket b;
+        b.statuses.clear();
+        b.add_tile(e.has, 300.0);
+        const auto r = b.fetch(e.choice, out);
+        check(std::string("collection resolution: ") + e.choice + " using " + e.has +
+                  " is recorded as " + e.resolution + " m",
+              r.ok && metadata_item(out, "LSDTT_SOURCE_RESOLUTION_METRES") == e.resolution &&
+                  metadata_item(out, "LSDTT_SOURCE_COLLECTIONS") == e.has,
+              r.message + " " + metadata_item(out, "LSDTT_SOURCE_RESOLUTION_METRES"));
+    }
+    {
+        offline_scottish_bucket b;
+        b.add_tile("phase-1", 300.0);
+        auto o = b.options("phase-1");
+        o.grid_spacing = 0.5;
+        const auto r = fd::fetch_grid_source(o, b.row, out);
+        check("collection resolution: a 0.5 m grid from 1 m data is a warning",
+              r.ok && contains(join(r.warnings), "phase-1 is 1 m data"), join(r.warnings));
+    }
+    VSIUnlink(out.c_str());
+
+    // The estimate, from the refusal message: 0.5 m output cells of 4 bytes.
+    const bool previous = fd::set_simulate_no_http(true);
+    lsdtt::lsdtt_fetch_options o;
+    o.source = lsdtt::lsdtt_dem_source::gb_sct_lidar;
+    o.west = -4.93; o.south = 55.717; o.east = -4.885; o.north = 55.745;
+    o.target_epsg = 27700;
+    o.grid_spacing = 0.5;
+    o.max_download_megabytes = 0.01;
+    std::map<std::string, double> megabytes;
+    for (const char* choice : {"phase-1", "phase-3", "latest"})
+    {
+        o.source_collection_choice = choice;
+        const std::string message = lsdtt::fetch_dem(o, out).message;
+        const std::string marker = "estimated at ";
+        const std::size_t at = message.find(marker);
+        megabytes[choice] = at == std::string::npos ? 0.0
+                          : std::atof(message.c_str() + at + marker.size());
+    }
+    fd::set_simulate_no_http(previous);
+    const std::string got = std::to_string(megabytes["phase-1"]) + ", " +
+                            std::to_string(megabytes["phase-3"]) + ", " +
+                            std::to_string(megabytes["latest"]);
+    check("collection resolution: phase-1 is estimated at a quarter of phase-3",
+          megabytes["phase-1"] > 10.0 &&
+              std::abs(megabytes["phase-3"] / megabytes["phase-1"] - 4.0) < 0.01, got);
+    check("collection resolution: latest is estimated at the source's 0.5 m",
+          megabytes["latest"] > 0.0 && megabytes["latest"] == megabytes["phase-3"], got);
+
+    const auto key = [&o](const char* choice)
+    {
+        o.source_collection_choice = choice;
+        return fd::fetch_cache_key(o);
+    };
+    check("collection resolution: in the cache key of a named 1 m phase only",
+          contains(key("phase-1"), "_src1_000_dtm_phase_1") &&
+              contains(key("phase-3"), "_src0_500_dtm_phase_3") &&
+              contains(key("latest"), "_src0_500_dtm.tif"), key("phase-1"));
+}
+
+// =============================================================================
+// Mosaics over a parallel where the Copernicus longitude spacing changes
+// (offline). Three /vsimem tiles meet at 60 N, 1.5 arc-seconds in longitude
+// south of it and 2 north, half a cell off the parallel like the real tiles,
+// holding a plane that rises 0.1 m/m to the east and 0.1 m/m to the north.
+// =============================================================================
+double seam_plane(double lon, double lat)
+{
+    return 1000.0 + 5566.0 * (lon + 1.3) + 11132.0 * (lat - 60.0);
+}
+
+GDALDatasetH make_seam_tile(const std::string& path, double west, double south, double dx_seconds,
+                            double width_degrees, double height_degrees)
+{
+    const double dx = dx_seconds / 3600.0, dy = 1.0 / 3600.0;
+    const int cols = static_cast<int>(std::lround(width_degrees / dx));
+    const int rows = static_cast<int>(std::lround(height_degrees / dy));
+    GDALDatasetH ds = GDALCreate(GDALGetDriverByName("GTiff"), path.c_str(), cols, rows, 1,
+                                 GDT_Float32, nullptr);
+    double gt[6] = {west - 0.5 * dx, dx, 0.0, south + height_degrees + 0.5 * dy, 0.0, -dy};
+    GDALSetGeoTransform(ds, gt);
+    OGRSpatialReferenceH srs = OSRNewSpatialReference(nullptr);
+    OSRImportFromEPSG(srs, 4326);
+    char* wkt = nullptr;
+    OSRExportToWkt(srs, &wkt);
+    GDALSetProjection(ds, wkt);
+    CPLFree(wkt);
+    OSRDestroySpatialReference(srs);
+    std::vector<float> line(static_cast<std::size_t>(cols));
+    for (int r = 0; r < rows; ++r)
+    {
+        for (int c = 0; c < cols; ++c)
+            line[static_cast<std::size_t>(c)] = static_cast<float>(
+                seam_plane(gt[0] + (c + 0.5) * dx, gt[3] - (r + 0.5) * dy));
+        if (GDALRasterIO(GDALGetRasterBand(ds, 1), GF_Write, 0, r, cols, 1, line.data(), cols, 1,
+                         GDT_Float32, 0, 0) != CE_None)
+            break;
+    }
+    GDALFlushCache(ds);
+    return ds;
+}
+
+// The earlier method, for comparison: one VRT at the mean spacing (nearest
+// neighbour), one cut, one warp.
+void old_seam_mosaic(const lsdtt::lsdtt_fetch_options& o, const std::vector<void*>& tiles,
+                     const std::string& out)
+{
+    std::vector<GDALDatasetH> in(tiles.begin(), tiles.end());
+    GDALDatasetH vrt = GDALBuildVRT("/vsimem/seam_old.vrt", static_cast<int>(in.size()), in.data(),
+                                    nullptr, nullptr, nullptr);
+    char** a = nullptr;
+    if (o.use_source_overviews)
+    {
+        const char* percent = CPLSPrintf("%.6f%%", 100.0 / std::floor(o.grid_spacing / 30.0));
+        for (const char* arg : {"-outsize", percent, percent, "-r", "average"})
+            a = CSLAddString(a, arg);
+    }
+    a = CSLAddString(a, "-projwin");
+    for (const double v : {o.west, o.north, o.east, o.south})
+        a = CSLAddString(a, CPLSPrintf("%.10f", v));
+    GDALTranslateOptions* cut_options = GDALTranslateOptionsNew(a, nullptr);
+    GDALDatasetH cut = GDALTranslate("/vsimem/seam_old_cut.tif", vrt, cut_options, nullptr);
+    GDALTranslateOptionsFree(cut_options);
+    CSLDestroy(a);
+    a = nullptr;
+    for (const std::string& arg : lsdtt::fetch_detail::fetch_warp_arguments(o, o.target_epsg))
+        a = CSLAddString(a, arg.c_str());
+    GDALWarpAppOptions* warp_options = GDALWarpAppOptionsNew(a, nullptr);
+    GDALClose(GDALWarp(out.c_str(), nullptr, 1, &cut, warp_options, nullptr));
+    GDALWarpAppOptionsFree(warp_options);
+    CSLDestroy(a);
+    GDALClose(cut);
+    GDALClose(vrt);
+    VSIUnlink("/vsimem/seam_old.vrt");
+    VSIUnlink("/vsimem/seam_old_cut.tif");
+}
+
+struct seam_errors
+{
+    int n_near = 0, n_away = 0, n_bad = 0;   // n_bad: NoData or 0 m inside the box
+    double max_near = 0.0, max_away = 0.0, sum2_near = 0.0, sum2_away = 0.0;
+    double rms_near() const { return n_near ? std::sqrt(sum2_near / n_near) : 0.0; }
+    double rms_away() const { return n_away ? std::sqrt(sum2_away / n_away) : 0.0; }
+};
+
+// Errors against the plane, for cells at least `margin` degrees of latitude
+// inside the box: "near" within `near_degrees` of 60 N, "away" the others.
+seam_errors seam_plane_errors(const std::string& path, const lsdtt::lsdtt_fetch_options& o,
+                              double near_degrees, double margin)
+{
+    seam_errors e;
+    const raster_content c = read_raster_content(path);
+    if (!c.ok) { e.n_bad = -1; return e; }
+    OGRSpatialReferenceH from = OSRNewSpatialReference(c.wkt.c_str());
+    OGRSpatialReferenceH to = OSRNewSpatialReference(nullptr);
+    OSRImportFromEPSG(to, 4326);
+    OSRSetAxisMappingStrategy(from, OAMS_TRADITIONAL_GIS_ORDER);
+    OSRSetAxisMappingStrategy(to, OAMS_TRADITIONAL_GIS_ORDER);
+    OGRCoordinateTransformationH ct = OCTNewCoordinateTransformation(from, to);
+    for (int row = 0; row < c.rows; ++row)
+        for (int col = 0; col < c.cols; ++col)
+        {
+            double x = c.geotransform[0] + (col + 0.5) * c.geotransform[1];
+            double y = c.geotransform[3] + (row + 0.5) * c.geotransform[5];
+            OCTTransform(ct, 1, &x, &y, nullptr);
+            if (x < o.west + 2.0 * margin || x > o.east - 2.0 * margin ||
+                y < o.south + margin || y > o.north - margin)
+                continue;
+            const double z = c.values[static_cast<std::size_t>(row) * c.cols + col];
+            if (z == 0.0 || z == o.no_data_value || std::isnan(z)) { ++e.n_bad; continue; }
+            const double error = std::abs(z - seam_plane(x, y));
+            const bool near = std::abs(y - 60.0) < near_degrees;
+            (near ? e.n_near : e.n_away)++;
+            (near ? e.max_near : e.max_away) = std::max(near ? e.max_near : e.max_away, error);
+            (near ? e.sum2_near : e.sum2_away) += error * error;
+        }
+    OCTDestroyCoordinateTransformation(ct);
+    OSRDestroySpatialReference(from);
+    OSRDestroySpatialReference(to);
+    return e;
+}
+
+void test_longitude_spacing_seam()
+{
+    namespace fd = lsdtt::fetch_detail;
+    const std::vector<std::string> paths = {"/vsimem/seam_sw.tif", "/vsimem/seam_se.tif",
+                                            "/vsimem/seam_n.tif"};
+    std::vector<void*> tiles = {
+        make_seam_tile(paths[0], -1.5, 59.95, 1.5, 0.2, 0.05),
+        make_seam_tile(paths[1], -1.3, 59.95, 1.5, 0.2, 0.05),
+        make_seam_tile(paths[2], -1.5, 60.0,  2.0, 0.4, 0.05)};
+
+    lsdtt::lsdtt_fetch_options o;
+    o.source = lsdtt::lsdtt_dem_source::cop30_aws;
+    o.west = -1.48; o.east = -1.12; o.south = 59.96; o.north = 60.04;
+    o.target_epsg = 32630;
+    o.grid_spacing = 30.0;
+    const std::string out = "/vsimem/seam_out.tif", old_out = "/vsimem/seam_old.tif";
+    const auto fetch = [&](const lsdtt::lsdtt_fetch_options& options)
+    {
+        lsdtt::lsdtt_fetch_result base;
+        base.epsg = options.use_frame ? 0 : options.target_epsg;
+        base.in_frame = options.use_frame;
+        const auto bands = fd::native_spacing_bands(options, tiles);
+        if (bands.size() < 2) return base;
+        return fd::warp_spacing_bands(options, tiles, bands, base, out);
+    };
+
+    {
+        const auto bands = fd::native_spacing_bands(o, tiles);
+        check("spacing seam: two bands, north first, each on its own spacing",
+              bands.size() == 2 && bands[0].tiles == std::vector<int>{2} &&
+              bands[1].tiles == std::vector<int>({0, 1}) &&
+              std::abs(bands[0].x_spacing * 3600.0 - 2.0) < 1e-9 &&
+              std::abs(bands[1].x_spacing * 3600.0 - 1.5) < 1e-9,
+              std::to_string(bands.size()) + " bands");
+        auto south = o;
+        south.north = 60.0;    // the northern tile is named, but starts half a cell above
+        const auto one = fd::native_spacing_bands(south, tiles);
+        check("spacing seam: a box ending on the parallel leaves the tile beyond it out",
+              one.size() == 1 && one[0].tiles == std::vector<int>({0, 1}));
+        check("spacing seam: tiles of one spacing are one band",
+              fd::native_spacing_bands(o, {tiles[0], tiles[1]}).size() == 1);
+        GDALDatasetH beside = make_seam_tile("/vsimem/seam_beside.tif", -1.3, 59.95, 3.0, 0.2, 0.05);
+        check("spacing seam: spacings side by side are not bands",
+              fd::native_spacing_bands(o, {tiles[0], beside}).empty());
+        GDALClose(beside);
+        VSIUnlink("/vsimem/seam_beside.tif");
+    }
+
+    // One source row is 0.1 x 31 m = 3.1 m of this plane, one column up to 3 m.
+    // GDAL's bilinear kernel, widened for a cell coarser than the source, does
+    // not keep a plane exactly; the wider limit is for that.
+    const double row = 1.0 / 3600.0;
+    std::cout << "      error against the plane (m)      next to 60 N: max, rms      away: max, rms\n";
+    struct seam_case { const char* resampling; double cell; bool overviews; double limit; };
+    for (const seam_case& c : {seam_case{"bilinear", 30.0, false, 0.25},
+                               seam_case{"cubic", 30.0, false, 0.05},
+                               seam_case{"average", 90.0, false, 1.0},
+                               seam_case{"bilinear", 90.0, false, 0.25},
+                               seam_case{"cubic", 90.0, false, 0.1},
+                               seam_case{"near", 30.0, false, 3.2},
+                               seam_case{"cubic", 90.0, true, 0.1}})
+    {
+        o.resampling = c.resampling;
+        o.grid_spacing = c.cell;
+        o.use_source_overviews = c.overviews;
+        const std::string name = std::string(c.resampling) + " " +
+                                 std::to_string(static_cast<int>(c.cell)) + " m" +
+                                 (c.overviews ? " from overviews" : "");
+        const auto r = fetch(o);
+        const double near_degrees = std::max(1.0, c.cell / 30.0) * row;
+        const double margin = 8.0 * near_degrees;
+        const seam_errors now = seam_plane_errors(out, o, near_degrees, margin);
+        old_seam_mosaic(o, tiles, old_out);
+        const seam_errors before = seam_plane_errors(old_out, o, near_degrees, margin);
+        for (const auto& line : {std::make_pair("old", &before), std::make_pair("new", &now)})
+        {
+            char text[200];
+            std::snprintf(text, sizeof(text), "      %-24s %s      %9.4f %9.4f      %9.4f %9.4f\n",
+                          name.c_str(), line.first, line.second->max_near, line.second->rms_near(),
+                          line.second->max_away, line.second->rms_away());
+            std::cout << text;
+        }
+        check("spacing seam: " + name + ": no NoData or 0 m cell along the parallel",
+              r.ok && now.n_bad == 0 && now.n_near > 100, r.message + " " + std::to_string(now.n_bad));
+        check("spacing seam: " + name + ": the plane is kept next to the parallel and away from it",
+              r.ok && now.max_near < c.limit && now.max_away < c.limit,
+              std::to_string(now.max_near) + ", " + std::to_string(now.max_away));
+        if (!c.overviews && c.cell == 30.0)
+            check("spacing seam: " + name + ": the mean-spacing mosaic is outside that bound",
+                  before.max_near > c.limit && before.max_away > c.limit,
+                  std::to_string(before.max_near) + ", " + std::to_string(before.max_away));
+    }
+    o.use_source_overviews = false;
+    o.grid_spacing = 30.0;
+    o.resampling = "cubic";
+
+    // The box reaches a tenth of a source row into the northern tile.
+    {
+        auto sliver = o;
+        sliver.north = 60.0 + 0.6 * row;
+        const auto r = fetch(sliver);
+        const seam_errors e = seam_plane_errors(out, sliver, row, 3.0 * row);
+        check("spacing seam: a sliver of a row of one band", r.ok && e.max_away < 0.05 && e.n_away > 1000,
+              r.message + " " + std::to_string(e.max_away));
+    }
+    // Exact centre crop.
+    {
+        auto crop = o;
+        crop.size_px = 128;
+        const auto r = fetch(crop);
+        const seam_errors e = seam_plane_errors(out, crop, row, 0.0);
+        check("spacing seam: size_px crop", r.ok && r.n_cols == 128 && r.n_rows == 128 &&
+              e.n_bad == 0 && e.n_near > 100 && e.max_near < 0.05 && e.max_away < 0.05,
+              r.message + " " + std::to_string(e.max_near) + " " + std::to_string(e.max_away));
+    }
+    // An oblique frame whose cells run at 30 degrees to the parallel.
+    {
+        auto framed = o;
+        framed.use_frame = true;
+        framed.frame.centre.longitude = -1.3;
+        framed.frame.centre.latitude = 60.0;
+        framed.frame.azimuth_degrees = 30.0;
+        framed.frame.x_min = -3000.0; framed.frame.x_max = 3000.0;
+        framed.frame.y_min = -1500.0; framed.frame.y_max = 1500.0;
+        framed.frame.cell_size = 30.0;
+        const auto r = fetch(framed);
+        const seam_errors e = seam_plane_errors(out, framed, row, 0.0);
+        check("spacing seam: oblique frame", r.ok && r.n_cols == 200 && r.n_rows == 100 &&
+              e.n_bad == 0 && e.n_near > 100 && e.max_near < 0.1 && e.max_away < 0.1,
+              r.message + " " + std::to_string(e.max_near) + " " + std::to_string(e.max_away));
+    }
+    {
+        VSIStatBufL st;
+        check("spacing seam: nothing left in /vsimem",
+              VSIStatL("/vsimem/lsdtt_fetch_band_0.tif", &st) != 0 &&
+              VSIStatL("/vsimem/lsdtt_fetch_band_1.vrt", &st) != 0);
+    }
+    for (void* ds : tiles) GDALClose(ds);
+    for (const std::string& path : paths) VSIUnlink(path.c_str());
+    VSIUnlink(out.c_str());
+    VSIUnlink(old_out.c_str());
+
+    // The cache key: a box over a change of spacing has its own.
+    const auto suffixed = [&](lsdtt::lsdtt_dem_source source, double south, double north)
+    {
+        auto k = ortler_options(source);
+        k.south = south;
+        k.north = north;
+        return contains(fd::fetch_cache_key(k), "_native_lon");
+    };
+    using lsdtt::lsdtt_dem_source;
+    check("cache: only a Copernicus box over a change of longitude spacing has a new key",
+          suffixed(lsdtt_dem_source::cop30_aws, 59.9, 60.1) &&
+          suffixed(lsdtt_dem_source::cop90_aws, 84.5, 85.5) &&
+          suffixed(lsdtt_dem_source::planetary_computer, 49.5, 50.0) &&
+          suffixed(lsdtt_dem_source::cop30_aws, -50.5, -49.5) &&
+          !suffixed(lsdtt_dem_source::cop30_aws, 60.0, 69.9) &&
+          !suffixed(lsdtt_dem_source::cop30_aws, -0.5, 0.5) &&
+          !suffixed(lsdtt_dem_source::cop30_aws, -59.5, -50.1) &&
+          !suffixed(lsdtt_dem_source::opentopography, 59.9, 60.1));
+}
+
+// =============================================================================
+// The Planetary Computer search follows rel=next (offline, canned pages)
+// =============================================================================
+void test_pc_search_pages()
+{
+    namespace fd = lsdtt::fetch_detail;
+    const auto page = [](int first, int n, double gsd, const std::string& next)
+    {
+        std::string text = "{\"features\":[";
+        for (int i = 0; i < n; ++i)
+        {
+            const std::string id = "item" + std::to_string(first + i);
+            text += std::string(i ? "," : "") + "{\"id\":\"" + id + "\",\"properties\":{\"gsd\":" +
+                    std::to_string(gsd) + "},\"assets\":{\"data\":{\"href\":\"https://example.invalid/" +
+                    id + ".tif\"}}}";
+        }
+        text += "],\"links\":[";
+        if (!next.empty())
+            text += "{\"rel\":\"next\",\"href\":\"https://example.invalid/search\",\"method\":\"POST\","
+                    "\"body\":{\"token\":\"" + next + "\"}}";
+        return text + "]}";
+    };
+    std::vector<std::string> pages, asked;
+    int failing_page = -1;
+    const fd::stac_page_request request = [&](const std::string&, const std::string& body,
+                                              std::string& response, std::string& error)
+    {
+        const int i = static_cast<int>(asked.size());
+        asked.push_back(body);
+        if (i == failing_page) { error = "HTTP error code : 503"; return false; }
+        response = pages[std::min(static_cast<std::size_t>(i), pages.size() - 1)];
+        return true;
+    };
+    std::vector<fd::stac_item> items;
+    std::vector<std::string> warnings;
+    std::string error;
+    bool is_error = false;
+    auto o = ortler_options(lsdtt::lsdtt_dem_source::planetary_computer);
+    const auto search = [&]()
+    {
+        asked.clear(); warnings.clear(); error.clear();
+        return fd::pc_search_items(o, request, items, warnings, is_error, error);
+    };
+
+    pages = {page(0, 100, 30.0, "next:p2"), page(100, 20, 30.0, "")};
+    bool ok = search();
+    check("pc search: the items of both pages, in order",
+          ok && items.size() == 120 && items.front().id == "item0" && items.back().id == "item119" &&
+          warnings.empty(), std::to_string(items.size()) + " items " + error);
+    check("pc search: the first page is the pinned body",
+          !asked.empty() && asked[0] == fd::pc_stac_search_body(o));
+    check("pc search: the second page keeps the filter",
+          asked.size() == 2 && contains(asked[1], "next:p2") && contains(asked[1], "cop-dem-glo-30") &&
+          contains(asked[1], "bbox"), asked.size() > 1 ? asked[1] : "one request");
+
+    failing_page = 1;
+    ok = search();
+    check("pc search: a failed second page fails the search",
+          !ok && !is_error && contains(error, "503"), error);
+    failing_page = -1;
+
+    o.max_tiles = 99;
+    ok = search();
+    check("pc search: max_tiles refuses after the page that passes it",
+          !ok && is_error && asked.size() == 1 && items.empty() &&
+          contains(error, "more than max_tiles (99)"), error);
+    o.max_tiles = 110;
+    ok = search();
+    check("pc search: max_tiles counts over pages",
+          !ok && is_error && asked.size() == 2 && contains(error, "120 items"), error);
+    o.max_tiles = 256;
+
+    pages = {page(0, 100, 30.0, "next:p2"), page(100, 1, 30.0, "next:p2")};
+    ok = search();
+    check("pc search: a next link that repeats fails the search",
+          !ok && asked.size() == 2 && contains(error, "does not end"), error);
+
+    pages = {page(0, 2, 10.0, "next:p2"), page(2, 3, 30.0, "")};
+    ok = search();
+    check("pc search: mixed resolutions across pages are all kept, with a warning",
+          ok && items.size() == 5 && warnings.size() == 1 && contains(warnings[0], "gsd 10.0, 30.0 m"),
+          error);
+    o.source_resolution_metres = 30.0;
+    ok = search();
+    check("pc search: the resolution filter covers every page",
+          ok && items.size() == 3 && items[0].id == "item2" && warnings.empty(), error);
+    o.source_resolution_metres = 90.0;
+    ok = search();
+    check("pc search: a resolution no page has is an error naming those found",
+          !ok && is_error && contains(error, "gsd values found: 10.0, 30.0"), error);
+    o.source_resolution_metres = 0.0;
+    o.pc_asset = "elevation";
+    ok = search();
+    check("pc search: a missing asset is named",
+          !ok && !is_error && error == "item 'item0' has no asset named 'elevation'", error);
+}
+
 // =============================================================================
 // Bytes downloaded through /vsicurl/, for the area-of-interest-only rule
 // (only the blocks the area touches travel). GDAL 3.4.1 has no
@@ -4473,9 +5125,17 @@ int main(int argc, char** argv)
     std::cout << "\n";
     test_link_diagnosis(data_dir, output_dir);
     std::cout << "\n";
+    test_longitude_spacing_seam();
+    std::cout << "\n";
+    test_pc_search_pages();
+    std::cout << "\n";
     test_download_estimate();
     std::cout << "\n";
     test_source_tiles_and_cache(output_dir);
+    std::cout << "\n";
+    test_grid_tile_probing();
+    std::cout << "\n";
+    test_grid_collection_resolution();
 
     std::cout << "\n" << g_n_checks - g_n_failed << " / " << g_n_checks
               << " checks passed\n";
