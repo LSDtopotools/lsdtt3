@@ -2720,6 +2720,8 @@ lsdtt_link_probe_spec dem_source_link_probe(const lsdtt_dem_source_info& info)
 // -----------------------------------------------------------------------------
 const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
 {
+    // Of a grid in metres.
+    const auto arc_seconds = [](double metres) { return metres / 111320.0 * 3600.0; };
     static const std::vector<lsdtt_ot_dataset> catalogue = {
         {"COP30", "Copernicus GLO-30", "1 arc-second (~30 m)", "Float32", "global",
          "TanDEM-X derived DSM with edited water bodies and coastlines. The "
@@ -2728,7 +2730,7 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "European Space Agency (2024). Copernicus Global Digital Elevation "
          "Model. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G9028PQB",
-         450000.0},
+         450000.0, 1.0},
 
         {"COP90", "Copernicus GLO-90", "3 arc-second (~90 m)", "Float32", "global",
          "The 90 m Copernicus DSM. Use it when the area is too large for the "
@@ -2736,7 +2738,7 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "European Space Agency (2024). Copernicus Global Digital Elevation "
          "Model. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G9028PQB",
-         4050000.0},
+         4050000.0, 3.0},
 
         {"SRTMGL1", "SRTM GL1", "1 arc-second (~30 m)", "Int16", "60 N to 56 S",
          "NASA Shuttle Radar Topography Mission, 1 arc-second, EGM96 heights. "
@@ -2744,7 +2746,7 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "NASA Shuttle Radar Topography Mission (SRTM) (2013). Shuttle Radar "
          "Topography Mission (SRTM) Global. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G9445JDF",
-         450000.0},
+         450000.0, 1.0},
 
         {"SRTMGL1_E", "SRTM GL1 Ellipsoidal", "1 arc-second (~30 m)", "Float32", "60 N to 56 S",
          "SRTM GL1 with heights referenced to the WGS84 ellipsoid rather than "
@@ -2752,21 +2754,21 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "NASA Shuttle Radar Topography Mission (SRTM) (2013). Shuttle Radar "
          "Topography Mission (SRTM) Global. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G9445JDF",
-         450000.0},
+         450000.0, 1.0},
 
         {"SRTMGL3", "SRTM GL3", "3 arc-second (~90 m)", "Int16", "60 N to 56 S",
          "SRTM at 3 arc-seconds. Larger request limit than GL1.",
          "NASA Shuttle Radar Topography Mission (SRTM) (2013). Shuttle Radar "
          "Topography Mission (SRTM) Global. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G9445JDF",
-         4050000.0},
+         4050000.0, 3.0},
 
         {"NASADEM", "NASADEM", "1 arc-second (~30 m)", "Int16", "60 N to 56 S",
          "SRTM reprocessed with improved geolocation and void filling from ASTER "
          "GDEM and ICESat. Generally preferable to raw SRTMGL1.",
          "NASA JPL (2021). NASADEM Merged DEM Global 1 arc second V001. "
          "Distributed by OpenTopography. https://doi.org/10.5069/G93T9FD9",
-         450000.0},
+         450000.0, 1.0},
 
         {"AW3D30", "ALOS World 3D", "1 arc-second (~30 m)", "Int16", "global",
          "JAXA optical-stereo DSM (PRISM). An independent global 30 m surface, "
@@ -2774,14 +2776,14 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "Japan Aerospace Exploration Agency (2021). ALOS World 3D 30 meter "
          "DEM. V3.2, Jan 2021. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G94M92HB",
-         450000.0},
+         450000.0, 1.0},
 
         {"AW3D30_E", "ALOS World 3D Ellipsoidal", "1 arc-second (~30 m)", "Float32", "global",
          "AW3D30 with ellipsoidal rather than geoid heights.",
          "Japan Aerospace Exploration Agency (2021). ALOS World 3D 30 meter "
          "DEM. V3.2, Jan 2021. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G94M92HB",
-         450000.0},
+         450000.0, 1.0},
 
         {"GEDTM30", "Global Ensemble DTM", "1 arc-second (~30 m)", "Float32", "global",
          "Machine-learning ensemble bare-earth DTM. A terrain model rather than "
@@ -2789,7 +2791,7 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "Ho, Y.-F., & Hengl, T. (2025). Global ensemble digital terrain model "
          "30m (GEDTM30) (Version v20250619). Distributed by OpenTopography. "
          "https://doi.org/10.5069/G9BV7DT1",
-         450000.0},
+         450000.0, 1.0},
 
         {"EU_DTM", "Continental Europe DTM", "30 m", "Float32", "Europe",
          "Bare-earth DTM for continental Europe, built from national lidar and "
@@ -2797,7 +2799,7 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "Hengl, T., Leal Parente, L., Krizan, J., and Bonannella, C. (2022). "
          "Continental Europe Digital Terrain Model. Distributed by "
          "OpenTopography. https://doi.org/10.5069/G99021ZF",
-         450000.0},
+         450000.0, arc_seconds(30.0)},
 
         {"ANADEM", "ANADEM", "~30 m", "Float32", "South America",
          "Bare-earth DTM for South America, with vegetation bias removed from "
@@ -2805,21 +2807,21 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "Agencia Nacional de Aguas e Saneamento Basico (2025). ANADEM: A "
          "Digital Terrain Model for South America. Distributed by "
          "OpenTopography. https://doi.org/10.5069/G9736P4G",
-         450000.0},
+         450000.0, 1.0},
 
         {"CA_MRDEM_DTM", "Canada MRDEM (terrain)", "30 m", "Float32", "Canada",
          "Natural Resources Canada medium-resolution bare-earth model.",
          "Natural Resources Canada (2025). Medium Resolution Digital Elevation "
          "Model of Canada. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G9N8780J",
-         450000.0},
+         450000.0, arc_seconds(30.0)},
 
         {"CA_MRDEM_DSM", "Canada MRDEM (surface)", "30 m", "Float32", "Canada",
          "The surface-model companion to CA_MRDEM_DTM.",
          "Natural Resources Canada (2025). Medium Resolution Digital Elevation "
          "Model of Canada. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G9N8780J",
-         450000.0},
+         450000.0, arc_seconds(30.0)},
 
         {"SRTM15Plus", "SRTM15+ V2.1", "15 arc-second (~500 m)", "Float32", "global, land and sea",
          "Merged topography and bathymetry at 15 arc-seconds. Use it when the "
@@ -2828,7 +2830,7 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "& Wessel, P. (2019). Global bathymetry and topography at 15 arc sec: "
          "SRTM15+. Distributed by OpenTopography. "
          "https://doi.org/10.5069/G92R3PT9",
-         125000000.0},
+         125000000.0, 15.0},
 
         {"GEBCOIceTopo", "GEBCO 2023 (ice surface)", "15 arc-second (~500 m)",
          "Int16", "global, land and sea",
@@ -2836,7 +2838,7 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "the elevation over Greenland and Antarctica.",
          "GEBCO Compilation Group (2023). GEBCO 2023 Grid. Distributed by "
          "OpenTopography. https://doi.org/10.5069/G9D21VTT",
-         125000000.0},
+         125000000.0, 15.0},
 
         {"GEBCOSubIceTopo", "GEBCO 2023 (bed under ice)", "15 arc-second (~500 m)",
          "Int16", "global, land and sea",
@@ -2844,7 +2846,7 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "bed topography.",
          "GEBCO Compilation Group (2023). GEBCO 2023 Grid. Distributed by "
          "OpenTopography. https://doi.org/10.5069/G9D21VTT",
-         125000000.0},
+         125000000.0, 15.0},
 
         {"GEDI_L3", "GEDI L3 gridded metrics", "1000 m nominal", "Float32", "52 N to 52 S",
          "Gridded GEDI lidar land-surface metrics. A canopy and elevation "
@@ -2853,7 +2855,7 @@ const std::vector<lsdtt_ot_dataset>& ot_dataset_catalogue()
          "Preaux, S., and Hofton, M. A. (2021). GEDI L3 Gridded Land Surface "
          "Metrics, Version 2. ORNL DAAC, Oak Ridge, Tennessee, USA. Distributed "
          "by OpenTopography. https://doi.org/10.3334/ORNLDAAC/1952",
-         500000000.0}
+         500000000.0, arc_seconds(1000.0)}
     };
     return catalogue;
 }
@@ -3588,9 +3590,20 @@ bool preflight_size(const lsdtt_fetch_options& o, int epsg, std::string& error)
     {
         cell_degrees = o.source_resolution_metres / 111320.0;
     }
+    double bytes_per_cell = 4.0;
+    if (o.source == lsdtt_dem_source::opentopography)
+    {
+        const lsdtt_ot_dataset* dataset =
+            ot_dataset_info(o.ot_dem_type.empty() ? "COP30" : o.ot_dem_type);
+        if (dataset != nullptr)
+        {
+            cell_degrees = dataset->cell_arc_seconds / 3600.0;
+            if (dataset->gdal_type == "Int16") bytes_per_cell = 2.0;
+        }
+    }
     const double megabytes = fetch_detail::estimate_download_megabytes(
         fetch_detail::geographic_cell_count(o.west, o.south, o.east, o.north, cell_degrees),
-        4.0);
+        bytes_per_cell);
     return check_download_estimate(o, megabytes, error);
 }
 

@@ -1963,9 +1963,7 @@ int main(int argc, char* argv[])
     // Checks the basins of a group on a fetched DEM: pits filled, outlets
     // snapped, every basin pixel clear of the edges and of nodata. Shared with
     // the Python binding (lsdtt_outlet_basin_verification_cpu).
-    auto verify_group_dem =
-        [&](const std::string& dem_path,
-            const lsdtt::lsdtt_dem_group& group) -> lsdtt::lsdtt_outlet_basin_verification_result
+    const lsdtt::lsdtt_outlet_basin_verification_options outlet_check_options = [&]()
     {
         lsdtt::lsdtt_outlet_basin_verification_options o;
         o.snapping_method = to_lower_copy(sf["basin_outlet_snapping_method"]);
@@ -1976,12 +1974,20 @@ int main(int argc, char* argv[])
         o.required_edge_buffer_pixels = ifs["final_basin_edge_buffer_pixels"];
         o.required_nodata_buffer_pixels = ifs["final_basin_nodata_buffer_pixels"];
         o.tight_bbox_buffer_pixels = ifs["tight_basin_bbox_buffer_pixels"];
+        return o;
+    }();
+
+    auto verify_group_dem =
+        [&](const std::string& dem_path,
+            const lsdtt::lsdtt_dem_group& group) -> lsdtt::lsdtt_outlet_basin_verification_result
+    {
         try
         {
             lsdtt::lsdtt_data_loader loader;
             loader.open_raster(dem_path);
             return lsdtt::verify_outlet_group_basins(
-                lsdtt::lsdtt_raster_cpu(loader), group, outlet_discovery_result.records, o);
+                lsdtt::lsdtt_raster_cpu(loader), group, outlet_discovery_result.records,
+                outlet_check_options);
         }
         catch (const std::exception& e)
         {
@@ -2536,6 +2542,16 @@ int main(int argc, char* argv[])
         }
         std::cout << "--- Outlets ---\n";
         for (const auto& c : counts) std::cout << c.first << ": " << c.second << "\n";
+        std::cout << std::flush;
+        for (const auto& c : counts)
+        {
+            const std::string advice = lsdtt::outlet_dem_size_advice(c.first);
+            if (advice.empty()) continue;
+            std::cerr << "WARNING: " << c.second << " outlet(s) are " << c.first << " (input rows";
+            for (std::size_t i = 0; i < n_outlets; ++i)
+                if (sizes[i].status == c.first) std::cerr << ' ' << outlets.samples[i].input_row;
+            std::cerr << "): " << advice << ".\n";
+        }
         std::cout << "Wrote: " << sizes_path << "\n" << "Wrote: " << groups_path << "\n\n";
         lsdtt::lsdtt_run_record::add_output(sizes_path);
         lsdtt::lsdtt_run_record::add_output(groups_path);
@@ -2775,6 +2791,9 @@ int main(int argc, char* argv[])
                       << "Run final stage : " << (stop_after_90m ? "no" : "yes") << "\n\n";
         }
 
+        // A group that fails the basin check is reported and the others are
+        // still fetched, as with outlet_box_choice: reported_area.
+        std::vector<int> failed_groups;
         for (const lsdtt::lsdtt_dem_group& group : groups)
         {
             std::ostringstream suffix;
@@ -2941,7 +2960,12 @@ int main(int argc, char* argv[])
                 if (stop_after_90m && do_verify && !stage90_check.ok)
                     std::cerr << "WARNING: group " << group.group_id
                               << ": the basin check failed on the 90 m DEM, which is kept: "
-                              << stage90_check.message << "\n";
+                              << stage90_check.message << "\n"
+                              << lsdtt::outlet_group_failure_advice(
+                                     stage90_check, outlet_check_options,
+                                     {stage90_options.west, stage90_options.south,
+                                      stage90_options.east, stage90_options.north},
+                                     stage90_options.grid_spacing);
                 if (allow_tight_refetch && !stop_after_90m)
                 {
                     if (stage90_check.tight_bbox_valid)
@@ -3188,38 +3212,25 @@ int main(int argc, char* argv[])
                 group_options.north = next_box.north;
             }
 
-            if (action == lsdtt::lsdtt_outlet_refetch_action::fail)
-            {
-                manifest << group.group_id << ','
-                         << group_out_path << ','
-                         << lsdtt::dem_source_name(options.source) << ','
-                         << lsdtt::dem_source_name(used_options.source) << ','
-                         << group.record_indices.size() << ','
-                         << group_options.west << ',' << group_options.south << ','
-                         << group_options.east << ',' << group_options.north << ','
-                         << lsdtt::approximate_bbox_area_km2(
-                                group_options.west, group_options.south,
-                                group_options.east, group_options.north)
-                         << ",0," << verify_iters << ','
-                         << verify_result.min_edge_margin_pixels << ','
-                         << verify_result.min_nodata_margin_pixels << ','
-                         << "failed," << sanitize_csv_field(verify_result.message) << '\n';
-
-                std::cerr << "FATAL: group " << group.group_id
-                          << " failed final-resolution verification after "
-                          << verify_iters << " attempt(s): "
-                          << verify_result.message << "\n";
-                return 1;
-            }
-
-            const std::string kept_message =
+            const bool group_failed = action == lsdtt::lsdtt_outlet_refetch_action::fail;
+            const std::string check_message =
                 do_verify ? verify_result.message
                           : "verification disabled" +
                                 (verify_result.ok ? std::string() : "; " + verify_result.message);
+            if (group_failed) failed_groups.push_back(group.group_id);
             if (!verify_result.ok)
-                std::cerr << "WARNING: group " << group.group_id
-                          << ": the DEM is kept, but its basins did not pass the check (verify_final_"
-                             "resolution_basins is false): " << verify_result.message << "\n";
+            {
+                std::cerr << "WARNING: group " << group.group_id;
+                if (group_failed)
+                    std::cerr << " failed the basin check after " << verify_iters << " fetch(es): "
+                              << verify_result.message << "\n"
+                              << "  Do not use " << group_out_path << " for these basins.\n";
+                else
+                    std::cerr << ": the DEM is kept, but its basins did not pass the check (verify_final_"
+                                 "resolution_basins is false): " << verify_result.message << "\n";
+                std::cerr << lsdtt::outlet_group_failure_advice(
+                    verify_result, outlet_check_options, refetch.box(), group_options.grid_spacing);
+            }
 
             manifest << group.group_id << ','
                      << group_out_path << ','
@@ -3235,11 +3246,11 @@ int main(int argc, char* argv[])
                      << verify_iters << ','
                      << verify_result.min_edge_margin_pixels << ','
                      << verify_result.min_nodata_margin_pixels << ','
-                     << "ok," << sanitize_csv_field(kept_message) << '\n';
+                     << (group_failed ? "failed," : "ok,") << sanitize_csv_field(check_message) << '\n';
 
             print_fetch_success(used_options, result);
 
-            if (bf["write_basin_outlines_fgb"])
+            if (bf["write_basin_outlines_fgb"] && !group_failed)
             {
                 std::string outlines_error;
                 if (write_group_basin_outlines_fgb(group_out_path,
@@ -3273,6 +3284,17 @@ int main(int argc, char* argv[])
                               << group_90m_out_path << "': " << ec.message() << "\n";
                 }
             }
+        }
+
+        if (!failed_groups.empty())
+        {
+            std::cerr << (failed_groups.size() == groups.size() ? "FATAL: " : "WARNING: ")
+                      << failed_groups.size() << " of " << groups.size()
+                      << " group(s) failed the basin check:";
+            for (const int id : failed_groups) std::cerr << ' ' << id;
+            std::cerr << ". What to change is given with each warning above; the groups are listed in "
+                      << manifest_path << "\n";
+            if (failed_groups.size() == groups.size()) return 1;
         }
     }
     else

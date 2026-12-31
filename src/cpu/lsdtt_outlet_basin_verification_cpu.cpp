@@ -13,6 +13,7 @@
 #include <cctype>
 #include <cmath>
 #include <limits>
+#include <sstream>
 #include <memory>
 #include <utility>
 
@@ -106,29 +107,46 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
     bool has_pixels = false;
     bool all_ok = true;
     std::string failure;
+    // The loop goes on after a failed outlet, so that all of them are reported.
+    const auto fail = [&](std::size_t index, lsdtt_outlet_check_failure reason, const std::string& message)
+    {
+        all_ok = false;
+        if (failure.empty()) failure = message;
+        out.failed_outlets.push_back({outlets[index].point_id, outlets[index].longitude,
+                                      outlets[index].latitude, reason});
+    };
     for (const std::size_t index : group.record_indices)
     {
-        if (index >= outlets.size()) { all_ok = false; failure = "group references an unknown outlet"; break; }
+        if (index >= outlets.size())
+        {
+            all_ok = false;
+            if (failure.empty()) failure = "group references an unknown outlet";
+            continue;
+        }
         double x = outlets[index].longitude;
         double y = outlets[index].latitude;
-        if (!to_dem->Transform(1, &x, &y)) { all_ok = false; failure = "outlet transform failed on DEM"; break; }
+        if (!to_dem->Transform(1, &x, &y))
+        {
+            fail(index, lsdtt_outlet_check_failure::outside_dem, "outlet transform failed on DEM");
+            continue;
+        }
         int col = -1, row = -1;
         try { col = col_from_x(meta, x); row = row_from_y(meta, y); }
-        catch (const std::exception&) { all_ok = false; failure = "outlet lies outside DEM"; break; }
+        catch (const std::exception&) { row = -1; }
         if (row < 0 || row >= rows || col < 0 || col >= cols)
         {
-            all_ok = false; failure = "outlet lies outside DEM"; break;
+            fail(index, lsdtt_outlet_check_failure::outside_dem, "outlet lies outside DEM");
+            continue;
         }
 
         const lsdtt_snap_result result = snap_pixel_by_method(
             flow, row + pad, col + pad, snapping, square_options, downstream_options);
         if (result.status != lsdtt_snap_status::success)
         {
-            all_ok = false;
-            failure = snapping == "none"
-                ? "outlet pixel is invalid on DEM"
-                : "could not snap outlet to channel cell (" + snapping + ")";
-            break;
+            fail(index, lsdtt_outlet_check_failure::not_snapped,
+                 snapping == "none" ? "outlet pixel is invalid on DEM"
+                                    : "could not snap outlet to channel cell (" + snapping + ")");
+            continue;
         }
         const std::int64_t snapped = result.snapped_flat;
 
@@ -144,6 +162,7 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
 
         // Every pixel is visited, also after a failure, so the margins
         // describe the whole basin.
+        bool reaches_edge = false, near_nodata = false;
         for (const std::int64_t flat : flow.upslope_nodes(snapped))
         {
             const int basin_row = flow.row_from_flat_unchecked(flat) - pad;
@@ -158,9 +177,7 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
                                       std::min(basin_col, cols - 1 - basin_col));
             out.min_edge_margin_pixels = std::min(out.min_edge_margin_pixels, static_cast<double>(edge));
             if (edge < options.required_edge_buffer_pixels)
-            {
-                all_ok = false; failure = "basin pixel buffer to raster edge is too small";
-            }
+                reaches_edge = true;
 
             bool found_nodata = false;
             int nodata_margin = options.required_nodata_buffer_pixels + 1;
@@ -177,11 +194,14 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
             out.min_nodata_margin_pixels = std::min(
                 out.min_nodata_margin_pixels, static_cast<double>(nodata_margin));
             if (found_nodata && nodata_margin <= options.required_nodata_buffer_pixels)
-            {
-                all_ok = false;
-                if (failure.empty()) failure = "basin pixel buffer to nodata is too small";
-            }
+                near_nodata = true;
         }
+        if (reaches_edge)
+            fail(index, lsdtt_outlet_check_failure::reaches_edge,
+                 "basin pixel buffer to raster edge is too small");
+        else if (near_nodata)
+            fail(index, lsdtt_outlet_check_failure::near_nodata,
+                 "basin pixel buffer to nodata is too small");
     }
 
     // A box from a basin that is not wholly on the DEM would cut it.
@@ -216,6 +236,91 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
     out.message = all_ok ? "verification passed" : failure;
     return out;
 }
+
+std::string outlet_group_failure_advice(const lsdtt_outlet_basin_verification_result& check,
+                                        const lsdtt_outlet_basin_verification_options& options,
+                                        const lsdtt_lonlat_box& box, double grid_spacing_m)
+{
+    using reason = lsdtt_outlet_check_failure;
+    std::ostringstream text;
+    // "outlet 3 (-2.65, 55.6), outlet 8 (...)" for one reason; empty if none.
+    const auto outlets_with = [&](reason why)
+    {
+        constexpr int k_max_named = 10;
+        std::ostringstream list;
+        int n = 0;
+        for (const lsdtt_failed_outlet& f : check.failed_outlets)
+        {
+            if (f.reason != why) continue;
+            if (++n > k_max_named) continue;
+            list << (n > 1 ? ", " : "") << "outlet " << f.outlet_id << " (" << f.longitude << ", "
+                 << f.latitude << ")";
+        }
+        if (n > k_max_named) list << " and " << n - k_max_named << " more";
+        return list.str();
+    };
+
+    // The larger half-width of the DEM, and twice that as the next radius.
+    const double km_per_degree = 111.32;
+    const double mid_latitude = 0.5 * (box.south + box.north) * std::acos(-1.0) / 180.0;
+    const double half_km = 0.5 * km_per_degree *
+        std::max(box.north - box.south, (box.east - box.west) * std::cos(mid_latitude));
+    const int radius_km = std::max(1, static_cast<int>(std::ceil(2.0 * half_km)));
+
+    std::string who = outlets_with(reason::reaches_edge);
+    if (!who.empty())
+        text << "  The basin runs off the DEM, so its full extent is not known: " << who << "\n"
+             << "  To fix this, do one of these:\n"
+             << "    - set prefetch_initial_radius_km: " << radius_km
+             << " or more (this DEM reaches about " << static_cast<int>(std::lround(half_km))
+             << " km from its centre)\n"
+             << "    - give the drainage area of each outlet (km^2) in a column of the outlet file,\n"
+             << "      name it in sample_points_reported_area_column, and set\n"
+             << "      outlet_box_choice: reported_area, which fits the DEM to each basin\n"
+             << "    - raise final_verify_max_iters or final_verify_expand_factor to widen further\n";
+
+    who = outlets_with(reason::near_nodata);
+    if (!who.empty())
+        text << "  The basin touches nodata: " << who << "\n"
+             << "  To fix this, look at the DEM and do one of these:\n"
+             << "    - nodata along the side of the DEM: set prefetch_initial_radius_km: " << radius_km
+             << " or more\n"
+             << "    - a gap in the data: use another dem_source, or run_fetched_nodata_fill: true\n"
+             << "      in a separate run with bounds_mode: manual\n"
+             << "    - only the sea next to a coastal outlet: set final_basin_nodata_buffer_pixels: 0\n";
+
+    who = outlets_with(reason::not_snapped);
+    if (!who.empty())
+    {
+        if (options.snapping_method == "none")
+            text << "  There is no data at the outlet: " << who << "\n"
+                 << "  To fix this, check its coordinates (WGS84 longitude, latitude), or use a\n"
+                 << "  dem_source that covers it\n";
+        else
+            text << "  No channel was found for the outlet: " << who << "\n"
+                 << "  A channel needs basin_outlet_contributing_pixels_threshold: "
+                 << options.contributing_pixels_threshold << " ("
+                 << static_cast<double>(options.contributing_pixels_threshold) * grid_spacing_m *
+                        grid_spacing_m / 1.0e6
+                 << " km^2 at " << grid_spacing_m << " m)\n"
+                 << "  To fix this, do one of these:\n"
+                 << "    - check that the outlet lies on or next to its channel, and move it if not\n"
+                 << "    - set basin_outlet_snapping_method: largest_area, which takes the largest\n"
+                 << "      channel within basin_outlet_snap_max_search_radius_pixels ("
+                 << options.max_search_radius_pixels << " now)\n"
+                 << "    - for a small basin, lower basin_outlet_contributing_pixels_threshold\n"
+                 << "    - for a large river, set prefetch_initial_radius_km: " << radius_km
+                 << " or more, as the DEM may cut it\n";
+    }
+
+    who = outlets_with(reason::outside_dem);
+    if (!who.empty())
+        text << "  The outlet is not on the DEM: " << who << "\n"
+             << "  To fix this, check its coordinates (WGS84 longitude, latitude) and that the\n"
+             << "  dem_source covers it\n";
+    return text.str();
+}
+
 
 lsdtt_outlet_group_refetch::lsdtt_outlet_group_refetch(const lsdtt_lonlat_box& first,
                                                        const lsdtt_outlet_refetch_options& options)

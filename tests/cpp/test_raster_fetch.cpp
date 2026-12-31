@@ -3237,7 +3237,7 @@ void test_link_diagnosis(const std::string& data_dir, const std::string& output_
 // The /vsicurl/ URLs are on a reserved name that never resolves, and their HTTP
 // status is canned, so nothing here needs the network. And the cache writer.
 // =============================================================================
-void test_copernicus_download_estimate()
+void test_download_estimate()
 {
     // 2 x 2 degrees of Float32: 7200^2 cells of 1 arc-second (207.4 MB), or
     // 2400^2 of 3 arc-seconds (23.0 MB). With no HTTP, a request that passes
@@ -3260,6 +3260,26 @@ void test_copernicus_download_estimate()
           !r.ok && !r.skipped && contains(r.message, "23.0 MB"), r.message);
     r = fetch(lsdtt::lsdtt_dem_source::cop90_aws, 25.0);
     check("download estimate: cop90_aws within the limit is not refused", r.skipped, r.message);
+
+    // OpenTopography: the cell size and type of the dataset. 480^2 cells of 15
+    // arc-seconds, 2400^2 of 3 and 7200^2 of 1; 2 bytes for Int16. The key is
+    // looked for before the size is checked, so a made-up one stands in; every
+    // request here is refused for its size, and no HTTP is allowed.
+    o.api_key = "not_a_key";
+    struct expected { const char* dem_type; const char* megabytes; };
+    for (const expected& e : {expected{"", "207.4 MB"}, expected{"COP30", "207.4 MB"},
+                              expected{"SRTMGL1", "103.7 MB"}, expected{"COP90", "23.0 MB"},
+                              expected{"SRTMGL3", "11.5 MB"}, expected{"SRTM15Plus", "0.9 MB"},
+                              expected{"GEBCOIceTopo", "0.5 MB"}})
+    {
+        o.ot_dem_type = e.dem_type;
+        r = fetch(lsdtt::lsdtt_dem_source::opentopography, 0.01);
+        check(std::string("download estimate: opentopography ") + e.dem_type,
+              !r.ok && contains(r.message, std::string("estimated at ") + e.megabytes), r.message);
+    }
+    for (const lsdtt::lsdtt_ot_dataset& d : lsdtt::ot_dataset_catalogue())
+        check("OpenTopography cell size recorded: " + d.demtype,
+              d.cell_arc_seconds >= 0.9 && d.cell_arc_seconds <= 33.0, std::to_string(d.cell_arc_seconds));
     lsdtt::fetch_detail::set_simulate_no_http(previous);
 }
 
@@ -4451,7 +4471,7 @@ int main(int argc, char** argv)
     std::cout << "\n";
     test_link_diagnosis(data_dir, output_dir);
     std::cout << "\n";
-    test_copernicus_download_estimate();
+    test_download_estimate();
     std::cout << "\n";
     test_source_tiles_and_cache(output_dir);
 

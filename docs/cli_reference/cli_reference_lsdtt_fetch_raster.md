@@ -1099,9 +1099,26 @@ Set the four edges, or `bounds_fname`.
 **`FATAL: bounds_mode=outlets requires outlet_points_fname`**
 Set an outlet file when using outlet-based discovery.
 
-**`FATAL: group <id> failed final-resolution verification ...`**
-Final DEM did not meet edge/nodata basin-pixel buffers within retry cap.
-Increase initial radius or verification retries, or reduce strictness carefully.
+**`WARNING: group <id> failed the basin check after N fetch(es) ...`**
+At least one basin of the group is not wholly on its DEM, or its outlet could not
+be placed. The warning names each outlet that failed, the reason and the
+parameters to change:
+
+| Reason | What to change |
+|---|---|
+| The basin runs off the DEM | Raise `prefetch_initial_radius_km` (the warning suggests a value), or give the drainage areas and set `outlet_box_choice: reported_area` |
+| The basin touches nodata | At the side of the DEM, as above. A gap in the data: another `dem_source`. Only the sea: `final_basin_nodata_buffer_pixels: 0` |
+| No channel at the outlet | Check the coordinates; `basin_outlet_snapping_method: largest_area`; for a small basin a lower `basin_outlet_contributing_pixels_threshold` |
+| The outlet is not on the DEM | Check the coordinates and the source's coverage |
+
+The other groups are still fetched. The failed group's DEM stays on disk with
+`status` `failed` in `<write_fname>_dem_groups.csv`; do not use it for those
+basins. The run ends in failure (exit code 1) only if every group failed, so a
+script should read the `status` column.
+
+**`WARNING: N outlet(s) are incomplete / not_snapped / area_mismatch ...`**
+The same with `outlet_box_choice: reported_area`: the input rows and what to
+change. The status of every outlet is in `<write_fname>_outlet_dem_sizes.csv`.
 
 **`FATAL: give either bounds_fname or west/south/east/north, not both`**
 Exactly what it says — remove one.

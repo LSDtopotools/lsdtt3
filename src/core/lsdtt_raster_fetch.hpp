@@ -312,6 +312,7 @@ struct lsdtt_ot_dataset
     std::string description;  // one line: what it is and when to reach for it
     std::string citation;     // full citation including DOI
     double max_area_km2 = 0;  // per-request area limit imposed by the API
+    double cell_arc_seconds = 0;  // grid spacing, for the download estimate
 };
 
 // The full catalogue, in the order it should be shown to a user.

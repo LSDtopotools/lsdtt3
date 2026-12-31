@@ -164,6 +164,11 @@ struct lsdtt_outlet_dem_size
     [[nodiscard]] bool usable() const { return status == "complete" || status == "area_mismatch"; }
 };
 
+// What to change so that an outlet with this status gets a complete basin, naming
+// the parameters of lsdtt-fetch-raster (outlet_box_choice: reported_area).
+// Empty for a complete basin.
+[[nodiscard]] std::string outlet_dem_size_advice(const std::string& status);
+
 [[nodiscard]] double first_half_width_km(const lsdtt_sizing_outlet& outlet,
                                          const lsdtt_outlet_dem_sizing_options& o);
 // A box of this half-width around a point, clipped to the globe.

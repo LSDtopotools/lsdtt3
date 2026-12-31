@@ -330,6 +330,57 @@ void test_grows_to_the_basin()
 }
 } // namespace
 
+// Every failed outlet is named with its reason, and the advice names the
+// parameters to change. The numbers are those of the DEM's box.
+void test_advice()
+{
+    std::cout << "--- advice for failed outlets ---\n";
+    using reason = lsdtt::lsdtt_outlet_check_failure;
+    const auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    const lsdtt::lsdtt_raster_cpu dem = dem_around(3000, 4000, 5000, 4000, false);
+    const verification v = verify(dem, {outlet_at(4, -9000, 0), outlet_at(5, 0, 0), outlet_at(6, 0, 30000)});
+    check("all failed outlets are listed, in order",
+          v.failed_outlets.size() == 3 && v.failed_outlets[0].outlet_id == 4 &&
+              v.failed_outlets[0].reason == reason::outside_dem && v.failed_outlets[1].outlet_id == 5 &&
+              v.failed_outlets[1].reason == reason::reaches_edge && v.failed_outlets[2].outlet_id == 6 &&
+              v.failed_outlets[2].reason == reason::outside_dem);
+    check("the message is that of the first", v.message == "outlet lies outside DEM", v.message);
+
+    lsdtt::lsdtt_outlet_basin_verification_options o;
+    o.snapping_method = "downstream";
+    o.contributing_pixels_threshold = 1000;
+    // 0.4 degrees of latitude: 22.3 km from the centre, so twice that is 45 km.
+    const lsdtt::lsdtt_lonlat_box box{-2.8, 55.4, -2.5, 55.8};
+    std::string text = lsdtt::outlet_group_failure_advice(v, o, box, 30.0);
+    check("a cut basin: a radius and the other way to size the DEM",
+          has(text, "outlet 5 (") && has(text, "prefetch_initial_radius_km: 45 ") &&
+              has(text, "outlet_box_choice: reported_area"), text);
+    check("outlets off the DEM are named together", has(text, "outlet 4 (") && has(text, "outlet 6 ("), text);
+    check("no advice for reasons that did not occur",
+          !has(text, "touches nodata") && !has(text, "No channel"), text);
+
+    const verification unsnapped = verify(dem, {outlet_at(1, 0, 0)}, "expanding_square", 1000000);
+    text = lsdtt::outlet_group_failure_advice(unsnapped, o, box, 30.0);
+    check("no channel: the threshold and its area", has(text, "1000 (0.9 km^2 at 30 m)") &&
+          has(text, "basin_outlet_snapping_method: largest_area"), text);
+
+    // The basin of a DEM with a nodata ring whose edge buffer is met.
+    verification nodata;
+    nodata.failed_outlets.push_back({9, 1.0, 2.0, reason::near_nodata});
+    text = lsdtt::outlet_group_failure_advice(nodata, o, box, 30.0);
+    check("near nodata: the sea is one of the cases",
+          has(text, "outlet 9 (1, 2)") && has(text, "final_basin_nodata_buffer_pixels: 0"), text);
+
+    const verification good = verify(dem_around(3000, 4000, 12000, 4000, false), {outlet_at(7, 0, 0)});
+    check("a pass has no failed outlets and no advice",
+          good.failed_outlets.empty() && lsdtt::outlet_group_failure_advice(good, o, box, 30.0).empty());
+    bool all = true;
+    for (const char* status : {"incomplete", "not_snapped", "area_mismatch", "fetch_failed", "invalid_coordinate"})
+        all = all && !lsdtt::outlet_dem_size_advice(status).empty();
+    check("reported_area: every status but complete has advice",
+          all && lsdtt::outlet_dem_size_advice("complete").empty());
+}
+
 int main()
 {
     lsdtt::gdal_init();
@@ -339,6 +390,7 @@ int main()
     test_nodata_ring();
     test_refetch_decisions();
     test_grows_to_the_basin();
+    test_advice();
     std::cout << "\n" << g_n_checks - g_n_failed << " / " << g_n_checks << " checks passed\n";
     return g_n_failed == 0 ? 0 : 1;
 }

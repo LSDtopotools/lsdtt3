@@ -1995,7 +1995,9 @@ HTTP 404 for it; any other failure stops the fetch.
 Outlets mode (`outlet_box_choice: radius`) checks each group DEM with
 `verify_outlet_group_basins` and asks `lsdtt_outlet_group_refetch` which box to
 fetch next (both in `lsdtt_outlet_basin_verification_cpu`, the check shared with
-the Python `fetch_dem_for_outlets`). `route_filled_outlet_dem`
+the Python `fetch_dem_for_outlets`). `outlet_group_failure_advice` and
+`outlet_dem_size_advice` turn a failure into what the user should change; a new
+failure reason needs its advice there. `route_filled_outlet_dem`
 (`lsdtt_outlet_dem_sizing_cpu`) fills and routes a fetched DEM for both outlet
 modes: on a raw DEM a basin stops at the first pit.
 

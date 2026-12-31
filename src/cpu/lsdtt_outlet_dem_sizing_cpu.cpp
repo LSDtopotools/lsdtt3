@@ -321,6 +321,30 @@ lsdtt_outlet_basin_extent lsdtt_outlet_basin_dem::measure(const lsdtt_sizing_out
     return out;
 }
 
+std::string outlet_dem_size_advice(const std::string& status)
+{
+    if (status == "incomplete")
+        return "the basin runs off the widest DEM tried. Check the reported area is in km^2, then raise "
+               "prefetch_max_iters and final_verify_max_iters, or prefetch_expand_factor, so the DEM is "
+               "widened further. For an outlet with no reported area, raise prefetch_initial_radius_km";
+    if (status == "not_snapped")
+        return "no channel that matches the outlet is near it. Check the coordinates and the reported area "
+               "(km^2), then raise sample_basin_snap_max_search_radius_metres, or set "
+               "sample_basin_snapping_method: largest_area";
+    if (status == "area_mismatch")
+        return "the DEM is kept, but its basin differs in area from the one reported. Check the reported area is "
+               "in km^2 and the outlet is on the right channel; raise "
+               "sample_basin_snap_max_search_radius_metres if the channel is further away, or "
+               "sample_basin_area_mismatch_tolerance if the difference is acceptable";
+    if (status == "fetch_failed")
+        return "the DEM could not be fetched; the reason is given for each outlet. Run again if it was the "
+               "connection; for a size limit, use a coarser grid_spacing or raise the limit it names";
+    if (status == "invalid_coordinate")
+        return "the coordinates are missing or outside the WGS84 range. Check the columns named in "
+               "sample_points_longitude_column and sample_points_latitude_column";
+    return {};
+}
+
 lsdtt_outlet_dem_size size_dem_for_outlet(const lsdtt_sizing_outlet& p, const lsdtt_outlet_dem_sizing_options& o,
                                           const lsdtt_sizing_dem_source& source)
 {

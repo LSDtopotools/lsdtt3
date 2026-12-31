@@ -49,6 +49,23 @@ struct lsdtt_verified_outlet
     int snapped_col = -1;
 };
 
+// Why an outlet failed the check. The first reason in this order that applies.
+enum class lsdtt_outlet_check_failure
+{
+    outside_dem,     // the outlet is not on the DEM
+    not_snapped,     // no channel cell (or, snapping none, no data) at the outlet
+    reaches_edge,    // its basin comes within the edge buffer: the DEM may cut it
+    near_nodata      // its basin comes within the nodata buffer
+};
+
+struct lsdtt_failed_outlet
+{
+    int outlet_id = -1;
+    double longitude = 0.0;
+    double latitude = 0.0;
+    lsdtt_outlet_check_failure reason = lsdtt_outlet_check_failure::outside_dem;
+};
+
 struct lsdtt_outlet_basin_verification_result
 {
     bool ok = false;
@@ -67,7 +84,10 @@ struct lsdtt_outlet_basin_verification_result
     std::vector<lsdtt_verified_outlet> snapped_outlets;
     // Row-major outlet ids, with -1 outside the selected basin union.
     std::vector<int> basin_labels;
-    std::string message;
+    // Every outlet that failed, in group order. Empty when ok, and when the
+    // check itself could not be made (message says why).
+    std::vector<lsdtt_failed_outlet> failed_outlets;
+    std::string message;    // the reason of the first failed outlet
 };
 
 lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
@@ -75,6 +95,14 @@ lsdtt_outlet_basin_verification_result verify_outlet_group_basins(
     const lsdtt_dem_group& group,
     const std::vector<lsdtt_outlet_bounds_record>& outlets,
     const lsdtt_outlet_basin_verification_options& options = {});
+
+// Which outlets failed, why, and what to change so that they pass: several
+// lines, naming the parameters of lsdtt-fetch-raster. Empty when there is no
+// failed outlet. box is the box of the DEM that was checked.
+[[nodiscard]] std::string outlet_group_failure_advice(
+    const lsdtt_outlet_basin_verification_result& check,
+    const lsdtt_outlet_basin_verification_options& options,
+    const lsdtt_lonlat_box& box, double grid_spacing_m);
 
 // -----------------------------------------------------------------------------
 // Which box to fetch next for a group, given the check of the last DEM.
