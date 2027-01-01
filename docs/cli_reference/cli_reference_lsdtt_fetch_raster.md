@@ -771,8 +771,10 @@ its own attribution; see its record on spatialdata.gov.scot.
 `phase-1` and `phase-2` are 1 m data, the other collections 0.5 m.
 `LSDTT_SOURCE_RESOLUTION_METRES` records the resolution of the collection used,
 also for `latest`. The download estimate uses it when a collection is named; for
-`latest` it assumes 0.5 m. The default `grid_spacing` is 0.5 m for every
-collection, and a grid finer than the survey gives a warning.
+`latest` it assumes 0.5 m. The default `grid_spacing` is that of the collection
+you name: 1 m for `phase-1` and `phase-2`, 0.5 m for the others. For `latest` it
+is 0.5 m, as the collection is not known until the tiles are found. A grid finer
+than the survey gives a warning.
 
 #### New Zealand and LERC
 
@@ -1352,7 +1354,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `final_verify_expand_factor` | `float` | `1.25` | `param` | - | Expansion factor for final-stage refetch after failed verification. | Must be &gt; 1.0. |
 | `final_verify_max_iters` | `int` | `3` | `param` | - | Maximum final-stage refetch retries after failed verification. | Must be &gt;= 1 when verify_final_resolution_basins is true. |
 | `target_epsg` | `int` | `0` | `param` | - | EPSG code of the output projection. | 0 derives the UTM zone from the bounding box centre, which is normally what you want. Set explicitly to pin a projection, for example when fetching several adjacent areas that must share a grid. UTM is not defined beyond 84 N and 80 S: there use 3413 (Arctic) or 3031 (Antarctic) polar stereographic. |
-| `grid_spacing` | `float` | `30.0` | `param` | - | Output grid spacing in projection units (metres for UTM). | Cells are always square. Copernicus and the other 30 m sources are nominally 30 m. For cop90_aws and the catalogue sources (e.g. us_3dep) the default, when grid_spacing is not given, is the source's native resolution. Coarser values resample down; finer values interpolate and add no real detail. |
+| `grid_spacing` | `float` | `30.0` | `param` | - | Output grid spacing in projection units (metres for UTM). | Cells are always square. Copernicus and the other 30 m sources are nominally 30 m. For cop90_aws and the catalogue sources (e.g. us_3dep) the default, when grid_spacing is not given, is the source's native resolution: for gb_sct_lidar 0.5 m, or 1 m with source_collection_choice phase-1 or phase-2. Coarser values resample down; finer values interpolate and add no real detail. |
 | `resampling_method` | `string` | `cubic` | `param` | - | GDAL resampling method used when reprojecting. | Cubic is the default because fetched DEM elevations are continuous; it is not a categorical-raster default. Allowed values follow GDAL warp methods: near, bilinear, cubic, cubicspline, lanczos, average, mode, max, min, med, q1, q3. |
 | `size_pixels` | `int` | `0` | `param` | - | Crop an exact square of this many pixels from the centre. | 0 keeps the full reprojected extent. Use a positive value when the output dimensions must be deterministic, for example for test fixtures. The bounding box must be large enough to contain the crop. |
 | `no_data_value` | `float` | `-9999.0` | `param` | - | NoData value written into the output raster. | Matches the lsdtt3 default. Cells outside the source footprint are set to this rather than zero, which would otherwise read as sea level and behave as a large spurious depression in flow routing. |

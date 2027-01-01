@@ -2019,6 +2019,13 @@ failure reason needs its advice there. `route_filled_outlet_dem`
 (`lsdtt_outlet_dem_sizing_cpu`) fills and routes a fetched DEM for both outlet
 modes: on a raw DEM a basin stops at the first pit.
 
+`outlet_box_choice: reported_area` and the Python `fetch_dem_fitted_to_basins`
+run the same three steps: `size_dem_for_outlet` per outlet, `group_basin_boxes`
+on the `fitted_box_record`s, and `fetch_fitted_group_dem` per group, which
+fetches, checks and widens. DEMs reach these routines through callbacks, so they
+need no network; the CLI and the binding only fetch, report and write tables.
+`default_dem_grid_spacing` is the one rule for a `grid_spacing` that is not given.
+
 ---
 
 ## lsdtt_raster_base

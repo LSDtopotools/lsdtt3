@@ -3586,6 +3586,20 @@ void test_grid_collection_resolution()
               in_key > 0.0 && c.resolution_metres == in_key, std::to_string(c.resolution_metres));
     }
 
+    // The grid when none is given: the collection's own where one is named.
+    using source = lsdtt::lsdtt_dem_source;
+    struct grid { source id; double resolution; const char* collection; double expected; };
+    for (const grid& g : {grid{source::gb_sct_lidar, 0.0, "phase-1", 1.0}, grid{source::gb_sct_lidar, 0.0, "phase-2", 1.0},
+                          grid{source::gb_sct_lidar, 0.5, "phase-1", 1.0}, grid{source::gb_sct_lidar, 0.0, "phase-3", 0.5},
+                          grid{source::gb_sct_lidar, 0.0, "latest", 0.5}, grid{source::us_3dep, 0.0, "latest", 10.0},
+                          grid{source::us_3dep, 30.0, "latest", 30.0}, grid{source::cop90_aws, 0.0, "latest", 90.0},
+                          grid{source::cop30_aws, 0.0, "latest", 30.0}, grid{source::opentopography, 0.0, "latest", 30.0}})
+    {
+        const double got = lsdtt::default_dem_grid_spacing(g.id, g.resolution, g.collection);
+        check("default grid spacing: " + lsdtt::dem_source_name(g.id) + " " + g.collection,
+              got == g.expected, std::to_string(got));
+    }
+
     // One tile per collection used: the label follows the collection.
     struct expected { const char* choice; const char* has; const char* resolution; };
     for (const expected& e : {expected{"phase-1", "phase-1", "1"}, expected{"phase-3", "phase-3", "0.5"},

@@ -282,8 +282,8 @@ std::string outlet_group_failure_advice(const lsdtt_outlet_basin_verification_re
              << " or more (this DEM reaches about " << static_cast<int>(std::lround(half_km))
              << " km from its centre)\n"
              << (python
-                     ? "    - run the lsdtt-fetch-raster program with outlet_box_choice: reported_area,\n"
-                       "      which fits the DEM to each basin (it needs each outlet's drainage area)\n"
+                     ? "    - call fetch_dem_fitted_to_basins, which fits the DEM to each basin (it needs a\n"
+                       "      column with each outlet's drainage area, km^2)\n"
                        "    - raise verify_max_iters or verify_expand_factor to widen further\n"
                      : "    - give the drainage area of each outlet (km^2) in a column of the outlet file,\n"
                        "      name it in sample_points_reported_area_column, and set\n"

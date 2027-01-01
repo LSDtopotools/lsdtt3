@@ -16,7 +16,8 @@ Rasters, terrain      Raster.read, Raster.from_numpy, Raster.write, hillshade,
                       holder_exponent, holder_hypsometry
 Depressions           fill_pits, breach_depressions, breach_least_cost,
                       depression_hierarchy, find_internal_drainage
-Fetching data         fetch_dem, fetch_dem_for_outlets, bounds_from_vector,
+Fetching data         fetch_dem, fetch_dem_for_outlets,
+                      fetch_dem_fitted_to_basins, bounds_from_vector,
                       utm_epsg_for_point, run_source_link_check
 Filling holes         fill_interior_nodata, fill_raster_voids (from a second
                       DEM, also an option of fetch_dem)
@@ -242,6 +243,7 @@ from ._core import (
     RasterMeta,
     VectorBounds,
     OutletFetchResult,
+    FittedDemResult,
     FlowInfo,
     FlowGraph,
     HydraulicSurfaceFill,
@@ -343,6 +345,7 @@ from ._core import (
     VoidFillResult,
     fetch_dem,
     fetch_dem_for_outlets,
+    fetch_dem_fitted_to_basins,
     run_source_link_check,
     junction_basins,
     side_tributary_basins,
@@ -516,6 +519,7 @@ __all__ = [
     "RasterMeta",
     "VectorBounds",
     "OutletFetchResult",
+    "FittedDemResult",
     "FlowInfo",
     "FlowGraph",
     "HydraulicSurfaceFill",
@@ -619,6 +623,7 @@ __all__ = [
     "VoidFillResult",
     "fetch_dem",
     "fetch_dem_for_outlets",
+    "fetch_dem_fitted_to_basins",
     "run_source_link_check",
     "junction_basins",
     "side_tributary_basins",

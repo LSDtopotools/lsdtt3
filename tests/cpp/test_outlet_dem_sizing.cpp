@@ -314,6 +314,79 @@ void test_shared_dem()
               about(nested.basin_box.east, whole.basin_box.east, 0.01));
 }
 
+// fetch_fitted_group_dem on the 40 km x 4 km basin (160 km^2). The DEM first
+// ends 30 km east of the outlet, so the divide is out of it.
+void test_group_dem()
+{
+    landscape land({});
+    const auto p = land.outlet(160.0);
+    const double km = 1.0 / (111.32 * std::cos(p.latitude * 3.14159265358979 / 180.0));   // degrees east
+    lsdtt::lsdtt_dem_group group;
+    group.record_indices = {1};   // outlet 0 is not in the group
+    group.west = p.longitude - 3.0 * km; group.east = p.longitude + 30.0 * km;
+    group.south = p.latitude - 0.05; group.north = p.latitude + 0.05;
+    const std::vector<lsdtt::lsdtt_sizing_outlet> outlets{p, p};
+    lsdtt::lsdtt_fitted_group_options o;
+
+    std::vector<lsdtt::lsdtt_lonlat_box> boxes;
+    std::vector<int> attempts, widenings;
+    int loads = 0;
+    const lsdtt::lsdtt_fitted_group_dem dem{
+        [&](const lsdtt::lsdtt_lonlat_box& b, int attempt) { boxes.push_back(b); attempts.push_back(attempt); },
+        [&] { ++loads; return land({boxes.back(), 90.0, 1, false}); },
+        [&](int n) { widenings.push_back(n); }};
+    const auto fit = [&](std::vector<lsdtt::lsdtt_outlet_dem_size>& sizes)
+    {
+        sizes.assign(2, {});
+        sizes[0].status = "untouched";
+        boxes.clear(); attempts.clear(); widenings.clear(); loads = 0;
+        return lsdtt::fetch_fitted_group_dem(group, outlets, sizes, o, dem);
+    };
+    std::vector<lsdtt::lsdtt_outlet_dem_size> sizes;
+
+    // 30 km x 1.25 = 37.5 km, x 1.25 = 46.9 km: the third DEM holds the basin.
+    auto r = fit(sizes);
+    check("group DEM: only the reached side moves, until the basin is held",
+          r.ok() && r.n_fetches == 3 && r.n_incomplete == 0 && attempts == std::vector<int>({1, 2, 3}) &&
+              widenings == std::vector<int>({1, 1}) && r.box.west == group.west && r.box.south == group.south &&
+              r.box.north == group.north && about((r.box.east - p.longitude) / km, 46.875, 0.01),
+          std::to_string(r.n_fetches) + " fetches, east " + std::to_string((r.box.east - p.longitude) / km));
+    check("group DEM: the basin is that of the last DEM, other outlets are left alone",
+          sizes[1].status == "complete" && about(sizes[1].basin.dem_area_km2, 160.0, 3.0) &&
+              sizes[0].status == "untouched", sizes[1].status + " " + std::to_string(sizes[1].basin.dem_area_km2));
+
+    o.max_fetches = 2;
+    r = fit(sizes);
+    check("group DEM: out of fetches: incomplete, and the box is the one last fetched",
+          r.ok() && r.n_fetches == 2 && r.n_incomplete == 1 && sizes[1].status == "incomplete" &&
+              r.box.east == boxes.back().east, sizes[1].status);
+
+    o.verify = false;
+    r = fit(sizes);
+    check("group DEM: no check: one fetch, the DEM is not read",
+          r.ok() && r.n_fetches == 1 && loads == 0 && r.box.east == group.east && sizes[1].status.empty());
+
+    o = {};
+    sizes.assign(2, {});
+    r = lsdtt::fetch_fitted_group_dem(group, outlets, sizes, o,
+        {[](const lsdtt::lsdtt_lonlat_box&, int) { throw std::runtime_error("no tiles here"); }, dem.load, {}});
+    check("group DEM: a DEM that cannot be had: fetch_failed with the reason, asked for once",
+          !r.ok() && r.failure == "no tiles here" && r.n_fetches == 1 && sizes[1].status == "fetch_failed" &&
+              sizes[1].detail == "no tiles here" && sizes[0].status.empty(), r.failure);
+
+    bool refused = false;
+    o.expand_factor = 1.0;
+    try { (void)fit(sizes); } catch (const std::invalid_argument&) { refused = boxes.empty(); }
+    check("group DEM: a bad option is refused before anything is fetched", refused);
+
+    const auto good = lsdtt::fitted_box_record(7, p, run(land, p, {}));
+    lsdtt::lsdtt_outlet_dem_size bad;
+    bad.status = "not_snapped";
+    check("box record: ok only for a box that holds its basin",
+          good.point_id == 7 && good.status == "ok" && good.longitude == p.longitude && good.west < p.longitude &&
+              good.east > p.longitude && lsdtt::fitted_box_record(8, p, bad).status == "not_snapped");
+}
+
 lsdtt::lsdtt_outlet_bounds_record record(int id, double w, double s, double e, double n)
 {
     lsdtt::lsdtt_outlet_bounds_record r;
@@ -372,6 +445,7 @@ int main()
     test_no_channel();
     test_failures();
     test_shared_dem();
+    test_group_dem();
     test_grouping();
     std::cout << "\n" << g_n_checks - g_n_failed << " / " << g_n_checks << " checks passed\n";
     return g_n_failed == 0 ? 0 : 1;

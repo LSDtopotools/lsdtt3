@@ -35,7 +35,9 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
+#include "../core/lsdtt_dem_grouping.hpp"
 #include "../core/lsdtt_outlet_bounds_discovery.hpp"
 #include "lsdtt_raster_cpu.hpp"
 #include "lsdtt_sample_basins_cpu.hpp"
@@ -164,10 +166,16 @@ struct lsdtt_outlet_dem_size
     [[nodiscard]] bool usable() const { return status == "complete" || status == "area_mismatch"; }
 };
 
+// Whose parameters the advice names: those of lsdtt-fetch-raster ("name: value")
+// or the keywords of the outlet functions in the Python binding ("name=value").
+enum class lsdtt_outlet_advice_style { cli, python };
+
 // What to change so that an outlet with this status gets a complete basin, naming
-// the parameters of lsdtt-fetch-raster (outlet_box_choice: reported_area).
-// Empty for a complete basin.
-[[nodiscard]] std::string outlet_dem_size_advice(const std::string& status);
+// the parameters of lsdtt-fetch-raster (outlet_box_choice: reported_area) or the
+// keywords of fetch_dem_fitted_to_basins in the Python binding. Empty for a
+// complete basin.
+[[nodiscard]] std::string outlet_dem_size_advice(
+    const std::string& status, lsdtt_outlet_advice_style style = lsdtt_outlet_advice_style::cli);
 
 [[nodiscard]] double first_half_width_km(const lsdtt_sizing_outlet& outlet,
                                          const lsdtt_outlet_dem_sizing_options& o);
@@ -181,5 +189,51 @@ bool widen_reached_sides(lsdtt_lonlat_box& box, const lsdtt_outlet_basin_extent&
 [[nodiscard]] lsdtt_outlet_dem_size size_dem_for_outlet(const lsdtt_sizing_outlet& outlet,
                                                         const lsdtt_outlet_dem_sizing_options& o,
                                                         const lsdtt_sizing_dem_source& source);
+
+// ---------------------------------------------------------------------------
+// The DEM of a group of fitted basins (group_basin_boxes)
+// ---------------------------------------------------------------------------
+
+// The record of a sized outlet for group_basin_boxes: its box, and status "ok"
+// if the box holds the basin.
+[[nodiscard]] lsdtt_outlet_bounds_record fitted_box_record(int point_id, const lsdtt_sizing_outlet& outlet,
+                                                           const lsdtt_outlet_dem_size& size);
+
+struct lsdtt_fitted_group_options
+{
+    bool   verify = true;           // false: one fetch, no basin is checked
+    int    max_fetches = 3;         // >= 1; used with verify
+    double expand_factor = 1.25;    // > 1: a reached side moves this much further out
+    lsdtt_outlet_dem_sizing_options check;   // snapping, area tolerance and edge buffer
+};
+
+// How the DEM of a group is had. Any exception is the group's failure.
+struct lsdtt_fitted_group_dem
+{
+    std::function<void(const lsdtt_lonlat_box& box, int attempt)> fetch;   // attempt from 1
+    std::function<lsdtt_raster_cpu()> load;            // the DEM last fetched; only with verify
+    // Optional: this many basins reach a side, and a wider DEM is fetched next.
+    std::function<void(int n_incomplete)> widening;
+};
+
+struct lsdtt_fitted_group_result
+{
+    lsdtt_lonlat_box box;       // of the last DEM asked for
+    int n_fetches = 0;
+    int n_incomplete = 0;       // basins that reach a side of that DEM
+    std::string failure;        // why there is no DEM; empty = there is one
+
+    [[nodiscard]] bool ok() const { return failure.empty(); }
+};
+
+// Fetches the DEM of a group and delineates each of its basins on it. While one
+// reaches a side, that side is moved out and the DEM fetched again. The basin,
+// status and detail of the group's outlets in `sizes` become those of the last
+// DEM; all are fetch_failed if it could not be had. Throws std::invalid_argument
+// for a bad option.
+[[nodiscard]] lsdtt_fitted_group_result fetch_fitted_group_dem(
+    const lsdtt_dem_group& group, const std::vector<lsdtt_sizing_outlet>& outlets,
+    std::vector<lsdtt_outlet_dem_size>& sizes, const lsdtt_fitted_group_options& options,
+    const lsdtt_fitted_group_dem& dem);
 
 } // namespace lsdtt

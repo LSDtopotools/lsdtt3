@@ -39,8 +39,9 @@ def _output_pixels(function, *args, **kwargs):
     return int(re.search(r"would be (\d+) pixels", str(refusal.value)).group(1))
 
 
-def _cache_valley_dem(cache_dir, longitude, latitude, radius_km, east_reach):
-    """Puts a 90 m DEM in cache_dir under the name cop90_aws has for the box of one outlet.
+def _cache_valley_dem(cache_dir, longitude, latitude, radius_km, east_reach, box=None, suffix=""):
+    """Puts a 90 m DEM in cache_dir under the name cop90_aws has for the box of one outlet
+    (radius_km around it, or box). The DEMs that locate a basin have the suffix _overviews.
 
     Parallel valleys 3 km apart drain west, down to the outlet from a divide 9 km east
     of it, so its basin is 9 km x 3 km. The DEM ends east_reach metres east of the
@@ -60,10 +61,10 @@ def _cache_valley_dem(cache_dir, longitude, latitude, radius_km, east_reach):
 
     half_height = radius_km / 111.32
     half_width = half_height / math.cos(math.radians(latitude))
-    box = (longitude - half_width, latitude - half_height,
-           longitude + half_width, latitude + half_height)
+    box = box or (longitude - half_width, latitude - half_height,
+                  longitude + half_width, latitude + half_height)
     name = ("cop90_aws_" + "_".join(f"{edge:.6f}" for edge in box)
-            + "_epsg0_res90.0000_cubic_px0_nd-9999.0000")
+            + "_epsg0_res90.0000_cubic_px0_nd-9999.0000" + suffix)
     dem.write(str(Path(cache_dir) / (re.sub(r"[.\- ]", "_", name) + ".tif")), "gtiff")
     return dem
 
@@ -323,6 +324,99 @@ class RasterFetchTest(unittest.TestCase):
         self.assertEqual(good_dem.valid_pixel_count, good_labels.valid_pixel_count)
         self.assertAlmostEqual(good_labels.valid_pixel_count * 0.09 ** 2, 27.0, delta=1.5)
         self.assertEqual(list(result.snapped_outlets.outlet_id), [0])
+
+    @pytest.mark.exact_solution
+    def test_fitted_dem_holds_the_basin(self):
+        """fetch_dem_fitted_to_basins with DEMs from the cache. The basin of outlet 0 is
+        9 km x 3 km. Without its final DEM the error gives the fitted box. With it, the
+        result has that DEM and a complete basin of 27 km2, and an outlet whose DEM
+        cannot be had gives one warning with Python arguments and no group.
+        """
+        point, other = (9.0, 46.5), (9.8, 46.5)
+        options = dict(reported_area_column="km2", source="cop90_aws")
+
+        def outlets(*points):
+            # An index that is not the position.
+            return gpd.GeoDataFrame({"km2": [27.0] * len(points)}, index=range(5, 5 + len(points)),
+                                    geometry=[Point(*p) for p in points], crs="EPSG:4326")
+
+        with TemporaryDirectory() as cache, mock.patch.dict(os.environ, NO_NETWORK):
+            # First box: outlet_box_min_half_width_km, 10 km.
+            _cache_valley_dem(cache, *point, 10.0, east_reach=12000.0, suffix="_overviews")
+            with self.assertRaisesRegex(RuntimeError, "no DEM was fetched for any outlet") as failed:
+                lsdtt3.fetch_dem_fitted_to_basins(outlets(point), cache_dir=cache, **options)
+            box = tuple(float(v) for v in re.findall(r"(?:west|south|east|north)=(-?[\d.]+)",
+                                                     str(failed.exception)))
+            self.assertEqual(len(box), 4, str(failed.exception))
+            final = _cache_valley_dem(cache, *point, 10.0, east_reach=12000.0, box=box)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                result = lsdtt3.fetch_dem_fitted_to_basins(outlets(point, other), cache_dir=cache,
+                                                           **options)
+
+        # The box holds the basin with a margin, and is much smaller than the first one.
+        km_east = 111.32 * math.cos(math.radians(46.5))
+        self.assertGreater((box[2] - point[0]) * km_east, 9.0)
+        self.assertLess((box[2] - point[0]) * km_east, 10.0)
+        self.assertLess((box[3] - box[1]) * 111.32, 6.0)
+
+        self.assertEqual(len(result.rasters), 1)
+        np.testing.assert_array_equal(result.rasters[0].to_numpy(), final.to_numpy())
+        groups, table = result.groups, result.outlets
+        self.assertEqual(list(groups.outlet_ids), [[0]])
+        self.assertEqual(list(groups.basins_verified), [True])
+        np.testing.assert_allclose(groups.loc[0, ["west", "south", "east", "north"]].astype(float),
+                                   box, atol=1e-6)
+        self.assertEqual(list(table.outlet_id), [0, 1])
+        self.assertEqual(list(table.status), ["complete", "fetch_failed"])
+        self.assertAlmostEqual(table.dem_area_km2[0], 27.0, delta=1.5)
+        self.assertEqual(table.group_id[0], groups.group_id[0])
+        self.assertTrue(table.group_id.isna()[1])
+        texts = [str(w.message) for w in caught if issubclass(w.category, UserWarning)]
+        self.assertEqual(len(texts), 1, texts)
+        self.assertIn("outlets that are fetch_failed:\n  outlet 1:", texts[0])
+
+    @pytest.mark.negative
+    def test_fitted_dem_options_are_checked_before_any_fetch(self):
+        """fetch_dem_fitted_to_basins refuses each invalid option by its Python name, a
+        missing area column and a national source; its defaults are the CLI's."""
+        outlets = gpd.GeoDataFrame({"reported_area_km2": [10.0]}, geometry=[Point(9.0, 46.5)],
+                                   crs="EPSG:4326")
+        with mock.patch.dict(os.environ, NO_NETWORK):
+            for name, value in (("snapping_method", "nearest"), ("snap_max_search_radius_metres", -1.0),
+                                ("area_mismatch_tolerance", 1.0), ("outlet_box_area_factor", 0.0),
+                                ("outlet_box_min_half_width_km", 0.0), ("initial_radius_km", 0.0),
+                                ("outlet_coarse_locate_min_area_km2", -1.0),
+                                ("outlet_coarse_locate_grid_spacing", 0.0),
+                                ("prefetch_expand_factor", 1.0), ("prefetch_max_iters", 0),
+                                ("prefetch_edge_buffer_pixels", 0), ("max_final_dem_area_km2", 0.0),
+                                ("max_basins_per_dem", -1), ("edge_buffer_pixels", 0),
+                                ("verify_expand_factor", 1.0), ("verify_max_iters", 0),
+                                ("grid_spacing", 0.0), ("reported_area_column", "area"),
+                                ("source", "us_3dep"), ("prefetch_source", "us_3dep")):
+                with self.subTest(name), self.assertRaisesRegex(ValueError, name):
+                    lsdtt3.fetch_dem_fitted_to_basins(outlets, **{name: value})
+        defaults, _ = _defaults(lsdtt3.fetch_dem_fitted_to_basins)
+        for name, value in dict(prefetch_source="cop90_aws", snapping_method="reported_area",
+                                snap_max_search_radius_metres=300.0, area_mismatch_tolerance=1.25,
+                                outlet_box_area_factor=1.5, outlet_box_min_half_width_km=10.0,
+                                initial_radius_km=100.0, outlet_coarse_locate_min_area_km2=200.0,
+                                outlet_coarse_locate_grid_spacing=450.0, prefetch_expand_factor=1.8,
+                                prefetch_max_iters=6, prefetch_edge_buffer_pixels=3,
+                                max_final_dem_area_km2=2500.0, edge_buffer_pixels=3,
+                                verify_expand_factor=1.25, verify_max_iters=3).items():
+            self.assertEqual(defaults[name], value, name)
+
+    @pytest.mark.metamorphic
+    def test_named_scottish_phase_sets_the_default_grid(self):
+        """Phases 1 and 2 of gb_sct_lidar are 1 m data, so their default grid has a quarter
+        of the pixels that phase-3 and latest have (0.5 m)."""
+        pixels = {phase: _output_pixels(lsdtt3.fetch_dem, -4.93, 55.717, -4.885, 55.745,
+                                        source="gb_sct_lidar", source_collection_choice=phase)
+                  for phase in ("phase-1", "phase-2", "phase-3", "latest")}
+        self.assertEqual(pixels["phase-1"], pixels["phase-2"])
+        self.assertEqual(pixels["phase-3"], pixels["latest"])
+        self.assertAlmostEqual(pixels["phase-3"] / pixels["phase-1"], 4.0, delta=0.01)
 
 
 if __name__ == "__main__":

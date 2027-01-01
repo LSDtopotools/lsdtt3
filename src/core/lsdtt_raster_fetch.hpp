@@ -507,6 +507,15 @@ struct lsdtt_fetch_result
 lsdtt_fetch_result fetch_dem(const lsdtt_fetch_options& options,
                              const std::string&         out_path);
 
+// The output cell size when the user gives none: the native resolution of a
+// national or polar source and of cop90_aws, otherwise 30 m. A native resolution
+// is source_resolution_metres if > 0, else the source's default; but a survey
+// collection named in source_collection_choice that has its own cell size (1 m
+// for Scottish phases 1 and 2) uses that. Not for "latest": the collection is
+// not known before the fetch.
+double default_dem_grid_spacing(lsdtt_dem_source source, double source_resolution_metres = 0.0,
+                                const std::string& source_collection_choice = "latest");
+
 // Takes the outermost ring of pixels off the GeoTIFF at `path` when that ring
 // holds nodata and no other pixel does, so the DEM is left with no nodata. The
 // valid pixels next to the ring become the raster border, which the pit fill

@@ -58,7 +58,7 @@ The other source options:
 - `source_collection_choice` picks one Scottish lidar phase for
   `gb_sct_lidar`. The default, `"latest"`, uses the newest phase with tiles
   in the area. Phases are never mixed. Phases 1 and 2 are 1 m data and the
-  others 0.5 m.
+  others 0.5 m; naming a phase also sets the default `grid_spacing` to match.
 - `max_output_pixels`, `max_download_megabytes` and `max_tiles` limit the size
   of a request, and `request_delay_milliseconds` paces the requests to tile
   services. The size limits are checked before any download;
@@ -112,7 +112,9 @@ warning names the outlets, says why they failed, and lists the arguments to
 change:
 
 - The basin runs off the DEM: raise `initial_radius_km` (the warning suggests a
-  value), or `verify_max_iters` or `verify_expand_factor`.
+  value), or `verify_max_iters` or `verify_expand_factor`. If you know the
+  drainage areas, use
+  [`fetch_dem_fitted_to_basins`](#when-you-know-the-drainage-areas).
 - The basin touches nodata: raise `initial_radius_km`, or use another `source`.
   If it is only the sea next to a coastal outlet, set `nodata_buffer_pixels=0`.
 - No channel was found: check the outlet's position, use
@@ -130,6 +132,38 @@ print(failed[["group_id", "outlet_ids", "verification_message"]])
 ```
 
 If every group fails, `RuntimeError` is raised with the same advice.
+
+### When you know the drainage areas
+
+`fetch_dem_fitted_to_basins` needs a column with each outlet's drainage area in
+km^2. It fits a DEM to each basin, so you do not have to choose a radius that
+holds the largest one. It is `outlet_box_choice: reported_area` of
+`lsdtt-fetch-raster`, and gives the same DEMs:
+
+```python
+gauges = gpd.read_file("gauges.gpkg")
+result = lsdtt3.fetch_dem_fitted_to_basins(
+    gauges,
+    reported_area_column="area_km2",
+    source="cop30_aws",
+)
+for group, dem in zip(result.groups.itertuples(), result.rasters):
+    dem.write(f"group_{group.group_id}.tif")
+print(result.outlets[["outlet_id", "status", "group_id", "area_ratio"]])
+```
+
+The basins are first located on 90 m Copernicus data, or on a 450 m grid if the
+area is over 200 km^2. Basins share a DEM where that costs no extra area.
+
+`result.outlets` has one row per outlet. Its `status` is `complete`, or says what
+is wrong: `area_mismatch` (the DEM holds the basin, but its area differs from the
+one reported), `incomplete`, `not_snapped`, `fetch_failed` or
+`invalid_coordinate`. Each problem also gives one `UserWarning` with the outlets
+and the arguments to change. A group whose DEM could not be fetched is left out
+of `result.rasters` and `result.groups`. `RuntimeError` is raised if no DEM was
+fetched at all.
+
+An outlet with no area starts from a box of `initial_radius_km` instead.
 
 ## Filling holes
 

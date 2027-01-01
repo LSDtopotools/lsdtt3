@@ -6531,6 +6531,18 @@ void fetch_bbox_for_frame(const lsdtt_oblique_frame& frame, double pad_metres,
     north = std::min(90.0, north + dlat);
 }
 
+double default_dem_grid_spacing(lsdtt_dem_source source, double source_resolution_metres,
+                                const std::string& source_collection_choice)
+{
+    const lsdtt_dem_source_info& info = dem_source_info(source);
+    if (info.legacy_path && source != lsdtt_dem_source::cop90_aws) return 30.0;
+    return fetch_detail::collection_resolution(info, source_collection_choice,
+                                               source_resolution_metres > 0.0
+                                                   ? source_resolution_metres
+                                                   : info.default_resolution_metres);
+}
+
+
 bool trim_outer_nodata_ring(const std::string& path, int* n_cols, int* n_rows)
 {
     gdal_init();

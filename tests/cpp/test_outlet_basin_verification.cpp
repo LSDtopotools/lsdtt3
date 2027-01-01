@@ -425,7 +425,7 @@ void test_advice()
     struct python_case { reason why; const char* snapping; std::vector<std::string> keywords; };
     for (const python_case& c : std::vector<python_case>{
              {reason::reaches_edge, "downstream", {"set initial_radius_km=45 ", "verify_max_iters",
-              "verify_expand_factor", "outlet_box_choice: reported_area"}},
+              "verify_expand_factor", "fetch_dem_fitted_to_basins"}},
              {reason::near_nodata, "downstream", {"set initial_radius_km=45 ", "another source",
               "nodata_buffer_pixels=0", "fetch_dem(..., run_fetched_nodata_fill=True)"}},
              {reason::not_snapped, "downstream", {"contributing_pixels_threshold=1000 (0.9 km^2 at 30 m)",
@@ -449,11 +449,19 @@ void test_advice()
     const verification good = verify(dem_around(3000, 4000, 12000, 4000, false), {outlet_at(7, 0, 0)});
     check("a pass has no failed outlets and no advice",
           good.failed_outlets.empty() && lsdtt::outlet_group_failure_advice(good, o, box, 30.0).empty());
-    bool all = true;
+    bool all = true, python_names = true;
     for (const char* status : {"incomplete", "not_snapped", "area_mismatch", "fetch_failed", "invalid_coordinate"})
+    {
         all = all && !lsdtt::outlet_dem_size_advice(status).empty();
+        text = lsdtt::outlet_dem_size_advice(status, advice_style::python);
+        all = all && !text.empty();
+        for (const char* cli_name : {"final_verify_", "sample_basin_", "sample_points_", "prefetch_initial_"})
+            python_names = python_names && !has(text, cli_name);
+    }
     check("reported_area: every status but complete has advice",
-          all && lsdtt::outlet_dem_size_advice("complete").empty());
+          all && lsdtt::outlet_dem_size_advice("complete").empty() &&
+              lsdtt::outlet_dem_size_advice("complete", advice_style::python).empty());
+    check("reported_area: the Python advice names no parameter that only the CLI has", python_names);
 }
 
 int main()

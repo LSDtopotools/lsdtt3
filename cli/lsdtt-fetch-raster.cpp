@@ -661,7 +661,8 @@ int main(int argc, char* argv[])
         "Output grid spacing in projection units (metres for UTM).",
         "Cells are always square. Copernicus and the other 30 m sources are "
         "nominally 30 m. For cop90_aws and the catalogue sources (e.g. us_3dep) the default, "
-        "when grid_spacing is not given, is the source's native resolution. "
+        "when grid_spacing is not given, is the source's native resolution: for gb_sct_lidar "
+        "0.5 m, or 1 m with source_collection_choice phase-1 or phase-2. "
         "Coarser values resample down; finer values interpolate and add no "
         "real detail.",
         "Output grid", "param", ""};
@@ -1092,16 +1093,17 @@ int main(int argc, char* argv[])
     if ((is_catalogue(parsed_source) || parsed_source == lsdtt::lsdtt_dem_source::cop90_aws) &&
         !pp.parameter_supplied("grid_spacing"))
     {
-        const lsdtt::lsdtt_dem_source_info& info = lsdtt::dem_source_info(parsed_source);
-        const double native = ff["source_resolution_metres"] > 0.0f
-                            ? static_cast<double>(ff["source_resolution_metres"])
-                            : info.default_resolution_metres;
+        const std::string collection = to_lower_copy(sf["source_collection_choice"]);
+        const double native = lsdtt::default_dem_grid_spacing(
+            parsed_source, static_cast<double>(ff["source_resolution_metres"]), collection);
         ff["grid_spacing"] = static_cast<float>(native);
         std::ostringstream text;
         text << native;
         pp.record_resolved_parameter("grid_spacing", text.str());
-        std::cout << "grid_spacing not given: using " << info.name << "'s native "
-                  << native << " m.\n";
+        std::cout << "grid_spacing not given: using "
+                  << lsdtt::dem_source_name(parsed_source)
+                  << (collection.empty() || collection == "latest" ? "" : " " + collection)
+                  << "'s native " << native << " m.\n";
     }
 
     if (parsed_fallback_source == lsdtt::lsdtt_dem_source::opentopography)
@@ -2359,9 +2361,6 @@ int main(int argc, char* argv[])
             points[i].latitude = smp.point.y;
             points[i].coordinate_decimals = smp.coordinate_decimals;
             points[i].reported_area_km2 = smp.reported_area_m2 / 1.0e6;
-            boxes[i].point_id = smp.input_row;
-            boxes[i].longitude = smp.point.x;
-            boxes[i].latitude = smp.point.y;
             if (smp.point.status != lsdtt::lsdtt_point_input_status::success)
             {
                 sizes[i].status = "invalid_coordinate";
@@ -2387,9 +2386,7 @@ int main(int argc, char* argv[])
                 }
             }
             const lsdtt::lsdtt_outlet_dem_size& z = sizes[i];
-            boxes[i].status = z.usable() ? "ok" : z.status;
-            boxes[i].west = z.box.west; boxes[i].south = z.box.south;
-            boxes[i].east = z.box.east; boxes[i].north = z.box.north;
+            boxes[i] = lsdtt::fitted_box_record(smp.input_row, points[i], z);
             std::cout << "Outlet row " << smp.input_row << ": " << z.status << ", " << z.n_dems
                       << " DEM(s)" << (z.detail.empty() ? "" : "; " + z.detail) << "\n";
         }
@@ -2418,84 +2415,54 @@ int main(int argc, char* argv[])
                       "status,message\n" << std::setprecision(10);
 
         // Step 3: one DEM per group, with every basin checked on it.
+        lsdtt::lsdtt_fitted_group_options group_options;
+        group_options.verify = bf["verify_final_resolution_basins"];
+        group_options.max_fetches = ifs["final_verify_max_iters"];
+        group_options.expand_factor = static_cast<double>(ff["final_verify_expand_factor"]);
+        group_options.check = final_check;
         int n_groups_ok = 0;
-        for (lsdtt::lsdtt_dem_group& group : groups)
+        for (const lsdtt::lsdtt_dem_group& group : groups)
         {
             std::ostringstream suffix;
             suffix << "_group_" << std::setw(4) << std::setfill('0') << group.group_id << "_DEM.tif";
             const std::string path = pp.make_output_path(suffix.str());
-            lsdtt::lsdtt_lonlat_box box{group.west, group.south, group.east, group.north};
-            const bool verify = bf["verify_final_resolution_basins"];
-            const int max_attempts = verify ? ifs["final_verify_max_iters"] : 1;
             fetched_dem fetched;
-            std::string failure;
-            int n_incomplete = 0, attempt = 1;
-            for (;; ++attempt)
-            {
-                n_incomplete = 0;
-                std::vector<lsdtt::lsdtt_outlet_basin_extent> found(group.record_indices.size());
-                try
-                {
-                    fetched = fetch_box(options, box, path, "group_final", attempt, group.group_id,
-                                        "group DEM");
-                    if (lsdtt::trim_outer_nodata_ring(path, &fetched.result.n_cols, &fetched.result.n_rows))
-                        std::cout << "Group " << group.group_id
-                                  << ": the outermost ring of pixels held the only nodata and was trimmed.\n";
-                    if (verify)
-                    {
-                        const lsdtt::lsdtt_outlet_basin_dem dem(load_dem(path), box);
-                        for (std::size_t k = 0; k < found.size(); ++k)
-                            found[k] = dem.measure(points[group.record_indices[k]], final_check);
-                    }
-                }
-                catch (const std::exception& e)
-                {
-                    failure = e.what();
-                    break;
-                }
-                if (!verify) break;
-                bool widened = false;
-                for (std::size_t k = 0; k < found.size(); ++k)
-                {
-                    const std::size_t i = group.record_indices[k];
-                    sizes[i].basin = found[k];
-                    sizes[i].status = found[k].status;
-                    sizes[i].detail = found[k].detail;
-                    if (!found[k].reaches_a_side()) continue;
-                    ++n_incomplete;
-                    if (attempt < max_attempts)
-                        widened = lsdtt::widen_reached_sides(
-                                      box, found[k], points[i].longitude, points[i].latitude,
-                                      static_cast<double>(ff["final_verify_expand_factor"])) || widened;
-                }
-                if (!widened) break;
-                std::cout << "Group " << group.group_id << ": " << n_incomplete
-                          << " basin(s) reach the side of the DEM; fetching a wider one.\n";
-            }
+            const lsdtt::lsdtt_fitted_group_result final_dem = lsdtt::fetch_fitted_group_dem(
+                group, points, sizes, group_options,
+                {[&](const lsdtt::lsdtt_lonlat_box& box, int attempt)
+                 {
+                     fetched = fetch_box(options, box, path, "group_final", attempt, group.group_id,
+                                         "group DEM");
+                     if (lsdtt::trim_outer_nodata_ring(path, &fetched.result.n_cols, &fetched.result.n_rows))
+                         std::cout << "Group " << group.group_id
+                                   << ": the outermost ring of pixels held the only nodata and was trimmed.\n";
+                 },
+                 [&] { return load_dem(path); },
+                 [&](int n_incomplete)
+                 {
+                     std::cout << "Group " << group.group_id << ": " << n_incomplete
+                               << " basin(s) reach the side of the DEM; fetching a wider one.\n";
+                 }});
+            const lsdtt::lsdtt_lonlat_box& box = final_dem.box;
             if (!stale_link_message.empty())
             {
                 std::cerr << "FATAL: " << stale_link_message << "\n";
                 return 1;
             }
-            for (const std::size_t i : group.record_indices)
-            {
-                group_of[i] = group.group_id;
-                if (failure.empty()) continue;
-                sizes[i].status = "fetch_failed";
-                sizes[i].detail = failure;
-            }
-            const bool ok = failure.empty();
+            for (const std::size_t i : group.record_indices) group_of[i] = group.group_id;
+            const bool ok = final_dem.ok();
             n_groups_ok += ok ? 1 : 0;
             groups_csv << group.group_id << ',' << path << ',' << lsdtt::dem_source_name(options.source)
                        << ',' << lsdtt::dem_source_name(ok ? fetched.used.source : options.source) << ','
                        << group.record_indices.size() << ',' << box.west << ',' << box.south << ','
                        << box.east << ',' << box.north << ','
                        << lsdtt::approximate_bbox_area_km2(box.west, box.south, box.east, box.north) << ','
-                       << (ok && verify && n_incomplete == 0 ? 1 : 0) << ',' << (verify ? attempt : 0)
+                       << (ok && group_options.verify && final_dem.n_incomplete == 0 ? 1 : 0) << ','
+                       << (group_options.verify ? final_dem.n_fetches : 0)
                        << ",-1,-1," << (ok ? "ok" : "failed") << ','
-                       << one_line(!ok ? failure
-                                       : n_incomplete > 0
-                                             ? std::to_string(n_incomplete) + " incomplete basin(s)"
+                       << one_line(!ok ? final_dem.failure
+                                       : final_dem.n_incomplete > 0
+                                             ? std::to_string(final_dem.n_incomplete) + " incomplete basin(s)"
                                              : std::string()) << '\n';
             if (ok)
             {
@@ -2505,7 +2472,7 @@ int main(int argc, char* argv[])
             else
             {
                 std::cerr << "WARNING: group " << group.group_id << " could not be fetched: "
-                          << failure << "\n";
+                          << final_dem.failure << "\n";
             }
         }
 
