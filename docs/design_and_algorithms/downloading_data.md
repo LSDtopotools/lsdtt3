@@ -74,6 +74,7 @@ is read from the `OT_API_KEY` environment variable or a file named by
 | `ch_swissalti3d` | swissALTI3D | 0.5, 2 | Switzerland and Liechtenstein |
 | `nz_lidar` | LINZ lidar | 1 | New Zealand |
 | `gb_sct_lidar` | Lidar for Scotland | 0.5 or 1 | Parts of Scotland |
+| `gb_eng_lidar` | Environment Agency LIDAR Composite | 1, 2 | England, with gaps |
 | `jp_gsi` | GSI elevation tiles | 1, 5, 10 | Japan |
 
 `lsdtt-fetch-raster -h dem_source` prints the full list, with each source's

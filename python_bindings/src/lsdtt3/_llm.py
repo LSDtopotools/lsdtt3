@@ -163,10 +163,11 @@ H=RasterHierarchy(finest:R,storage='retain_allocated',keep_finest=True,levels=0)
 spectral_analysis(raster:R,...)->SpectralResult; frangi_filter(raster:R,...)->FrangiResult; swath_profile(reference:R,baseline:V,values=R?,half_width_metres=0,bin_width_metres=1000)->SwathProfile
 """,
     "fetch": """@fetch download DEMs (needs network); results are projected in-memory rasters
-fetch_dem(west,south,east,north,source='cop30_aws',target_epsg=0,grid_spacing=30.0,...)->R
-  west,south,east,north are WGS84 decimal degrees (four floats; not a bounds object or a GeoDataFrame). source: 'cop30_aws' (keyless Copernicus 30 m) | 'opentopography' (needs OT_API_KEY) | 'planetary_computer'. target_epsg=0 means the UTM zone of the box centre. grid_spacing is in metres.
+fetch_dem(west,south,east,north,source='cop30_aws',target_epsg=0,grid_spacing=None,...)->R
+  west,south,east,north are WGS84 degrees (four floats, not a bounds object or GeoDataFrame). source: 'cop30_aws' (keyless Copernicus 30 m) | 'cop90_aws' (90 m) | 'opentopography' (needs OT_API_KEY) | 'planetary_computer' | national DEMs, e.g. 'us_3dep'. target_epsg=0 means the UTM zone of the box centre. grid_spacing in metres; None = 30 (cop90_aws 90, national native).
 b=bounds_from_vector(path,layer='')->VectorBounds (path is a vector FILE with polygons or exactly two corner points); b.ok; b.bbox is the tuple (west,south,east,north), so use fetch_dem(*b.bbox)
-fetch_dem_for_outlets(outlets:V,source='cop30_aws',grid_spacing=30.0,...)->OutletFetchResult (.rasters list of R, .groups, .snapped_outlets, .basin_labels)
+fetch_dem_for_outlets(outlets:V,source='cop30_aws',grid_spacing=None,...)->OutletFetchResult (.rasters list of R, .groups, .snapped_outlets, .basin_labels)
+  ! use only groups with .groups.basins_verified.
 utm_epsg_for_point(longitude,latitude)->int; cop30_tiles_for_bbox(west,south,east,north)->list[str]; opentopography_datasets()->list; http_available()->bool
 Oblique frames (a grid aligned with a fault/river/range, feature along +x, so the strip is not padded to its bounding box):
   frame=RotationFrame.from_feature(path,width=0.0,end_buffer=-1.0,grid_spacing=0.0,layer='',source=None) (path: line, two points or polygon FILE; width in m for lines)

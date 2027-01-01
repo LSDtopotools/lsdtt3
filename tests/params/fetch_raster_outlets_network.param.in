@@ -9,8 +9,6 @@ dem_source: cop30_aws
 prefetch_source: cop30_aws
 
 prefetch_initial_radius_km: 1.2
-prefetch_expand_factor: 1.6
-prefetch_max_iters: 3
 
 auto_split_disconnected_basins: true
 split_cluster_gap_km: 100

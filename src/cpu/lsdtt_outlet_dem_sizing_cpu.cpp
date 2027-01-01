@@ -138,6 +138,26 @@ lsdtt_raster_cpu with_edge_nodata_inside(const lsdtt_raster_cpu& dem)
 }
 } // namespace
 
+lsdtt_filled_outlet_routing route_filled_outlet_dem(const lsdtt_raster_cpu& raw, int n_threads)
+{
+    const lsdtt_raster_cpu dem = with_edge_nodata_inside(raw);
+    lsdtt_filled_outlet_routing out;
+    out.pad = (dem.get_meta().n_rows - raw.get_meta().n_rows) / 2;
+
+    // Fill before routing, as the analysis CLIs do.
+    const lsdtt_raster_cpu filled = fill_pits(dem, 0.0001f, n_threads);
+    out.meta = filled.get_meta();
+    out.mask = filled.get_mask_array();
+    lsdtt_flowinfo_options fo;
+    fo.boundary_conditions = "oooo";
+    fo.interior_nodata_is_outlet = true;
+    fo.build_topological_order = true;
+    fo.build_s_vector = true;
+    fo.n_threads = n_threads;
+    out.flow = make_flow_base(filled.get_data_array(), filled.get_mask_array(), filled.get_meta(), fo);
+    return out;
+}
+
 struct lsdtt_outlet_basin_dem::impl
 {
     lsdtt_lonlat_box requested;
@@ -151,24 +171,16 @@ lsdtt_outlet_basin_dem::lsdtt_outlet_basin_dem(const lsdtt_raster_cpu& raw, cons
                                                int n_threads)
     : m(std::make_unique<impl>())
 {
-    const lsdtt_raster_cpu dem = with_edge_nodata_inside(raw);
     m->requested = requested;
-    m->meta = dem.get_meta();
+    m->meta = raw.get_meta();
     if (m->meta.crs_wkt.empty()) throw std::runtime_error("the DEM has no projection");
     m->to_dem = lsdtt_coordinate_transform::from_source_epsg(4326, m->meta.crs_wkt);
     m->to_lonlat = lsdtt_coordinate_transform::from_epsg(m->meta.crs_wkt, 4326);
 
-    // A pit in the raw DEM would cut the basin short, so fill before routing,
-    // as the analysis CLIs do.
-    const lsdtt_raster_cpu filled = fill_pits(dem, 0.0001f, n_threads);
-    m->mask = filled.get_mask_array();
-    lsdtt_flowinfo_options fo;
-    fo.boundary_conditions = "oooo";
-    fo.interior_nodata_is_outlet = true;
-    fo.build_topological_order = true;
-    fo.build_s_vector = true;
-    fo.n_threads = n_threads;
-    m->flow = make_flow_base(filled.get_data_array(), filled.get_mask_array(), filled.get_meta(), fo);
+    lsdtt_filled_outlet_routing routing = route_filled_outlet_dem(raw, n_threads);
+    m->meta = routing.meta;
+    m->mask = std::move(routing.mask);
+    m->flow = std::move(routing.flow);
 }
 
 lsdtt_outlet_basin_dem::~lsdtt_outlet_basin_dem() = default;
@@ -309,6 +321,48 @@ lsdtt_outlet_basin_extent lsdtt_outlet_basin_dem::measure(const lsdtt_sizing_out
     return out;
 }
 
+std::string outlet_dem_size_advice(const std::string& status, lsdtt_outlet_advice_style style)
+{
+    if (style == lsdtt_outlet_advice_style::python)
+    {
+        if (status == "incomplete")
+            return "the basin runs off the widest DEM tried. Check the reported area is in km^2, then raise "
+                   "prefetch_max_iters and verify_max_iters, or prefetch_expand_factor, so the DEM is "
+                   "widened further. For an outlet with no reported area, raise initial_radius_km";
+        if (status == "not_snapped")
+            return "no channel that matches the outlet is near it. Check the coordinates and the reported "
+                   "area (km^2), then raise snap_max_search_radius_metres, or set "
+                   "snapping_method=\"largest_area\"";
+        if (status == "area_mismatch")
+            return "the DEM is kept, but its basin differs in area from the one reported. Check the reported "
+                   "area is in km^2 and the outlet is on the right channel; raise "
+                   "snap_max_search_radius_metres if the channel is further away, or "
+                   "area_mismatch_tolerance if the difference is acceptable";
+        if (status == "invalid_coordinate")
+            return "the coordinates are outside the WGS84 range. Check the geometry and CRS of outlets";
+    }
+    if (status == "incomplete")
+        return "the basin runs off the widest DEM tried. Check the reported area is in km^2, then raise "
+               "prefetch_max_iters and final_verify_max_iters, or prefetch_expand_factor, so the DEM is "
+               "widened further. For an outlet with no reported area, raise prefetch_initial_radius_km";
+    if (status == "not_snapped")
+        return "no channel that matches the outlet is near it. Check the coordinates and the reported area "
+               "(km^2), then raise sample_basin_snap_max_search_radius_metres, or set "
+               "sample_basin_snapping_method: largest_area";
+    if (status == "area_mismatch")
+        return "the DEM is kept, but its basin differs in area from the one reported. Check the reported area is "
+               "in km^2 and the outlet is on the right channel; raise "
+               "sample_basin_snap_max_search_radius_metres if the channel is further away, or "
+               "sample_basin_area_mismatch_tolerance if the difference is acceptable";
+    if (status == "fetch_failed")
+        return "the DEM could not be fetched; the reason is given for each outlet. Run again if it was the "
+               "connection; for a size limit, use a coarser grid_spacing or raise the limit it names";
+    if (status == "invalid_coordinate")
+        return "the coordinates are missing or outside the WGS84 range. Check the columns named in "
+               "sample_points_longitude_column and sample_points_latitude_column";
+    return {};
+}
+
 lsdtt_outlet_dem_size size_dem_for_outlet(const lsdtt_sizing_outlet& p, const lsdtt_outlet_dem_sizing_options& o,
                                           const lsdtt_sizing_dem_source& source)
 {
@@ -379,6 +433,79 @@ lsdtt_outlet_dem_size size_dem_for_outlet(const lsdtt_sizing_outlet& p, const ls
     pad(p.longitude, p.latitude, snap_radius_m(p, o.snapping) + buffer_m, res.box);
     clip_to_globe(res.box);
     return res;
+}
+
+lsdtt_outlet_bounds_record fitted_box_record(int point_id, const lsdtt_sizing_outlet& outlet,
+                                             const lsdtt_outlet_dem_size& size)
+{
+    lsdtt_outlet_bounds_record r;
+    r.point_id = point_id;
+    r.longitude = outlet.longitude;
+    r.latitude = outlet.latitude;
+    r.status = size.usable() ? "ok" : size.status;
+    r.west = size.box.west; r.south = size.box.south;
+    r.east = size.box.east; r.north = size.box.north;
+    return r;
+}
+
+lsdtt_fitted_group_result fetch_fitted_group_dem(
+    const lsdtt_dem_group& group, const std::vector<lsdtt_sizing_outlet>& outlets,
+    std::vector<lsdtt_outlet_dem_size>& sizes, const lsdtt_fitted_group_options& options,
+    const lsdtt_fitted_group_dem& dem)
+{
+    if (options.verify)
+    {
+        check_outlet_dem_sizing_options(options.check);
+        if (options.max_fetches < 1)
+            throw std::invalid_argument("final_verify_max_iters must be >= 1");
+        if (!(options.expand_factor > 1.0))
+            throw std::invalid_argument("final_verify_expand_factor must be > 1");
+    }
+    lsdtt_fitted_group_result res;
+    res.box = {group.west, group.south, group.east, group.north};
+    for (;;)
+    {
+        ++res.n_fetches;
+        res.n_incomplete = 0;
+        std::vector<lsdtt_outlet_basin_extent> found(group.record_indices.size());
+        try
+        {
+            dem.fetch(res.box, res.n_fetches);
+            if (options.verify)
+            {
+                const lsdtt_outlet_basin_dem routed(dem.load(), res.box, options.check.n_threads);
+                for (std::size_t k = 0; k < found.size(); ++k)
+                    found[k] = routed.measure(outlets[group.record_indices[k]], options.check);
+            }
+        }
+        catch (const std::exception& e)
+        {
+            res.failure = *e.what() ? e.what() : "no reason given";
+            for (const std::size_t i : group.record_indices)
+            {
+                sizes[i].status = "fetch_failed";
+                sizes[i].detail = res.failure;
+            }
+            return res;
+        }
+        if (!options.verify) return res;
+
+        bool widened = false;
+        for (std::size_t k = 0; k < found.size(); ++k)
+        {
+            const std::size_t i = group.record_indices[k];
+            sizes[i].basin = found[k];
+            sizes[i].status = found[k].status;
+            sizes[i].detail = found[k].detail;
+            if (!found[k].reaches_a_side()) continue;
+            ++res.n_incomplete;
+            if (res.n_fetches < options.max_fetches)
+                widened = widen_reached_sides(res.box, found[k], outlets[i].longitude, outlets[i].latitude,
+                                              options.expand_factor) || widened;
+        }
+        if (!widened) return res;
+        if (dem.widening) dem.widening(res.n_incomplete);
+    }
 }
 
 } // namespace lsdtt

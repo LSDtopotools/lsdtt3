@@ -515,7 +515,7 @@ are plausible alpine values, and exits 77 (skip) when the source is unreachable.
 
 The `dem_source` catalogue (`us_3dep`, `arctic_arcticdem`, `antarctic_rema`,
 `no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`, `ca_hrdem`, `ch_swissalti3d`,
-`nz_lidar`, `gb_sct_lidar`, `jp_gsi`) shares one fetch path: offline
+`nz_lidar`, `gb_sct_lidar`, `gb_eng_lidar`, `jp_gsi`) shares one fetch path: offline
 pre-flight, size estimate, discovery, then a single warp onto the snapped
 target grid. The offline checks in `unit_raster_fetch` reach every route
 through `src/core/lsdtt_raster_fetch_detail.hpp` with synthetic inputs, so no

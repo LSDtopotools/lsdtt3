@@ -2,14 +2,71 @@
 
 This page is generated from the built Python runtime manifest. Do not edit signatures here.
 
+## `FittedDemResult`
+
+DEMs fitted to the basins of outlet points.
+
+Returned by ``fetch_dem_fitted_to_basins()``; not constructible directly.
+``rasters`` and ``groups`` share order: raster ``i`` is the DEM of
+``groups.iloc[i]``. A group whose DEM could not be fetched is in neither; its
+outlets have the status ``fetch_failed`` in ``outlets``, which has a row for
+every outlet.
+
+Returned by ``fetch_dem_fitted_to_basins()``; not constructible directly.
+
+Attributes
+----------
+groups : pandas.DataFrame
+    One row per DEM: group_id, west, south, east, north (WGS84 box of the DEM), area_km2, outlet_ids, basins_verified (False if a basin runs off the DEM), verification_message.
+outlets : pandas.DataFrame
+    One row per outlet, with the columns of ``<write_fname>_outlet_dem_sizes.csv`` of ``lsdtt-fetch-raster``: outlet_id (its position in the input), longitude, latitude, reported_area_km2, status, status_detail, group_id (missing without a DEM), dem_area_km2, area_ratio (DEM over reported), snapped_longitude, snapped_latitude, snap_distance_m, n_locate_dems, located_grid_spacing_m, and west, south, east, north (the WGS84 box fitted to its basin, also where the DEM of that box could not be fetched).
+rasters : list
+    The DEMs (list of Raster), one per row of ``groups``.
+
+Authors
+-------
+B. Gailleton
+
+### Members
+
+#### `groups`
+
+One row per DEM: group_id, west, south, east, north (WGS84 box of the DEM), area_km2, outlet_ids, basins_verified (False if a basin runs off the DEM), verification_message.
+
+#### `outlets`
+
+One row per outlet, with the columns of ``<write_fname>_outlet_dem_sizes.csv``
+of ``lsdtt-fetch-raster``: outlet_id (its position in the input), longitude,
+latitude, reported_area_km2, status, status_detail, group_id (missing without a
+DEM), dem_area_km2, area_ratio (DEM over reported), snapped_longitude,
+snapped_latitude, snap_distance_m, n_locate_dems, located_grid_spacing_m, and
+west, south, east, north (the WGS84 box fitted to its basin, also where the DEM
+of that box could not be fetched).
+
+status is ``complete``, ``area_mismatch`` (complete, but its area is outside
+``area_mismatch_tolerance``), ``incomplete`` (runs off the DEM),
+``not_snapped``, ``fetch_failed`` or ``invalid_coordinate``.
+
+#### `rasters`
+
+The DEMs (list of Raster), one per row of ``groups``.
+
+---
+
 ## `OutletFetchResult`
 
 In-memory DEM groups fetched around outlet points.
 
-``rasters`` and ``groups`` share order: raster ``i`` is the DEM for group
-``groups.iloc[i]``. ``outlets`` records the initial WGS84 envelopes used to
-build those groups. ``basin_labels`` and ``snapped_outlets`` describe the
-verified selected watersheds and their snapped channel locations.
+``rasters``, ``basin_labels`` and ``groups`` share order: raster ``i`` is the
+DEM for group ``groups.iloc[i]``. ``outlets`` records the initial WGS84
+envelopes used to build those groups. ``basin_labels`` and ``snapped_outlets``
+describe the verified watersheds and their snapped channel locations.
+
+A group that failed the basin check keeps its place. Its DEM is the last one
+fetched, not masked; do not use it for the basins. Its label raster is all
+nodata, it has no rows in ``snapped_outlets``, and its row of ``groups`` has
+``basins_verified`` False and the reason in ``verification_message``:
+``result.groups[~result.groups.basins_verified]`` lists such groups.
 
 Returned by ``fetch_dem_for_outlets()``; not constructible directly.
 
@@ -17,12 +74,12 @@ Attributes
 ----------
 basin_labels : list
 groups : pandas.DataFrame
-    One row per DEM: group_id, west, south, east, north (WGS84), area_km2, outlet_ids, basins_verified, verification_message.
+    One row per DEM: group_id, west, south, east, north (WGS84 box of the DEM returned), area_km2, outlet_ids, basins_verified (False for a group that failed the basin check), verification_message.
 outlets : pandas.DataFrame
     Initial outlet envelopes: outlet_id, longitude, latitude, status, iterations, west, south, east, north, message.
 rasters : list
 snapped_outlets : pandas.DataFrame
-    Snapped outlets: group_id, outlet_id, row, col, x, y (pixel centre in the group raster's CRS).
+    Snapped outlets: group_id, outlet_id, row, col, x, y (pixel centre in the group raster's CRS). None for a group that failed the basin check.
 
 Authors
 -------
@@ -36,7 +93,7 @@ B. Gailleton
 
 #### `groups`
 
-One row per DEM: group_id, west, south, east, north (WGS84), area_km2, outlet_ids, basins_verified, verification_message.
+One row per DEM: group_id, west, south, east, north (WGS84 box of the DEM returned), area_km2, outlet_ids, basins_verified (False for a group that failed the basin check), verification_message.
 
 #### `outlets`
 
@@ -48,7 +105,7 @@ Initial outlet envelopes: outlet_id, longitude, latitude, status, iterations, we
 
 #### `snapped_outlets`
 
-Snapped outlets: group_id, outlet_id, row, col, x, y (pixel centre in the group raster's CRS).
+Snapped outlets: group_id, outlet_id, row, col, x, y (pixel centre in the group raster's CRS). None for a group that failed the basin check.
 
 ---
 
@@ -617,17 +674,26 @@ source) stores the sea as exactly 0 m, not as nodata, so mask it before
 flow routing: ``dem = mask_to_nodata(dem, 0.0)``. Cells outside the source
 footprint are nodata.
 
-Besides the global 30 m sources there are keyless national and polar
+Besides the global 30 m sources there is ``cop90_aws``, the keyless 90 m
+Copernicus GLO-90, for large areas. There are also keyless national and polar
 high-resolution DEMs (``us_3dep``, ``arctic_arcticdem``,
 ``antarctic_rema``, ``no_dtm``, ``nl_ahn``, ``es_mdt``, ``pl_nmt``,
-``ca_hrdem``, ``ch_swissalti3d``, ``nz_lidar``, ``gb_sct_lidar``,
-``jp_gsi``) and Google's near-global 15 m GEM-15 (``gem15``, a terrain
+``ca_hrdem``, ``ch_swissalti3d``, ``nz_lidar``, ``gb_eng_lidar`` (England,
+1 or 2 m), ``gb_sct_lidar``, ``jp_gsi``) and Google's near-global 15 m GEM-15 (``gem15``, a terrain
 model by default; its water bodies and salt pans are nodata, which
 ``run_fetched_nodata_fill`` fills); ``dem_sources()`` lists each one's resolutions, surface models
 (DSM or DTM), vertical datum, coverage and attribution. Warnings from the
 fetch (partial coverage, overviews read, a LERC-compressed source this GDAL
 cannot read, older Scottish collections covering the area) are issued as
 ``UserWarning``.
+
+Only a tile that the server says does not exist (HTTP 404) counts as an area
+without data, as Copernicus tiles over open ocean do. Any other error on a
+tile raises ``RuntimeError`` and nothing is returned, as does a file that the
+source's catalogue lists but that is gone, and an area with no tile at all. A
+Copernicus box (``cop30_aws``, ``cop90_aws`` or ``planetary_computer``) that
+crosses 50, 60, 70, 80 or 85 degrees latitude, where the tiles' longitude
+spacing changes, is read on each native grid and resampled once.
 
 Or, with ``frame`` (a ``RotationFrame``) or ``fetch_from_linear_feature``,
 fetch a strip along a fault, river or range warped straight from the source
@@ -645,17 +711,20 @@ west, south, east, north : float, optional
     Required unless ``frame`` or ``fetch_from_linear_feature`` gives the
     area; refused with them.
 source : str, optional
-    ``cop30_aws`` (default) is a keyless global 30 m Copernicus DEM.
+    ``cop30_aws`` (default) is a keyless global 30 m Copernicus DEM, and
+    ``cop90_aws`` its 90 m version, which reads far less data for a large area.
     OpenTopography reads its key only from the ``OT_API_KEY`` or
     ``OT_API_KEY_FILE`` environment variables (never pass a key as an
     argument). ``planetary_computer`` is keyless. The national and polar
-    sources are listed by ``dem_sources()``.
+    sources, for example ``gb_eng_lidar`` (England, 1 or 2 m), are listed by
+    ``dem_sources()``.
 target_epsg : int, optional
     Output EPSG code. Zero selects the UTM zone of the bounding-box centre.
 grid_spacing : float or None, optional
     Output cell size in target CRS units (m for UTM). None (default) uses
     the frame's cell size with ``frame``, the source's native resolution
-    (``source_resolution_metres`` if set) for a national or polar source,
+    (``source_resolution_metres`` if set) for ``cop90_aws`` (90) and for a
+    national or polar source (that of the ``source_collection_choice`` named),
     and 30 otherwise. Output cells are always square.
 resampling : str, optional
     GDAL warp resampling method (``"cubic"`` default, ``"bilinear"``,
@@ -716,6 +785,9 @@ source_collection_choice : str, optional
     with tiles in the area (a warning names older ones that also cover it);
     a collection label (``phase-1`` ... ``phase-6``,
     ``national-lidar-programme``) uses that one. Collections are never mixed.
+    Each has its own cell size: 1 m for ``phase-1`` and ``phase-2``, 0.5 m for
+    the others. The default ``grid_spacing`` is that of the collection named,
+    and 0.5 for ``latest``. A warning says when it is finer than the survey.
 max_output_pixels : int, optional
     Largest output grid (cells) allowed, checked before any download; for
     the WCS sources the native cells requested are counted too.
@@ -723,7 +795,10 @@ max_download_megabytes : float, optional
     Largest download allowed (MB): an estimate checked before the fetch,
     and a running count that stops the transfer where lsdtt3 does the HTTP.
 max_tiles : int, optional
-    Largest number of tiles, source files or service requests allowed.
+    Largest number of tiles, source files or service requests allowed
+    (default 256). It also limits ``planetary_computer``, whose search is
+    followed to its last page: more items than this raise ``RuntimeError``.
+    ``cop30_aws``, ``cop90_aws`` and ``opentopography`` do not use it.
 request_delay_milliseconds : int, optional
     Pause between requests to tile services (ms).
 run_fetched_nodata_fill : bool, optional
@@ -772,10 +847,16 @@ Returns
 -------
 Raster
     A projected raster of elevation (m): UTM (or ``target_epsg``), or the
-    oblique frame. Network, GDAL, and invalid-request failures (including
-    an area outside the source's coverage or over a size limit) raise
-    ``RuntimeError``; an inconsistent combination of arguments raises
-    ``ValueError``.
+    oblique frame.
+
+Raises
+------
+RuntimeError
+    Network, GDAL and invalid-request failures: an area outside the source's
+    coverage or over a size limit, or a tile that could not be read for any
+    reason but HTTP 404.
+ValueError
+    An unknown source, or an inconsistent combination of arguments.
 
 Authors
 -------
@@ -791,30 +872,149 @@ def fetch_dem(west: float = 'nan', south: float = 'nan', east: float = 'nan', no
 
 ---
 
+## `fetch_dem_fitted_to_basins`
+
+Fetch DEMs that fit the basins of outlets with a known drainage area.
+
+The ``outlet_box_choice: reported_area`` mode of ``lsdtt-fetch-raster``, through
+the same C++ routines. The reported area of an outlet sets a first box. The
+basin is delineated on a coarse DEM of it, each side the basin reaches is moved
+out and that DEM fetched again, and the box is then cropped to the basin. Basins
+share a DEM where that costs no extra area. Each basin is checked once more on
+its final DEM, which is widened if the basin reaches a side.
+
+Use ``fetch_dem_for_outlets`` when no drainage areas are known.
+
+Outlets without a complete basin are reported by one ``UserWarning`` per kind
+of problem, naming the outlets and the arguments to change; the others go on.
+
+Parameters
+----------
+outlets : geopandas.GeoDataFrame
+    Point geometries of the outlets, in any declared CRS.
+reported_area_column : str, optional
+    Column with each outlet's drainage area (km^2). A missing value, or one
+    that is not > 0, means unknown.
+source : {"cop30_aws", "cop90_aws", "opentopography", "planetary_computer"}, optional
+    Source of the final DEMs. National and polar sources are refused, as in
+    ``fetch_dem_for_outlets``.
+target_epsg : int, optional
+    Output EPSG code; 0 selects UTM from the centre of each DEM.
+grid_spacing : float or None, optional
+    Cell size of the final DEMs in target CRS units (m for UTM). None uses 90
+    for ``cop90_aws`` and 30 for the other sources.
+prefetch_source : str, optional
+    Source of the DEMs that locate the basins; the same choices as ``source``.
+snapping_method : {"reported_area", "expanding_square", "downstream", "largest_area", "none"}, optional
+    How an outlet is moved to a channel (``sample_basin_snapping_method``).
+    ``"reported_area"`` takes the nearest channel cell whose drainage area
+    matches the reported one.
+snap_max_search_radius_metres : float, optional
+    Largest snap distance (``sample_basin_snap_max_search_radius_metres``).
+area_mismatch_tolerance : float, optional
+    Largest ratio (> 1), either way, of the basin's area to the reported one
+    (``sample_basin_area_mismatch_tolerance``).
+outlet_box_area_factor : float, optional
+    Half-width of the first box as a multiple of the square root of the
+    reported area.
+outlet_box_min_half_width_km : float, optional
+    Smallest half-width (km) of the first box.
+initial_radius_km : float, optional
+    Half-width (km) of the first box of an outlet with no reported area
+    (``prefetch_initial_radius_km``).
+outlet_coarse_locate_min_area_km2 : float, optional
+    Basins with a larger reported area are located on a coarser grid first; 0
+    never does so.
+outlet_coarse_locate_grid_spacing : float, optional
+    Cell size (m) of that coarser grid. The other basins are located on 90 m,
+    or on ``grid_spacing`` if that is larger.
+prefetch_expand_factor : float, optional
+    Factor (> 1) by which a side the basin reaches moves away from the outlet
+    while the basin is located.
+prefetch_max_iters : int, optional
+    Largest number of DEMs per outlet and grid to locate its basin.
+prefetch_edge_buffer_pixels : int, optional
+    A basin this close (pixels) to a side reaches it, while it is located.
+max_final_dem_area_km2 : float, optional
+    Largest DEM (km^2) that basins are put together on. A single larger basin
+    still gets its DEM.
+max_basins_per_dem : int, optional
+    Largest number of outlets per DEM; 0 means no limit.
+edge_buffer_pixels : int, optional
+    As ``prefetch_edge_buffer_pixels``, on the final DEM
+    (``final_basin_edge_buffer_pixels``).
+verify_expand_factor, verify_max_iters : float, int, optional
+    As ``prefetch_expand_factor`` and ``prefetch_max_iters``, for the final DEM
+    of each group (``final_verify_expand_factor``, ``final_verify_max_iters``).
+cache_dir : str, optional
+    Persistent download cache directory; empty means none.
+resampling : str, optional
+    GDAL warp resampling method.
+nodata_value : float, optional
+    Nodata value of the output DEMs.
+max_output_pixels, max_download_megabytes, max_tiles, request_delay_milliseconds
+    Size limits and request pacing of each fetch, as in ``fetch_dem``.
+
+Returns
+-------
+FittedDemResult
+    The DEMs (``rasters``), one row per DEM (``groups``) and one row per outlet
+    (``outlets``).
+
+Raises
+------
+RuntimeError
+    No DEM was fetched for any outlet (the message gives the reasons), or a
+    download link has moved.
+ValueError
+    An unknown or a national or polar source, a missing column, or an invalid
+    option. These are checked before anything is fetched.
+
+Authors
+-------
+B. Gailleton
+
+```python
+def fetch_dem_fitted_to_basins(outlets: object, reported_area_column: str = 'reported_area_km2', source: str = 'cop30_aws', target_epsg: int = 0, grid_spacing: float | None = None, prefetch_source: str = 'cop90_aws', snapping_method: str = 'reported_area', snap_max_search_radius_metres: float = 300.0, area_mismatch_tolerance: float = 1.25, outlet_box_area_factor: float = 1.5, outlet_box_min_half_width_km: float = 10.0, initial_radius_km: float = 100.0, outlet_coarse_locate_min_area_km2: float = 200.0, outlet_coarse_locate_grid_spacing: float = 450.0, prefetch_expand_factor: float = 1.8, prefetch_max_iters: int = 6, prefetch_edge_buffer_pixels: int = 3, max_final_dem_area_km2: float = 2500.0, max_basins_per_dem: int = 0, edge_buffer_pixels: int = 3, verify_expand_factor: float = 1.25, verify_max_iters: int = 3, cache_dir: str = '', resampling: str = 'cubic', nodata_value: float = -9999.0, max_output_pixels: int = 250000000, max_download_megabytes: float = 2048.0, max_tiles: int = 256, request_delay_milliseconds: int = 200) -> lsdtt3.FittedDemResult
+```
+
+---
+
 ## `fetch_dem_for_outlets`
 
 Fetch one or more in-memory DEMs around WGS84 outlet points.
 
-The initial radius around each point is converted to WGS84 bounds, nearby
-outlets are grouped, and large groups are split before each group is fetched.
-The input GeoDataFrame is reprojected to WGS84 internally. Each group is
-verified with D8 basin delineation, expanded if a basin reaches an edge or
-nodata, and optionally refetched to its tight basin envelope.
+Each outlet gets one box reaching ``initial_radius_km`` from it. Nearby outlets
+are grouped, large groups are split, and one DEM is fetched per group. The
+input GeoDataFrame is reprojected to WGS84 internally.
+
+The basins of each group are then delineated on its DEM (D8). If one comes too
+close to the edge or to nodata, or an outlet finds no channel, the box is
+widened by ``verify_expand_factor`` and fetched again, up to
+``verify_max_iters`` fetches: nothing else widens it, so choose
+``initial_radius_km`` to hold the largest basin. A group that passes is
+fetched once more on the tight box of its basins (``tight_bbox_refetch``).
+
+A group that still fails is reported by a ``UserWarning`` that names the
+outlets, the reason and the arguments to change, and the other groups go on.
+Its DEM stays in ``rasters``, so that the order matches ``groups``, but do not
+use it for these basins: see ``OutletFetchResult``.
 
 Parameters
 ----------
 outlets : geopandas.GeoDataFrame
     Point geometries defining outlet locations, in any declared CRS.
-source : {"cop30_aws", "opentopography", "planetary_computer"}, optional
+source : {"cop30_aws", "cop90_aws", "opentopography", "planetary_computer"}, optional
     DEM source, as in ``fetch_dem``. The national and polar sources are
     refused here, as in ``lsdtt-fetch-raster`` outlets mode: find the groups
     with ``cop30_aws``, then ``fetch_dem`` each group's area.
 target_epsg : int, optional
     Output EPSG code; 0 selects UTM from each group's centre.
-grid_spacing : float, optional
-    Output cell size in target CRS units (m for UTM).
+grid_spacing : float or None, optional
+    Output cell size in target CRS units (m for UTM). None (default) uses 90
+    for ``cop90_aws`` and 30 for the other sources, as ``fetch_dem`` does.
 initial_radius_km : float, optional
-    Initial half-width (km) of the box around each outlet before grouping.
+    Half-width (km) of the box around each outlet before grouping.
 auto_split_disconnected_basins : bool, optional
     Split groups whose outlets form separate clusters.
 split_cluster_gap_km : float, optional
@@ -841,11 +1041,14 @@ edge_buffer_pixels, nodata_buffer_pixels : int, optional
 tight_bbox_buffer_pixels : int, optional
     Margin (pixels) added around the verified basins for the tight refetch.
 verify_expand_factor : float, optional
-    Factor (> 1) by which an extent grows when a basin reaches its edge.
+    Factor (> 1) by which the box grows about its centre after a failed check.
 verify_max_iters : int, optional
-    Largest number of fetch-and-verify attempts per group.
+    Largest number of fetches per group for the check; the tight refetch is
+    one more.
 tight_bbox_refetch : bool, optional
-    Refetch a smaller final DEM around the verified basin footprint.
+    Refetch a smaller final DEM around the verified basin footprint. If that
+    DEM fails the check, its box is widened while fetches remain, and then the
+    box that passed is fetched again.
 min_search_radius_pixels : int, optional
     Smallest expanding-square snap radius (pixels).
 max_search_radius_pixels : int, optional
@@ -853,7 +1056,8 @@ max_search_radius_pixels : int, optional
     ``"expanding_square"``, and the half-width of the square searched for
     ``"largest_area"``.
 mask_outside_basins : bool, optional
-    Set cells outside the selected basin union to nodata in returned DEMs.
+    Set cells outside the selected basin union to nodata in returned DEMs. The
+    DEM of a group that failed the check is not masked.
 max_output_pixels, max_download_megabytes, max_tiles, request_delay_milliseconds
     Size limits and request pacing for each group's fetch, as in
     ``fetch_dem``.
@@ -862,6 +1066,16 @@ Returns
 -------
 OutletFetchResult
     Grouped raster collection and copied outlet/group diagnostic tables.
+    ``groups.basins_verified`` is False for a group that failed the check.
+
+Raises
+------
+RuntimeError
+    Every group failed the basin check (the message says what to change), or
+    a fetch failed or is over a size limit, for any group.
+ValueError
+    An unknown source or a national or polar one, or an invalid option. These
+    are checked before anything is fetched.
 
 Authors
 -------
@@ -869,7 +1083,7 @@ B. Gailleton
 S. M. Mudd
 
 ```python
-def fetch_dem_for_outlets(outlets: object, source: str = 'cop30_aws', target_epsg: int = 0, grid_spacing: float = 30.0, initial_radius_km: float = 100.0, auto_split_disconnected_basins: bool = True, split_cluster_gap_km: float = 25.0, max_final_dem_area_km2: float = 2500.0, split_overlap_km: float = 2.0, max_basins_per_dem: int = 0, cache_dir: str = '', resampling: str = 'cubic', nodata_value: float = -9999.0, snapping_method: str = 'downstream', contributing_pixels_threshold: int = 1000, edge_buffer_pixels: int = 3, nodata_buffer_pixels: int = 1, tight_bbox_buffer_pixels: int = 3, verify_expand_factor: float = 1.25, verify_max_iters: int = 3, tight_bbox_refetch: bool = True, min_search_radius_pixels: int = 0, max_search_radius_pixels: int = 25, mask_outside_basins: bool = False, max_output_pixels: int = 250000000, max_download_megabytes: float = 2048.0, max_tiles: int = 256, request_delay_milliseconds: int = 200) -> lsdtt3.OutletFetchResult
+def fetch_dem_for_outlets(outlets: object, source: str = 'cop30_aws', target_epsg: int = 0, grid_spacing: float | None = None, initial_radius_km: float = 100.0, auto_split_disconnected_basins: bool = True, split_cluster_gap_km: float = 25.0, max_final_dem_area_km2: float = 2500.0, split_overlap_km: float = 2.0, max_basins_per_dem: int = 0, cache_dir: str = '', resampling: str = 'cubic', nodata_value: float = -9999.0, snapping_method: str = 'downstream', contributing_pixels_threshold: int = 1000, edge_buffer_pixels: int = 3, nodata_buffer_pixels: int = 1, tight_bbox_buffer_pixels: int = 3, verify_expand_factor: float = 1.25, verify_max_iters: int = 3, tight_bbox_refetch: bool = True, min_search_radius_pixels: int = 0, max_search_radius_pixels: int = 25, mask_outside_basins: bool = False, max_output_pixels: int = 250000000, max_download_megabytes: float = 2048.0, max_tiles: int = 256, request_delay_milliseconds: int = 200) -> lsdtt3.OutletFetchResult
 ```
 
 ---

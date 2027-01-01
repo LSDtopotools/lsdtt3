@@ -123,15 +123,16 @@ int main(int argc, char* argv[])
     int_default_map["output_epsg"] = 0;
     help_map["output_epsg"] = {"int","0",
         "EPSG code of the output layer. 0 (default) = the WGS 84 UTM zone of the box centre.",
-        "Must be a projected CRS in metres for lsdtt-lithology-erodibility; Web Mercator "
-        "(EPSG:3857, the tiles' own) is refused by lsdtt because it distorts distances.",
+        "Must be a projected CRS in metres; anything else is refused. Web Mercator "
+        "(EPSG:3857, the tiles' own) is refused too because it distorts distances.",
         "Macrostrat", "param", ""};
 
     string_default_map["macrostrat_tile_dir"] = "";
     help_map["macrostrat_tile_dir"] = {"string","",
         "Read the tiles from a local directory instead of downloading them.",
         "Tiles must be at <dir>/{z}/{x}/{y}.mvt (or .pbf), e.g. a previously downloaded set. "
-        "Combine with lookup_map_units: false to work entirely offline.",
+        "Every tile the box needs must be there, or the run stops; an empty file stands for a tile "
+        "with no map units. Combine with lookup_map_units: false to work entirely offline.",
         "Macrostrat", "param", ""};
 
     lsdtt::declare_http_request_parameters(int_default_map, help_map);
@@ -236,8 +237,8 @@ int main(int argc, char* argv[])
         const lsdtt::lsdtt_macrostrat_fetch_result r = lsdtt::fetch_macrostrat_units(o);
         for (const auto& n : r.notes) std::cout << "  " << n << "\n";
         for (const auto& w : r.warnings) std::cerr << "WARNING: " << w << "\n";
-        std::cout << "\nRead " << r.n_tiles - r.n_tiles_missing << " of " << r.n_tiles
-                  << " tiles: " << r.n_features << " polygons of " << r.n_map_units
+        std::cout << "\nRead " << r.n_tiles << " tiles (" << r.n_tiles_empty
+                  << " empty): " << r.n_features << " polygons of " << r.n_map_units
                   << " map units from " << r.sources.size() << " source map(s)\n"
                   << "Wrote " << o.out_path << " (EPSG:" << r.epsg << ")\n";
 

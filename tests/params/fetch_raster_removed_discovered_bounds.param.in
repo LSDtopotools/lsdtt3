@@ -1,0 +1,7 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: fetch_removed_discovered_bounds
+
+# Removed: these asked for an output that was never written, so the run stops.
+write_discovered_bounds: true
+write_discovered_basin_polygons: true

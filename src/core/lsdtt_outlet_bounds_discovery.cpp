@@ -350,29 +350,19 @@ discover_outlet_bounds(const std::vector<lsdtt_outlet_point_wgs84>& points,
             continue;
         }
 
-        double radius = options.initial_radius_km;
+        // One box per outlet. Whether the basin fits it is checked on the
+        // fetched DEM (lsdtt_outlet_basin_verification_cpu).
+        bbox_from_radius_km(p.longitude, p.latitude, options.initial_radius_km,
+                            rec.west, rec.south, rec.east, rec.north);
+        rec.status = "ok";
+        rec.message = "radius-based first guess (E1)";
         rec.iterations = 1;
-        for (int it = 0; it < options.max_iters; ++it)
-        {
-            bbox_from_radius_km(p.longitude, p.latitude, radius,
-                                rec.west, rec.south, rec.east, rec.north);
 
-            // E1 placeholder acceptance: full basin-completeness checks arrive
-            // in E2+ when DEM delineation is wired into this loop.
-            rec.status = "ok";
-            rec.message = "radius-based first guess (E1)";
-            rec.iterations = it + 1;
-            break;
-        }
-
-        if (rec.status == "ok")
-        {
-            ++n_ok;
-            merged_w = std::min(merged_w, rec.west);
-            merged_s = std::min(merged_s, rec.south);
-            merged_e = std::max(merged_e, rec.east);
-            merged_n = std::max(merged_n, rec.north);
-        }
+        ++n_ok;
+        merged_w = std::min(merged_w, rec.west);
+        merged_s = std::min(merged_s, rec.south);
+        merged_e = std::max(merged_e, rec.east);
+        merged_n = std::max(merged_n, rec.north);
         result.records.push_back(rec);
     }
 
@@ -391,6 +381,11 @@ discover_outlet_bounds(const std::vector<lsdtt_outlet_point_wgs84>& points,
     result.message = "discovered first-guess bounds for " + std::to_string(n_ok) +
                      " outlet point(s)";
     return result;
+}
+
+bool coarse_prefetch_is_output(bool nested_enabled, const std::string& nested_stop_level)
+{
+    return nested_enabled && to_lower_copy(nested_stop_level) == "coarse";
 }
 
 bool write_outlet_bounds_status_csv(

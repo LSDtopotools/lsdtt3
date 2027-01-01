@@ -288,7 +288,7 @@ def main() -> int:
     assert "crn_uniform_raster(R,value)->R" in cosmo
     assert "crn_uniform_raster(R,value=1)" not in cosmo
     fetch = lsdtt3.helper_for_llm("fetch")
-    assert "fetch_dem(west,south,east,north,source='cop30_aws',target_epsg=0,grid_spacing=30.0" in fetch
+    assert "fetch_dem(west,south,east,north,source='cop30_aws',target_epsg=0,grid_spacing=None" in fetch
     assert "bounds_from_vector(path,layer='')" in fetch and "fetch_dem(*b.bbox)" in fetch
     assert "utm_epsg_for_point(longitude,latitude)" in fetch
     assert "dataset='cop30'" not in fetch and "bounds|V" not in fetch

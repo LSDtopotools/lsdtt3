@@ -15,6 +15,9 @@
 //   * a fetch from the synthetic tile fixture (tests/data/macrostrat_tiles):
 //     units outside the box dropped, reprojection to the local UTM zone, areas
 //     against the source polygon projected independently, the vocabulary;
+//   * every tile must be read: an absent, failed or corrupt tile stops the run
+//     and writes nothing; an empty tile (no map units there) does not. From
+//     files, and as downloads from GDAL's in-memory HTTP stand-in;
 //   * graceful degradation: an unreachable API is a warning, not a failure;
 //     too many tiles and no readable tile are failures.
 //
@@ -255,7 +258,7 @@ void test_fetch(const std::string& tile_dir, const std::string& work)
     check("fixture fetch runs", err.empty(), err);
     if (!err.empty()) return;
 
-    check("one tile read", r.n_tiles == 1 && r.n_tiles_missing == 0);
+    check("one tile read", r.n_tiles == 1 && r.n_tiles_empty == 0);
     check("three units inside the box (limestone outside dropped)",
           r.n_features == 3 && r.n_map_units == 3,
           std::to_string(r.n_features) + " features");
@@ -355,6 +358,95 @@ void test_fetch(const std::string& tile_dir, const std::string& work)
     }
 }
 
+// Two tiles, 540/364 (the fixture) and its western neighbour 539/364. The unit
+// polygons lie in 540/364, so the features do not depend on the neighbour.
+void test_every_tile_read(const std::string& tile_dir, const std::string& work)
+{
+    namespace fs = std::filesystem;
+    const std::string fixture = tile_dir + "/10/540/364.pbf";
+    const std::string dir = work + "/two_tiles";
+    fs::remove_all(dir);
+    fs::create_directories(dir + "/10/540");
+    fs::create_directories(dir + "/10/539");
+    fs::copy_file(fixture, dir + "/10/540/364.pbf");
+    const std::string west_tile = dir + "/10/539/364.mvt";
+    const std::string out = work + "/two_tiles.fgb";
+    const auto two = [&]() {
+        auto o = fixture_options(dir, out);
+        o.west = 9.80;
+        return o;
+    };
+    const auto put = [](const std::string& path, const std::string& content) {
+        VSILFILE* f = VSIFOpenL(path.c_str(), "wb");
+        if (!content.empty()) VSIFWriteL(content.data(), 1, content.size(), f);
+        VSIFCloseL(f);
+    };
+    lsdtt::lsdtt_macrostrat_fetch_result r;
+    const auto run = [&](const lsdtt::lsdtt_macrostrat_fetch_options& o) {
+        fs::remove(out);
+        r = {};
+        return thrown_message([&] { r = lsdtt::fetch_macrostrat_units(o); });
+    };
+
+    std::string e = run(two());
+    check("files: an absent tile stops the run, is named, and nothing is written",
+          contains(e, "10/539/364") && !contains(e, "10/540/364") && contains(e, "macrostrat_tile_dir") &&
+              !fs::exists(out), e);
+    put(west_tile, "<html>not a tile</html>");
+    e = run(two());
+    check("files: a corrupt tile stops the run",
+          contains(e, "10/539/364") && contains(e, "MVT") && !fs::exists(out), e);
+    put(west_tile, "");
+    e = run(two());
+    check("files: an empty tile is read, counted and named in a warning",
+          e.empty() && r.n_tiles == 2 && r.n_tiles_empty == 1 && r.n_features == 3 &&
+              r.warnings.size() == 1 && contains(r.warnings.front(), "10/539/364"), e);
+
+    if (!lsdtt::http_fetch_available())
+    {
+        std::cout << "SKIP  downloaded tiles (this GDAL has no HTTP support)\n";
+        return;
+    }
+    // GDAL answers a /vsimem/ URL from memory: 404 for an absent file.
+    CPLSetConfigOption("CPL_CURL_ENABLE_VSIMEM", "YES");
+    const std::string server = "/vsimem/tile_server";
+    check("downloads: the fixture is on the stand-in server",
+          CPLCopyFile((server + "/10/540/364.mvt").c_str(), fixture.c_str()) == 0);
+    auto o = two();
+    o.tile_dir.clear();
+    o.http.max_retry = 0;
+    o.tile_url_template = server + "/{z}/{x}/{y}.mvt";
+
+    // The failure comes after a good tile: the neighbour is to the east. (An
+    // empty reply needs a real server: test_link_health.cpp.)
+    auto east = o;
+    east.west = 10.00;
+    east.east = 10.30;
+    e = run(east);
+    check("downloads: a tile that fails stops the run, is named, and nothing is written",
+          contains(e, "10/541/364") && contains(e, "Run again") && !fs::exists(out), e);
+    put(server + "/10/541/364.mvt", "<html>busy</html>");
+    e = run(east);
+    check("downloads: a reply that is not a tile stops the run",
+          contains(e, "10/541/364") && contains(e, "not a vector tile") && !fs::exists(out), e);
+
+    CPLSetConfigOption("CPL_CURL_ENABLE_VSIMEM", nullptr);
+}
+
+// Areas are reported in the output CRS, so it must be projected, in metres.
+void test_output_crs(const std::string& tile_dir, const std::string& work)
+{
+    auto o = fixture_options(tile_dir, work + "/unused_crs.fgb");
+    for (const int epsg : {4326, 2263})   // degrees; US survey feet
+    {
+        o.target_epsg = epsg;
+        const std::string e = thrown_message([&] { (void)lsdtt::fetch_macrostrat_units(o); });
+        check("output EPSG:" + std::to_string(epsg) + " refused",
+              contains(e, "output_epsg") && contains(e, "not a projected CRS in metres") &&
+                  !std::filesystem::exists(o.out_path), e);
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -378,6 +470,8 @@ int main(int argc, char* argv[])
         return g_n_failed == 0 ? 77 : 1;
     }
     test_fetch(tile_dir, work);
+    test_every_tile_read(tile_dir, work);
+    test_output_crs(tile_dir, work);
 
     std::cout << "\n" << g_n_checks - g_n_failed << " / " << g_n_checks << " passed\n"
               << "RESULT: " << (g_n_failed == 0 ? "PASS" : "FAIL") << "\n";

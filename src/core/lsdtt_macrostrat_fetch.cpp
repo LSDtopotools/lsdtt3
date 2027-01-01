@@ -258,12 +258,28 @@ void pause(int ms)
 }
 
 bool get_with_delay(const std::string& url, const lsdtt_macrostrat_fetch_options& o,
-                    std::string& body, std::string& error, std::size_t* n_bytes = nullptr)
+                    std::string& body, std::string& error, std::size_t* n_bytes = nullptr,
+                    bool* empty_reply = nullptr)
 {
-    const bool ok = http_request_body(url, "", o.http, body, error);
+    const bool ok = http_request_body(url, "", o.http, body, error, empty_reply);
     if (ok && n_bytes) *n_bytes += body.size();
     pause(o.request_delay_milliseconds);
     return ok;
+}
+
+std::string tile_name(const lsdtt_slippy_tile& t)
+{
+    return std::to_string(t.z) + "/" + std::to_string(t.x) + "/" + std::to_string(t.y);
+}
+
+// "a, b, c and 7 more": at most 10 names.
+std::string name_list(const std::vector<std::string>& names)
+{
+    constexpr std::size_t k_max_named = 10;
+    const std::size_t n = std::min(names.size(), k_max_named);
+    std::string out = join(std::vector<std::string>(names.begin(), names.begin() + static_cast<std::ptrdiff_t>(n)), ", ");
+    if (names.size() > n) out += " and " + std::to_string(names.size() - n) + " more";
+    return out;
 }
 
 // The failure text after a link diagnosis: the stale or offline message with
@@ -301,6 +317,19 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
                                  "reading Macrostrat tiles needs");
     res.n_tiles = tiles.size();
 
+    // The output CRS, checked before anything is downloaded: areas are in it.
+    res.epsg = o.target_epsg > 0
+                   ? o.target_epsg
+                   : utm_epsg_for(0.5 * (o.west + o.east), 0.5 * (o.south + o.north));
+    OGRSpatialReference out_srs;
+    if (out_srs.importFromEPSG(res.epsg) != OGRERR_NONE)
+        throw std::runtime_error("output_epsg: unknown EPSG:" + std::to_string(res.epsg));
+    if (!out_srs.IsProjected() || std::abs(out_srs.GetLinearUnits() - 1.0) > 1.0e-9)
+        throw std::runtime_error("output_epsg: EPSG:" + std::to_string(res.epsg) +
+                                 " is not a projected CRS in metres, so areas and distances in it "
+                                 "would be wrong; use 0 (local UTM) or another metric CRS");
+    out_srs.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
+
     // The box in EPSG:3857, to drop features that lie wholly outside it.
     OGRSpatialReference wgs84, merc;
     wgs84.importFromEPSG(4326);
@@ -315,8 +344,18 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
     box.MinX = bx[0]; box.MaxX = bx[1]; box.MinY = by[0]; box.MaxY = by[1];
 
     std::vector<unit_feature> features;
+    std::size_t n_read = 0;
+    std::vector<std::string> empty_tiles, failed_tiles;
+    std::string first_error;
+    const auto fail = [&](const lsdtt_slippy_tile& t, const std::string& why)
+    {
+        if (failed_tiles.empty()) first_error = "tile " + tile_name(t) + ": " + why;
+        failed_tiles.push_back(tile_name(t));
+    };
     for (const auto& t : tiles)
     {
+        // One failed download is enough to stop; every absent file is listed.
+        if (o.tile_dir.empty() && !failed_tiles.empty()) break;
         std::string path;
         std::string mem;
         if (!o.tile_dir.empty())
@@ -327,22 +366,42 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
                                       std::to_string(t.x) + "/" + std::to_string(t.y) + ext;
                 if (std::filesystem::exists(p)) { path = p; break; }
             }
-            if (path.empty()) { ++res.n_tiles_missing; continue; }
+            if (path.empty())
+            {
+                fail(t, "no " + tile_name(t) + ".mvt or .pbf in " + o.tile_dir);
+                continue;
+            }
+            std::error_code ec;
+            if (std::filesystem::file_size(path, ec) == 0 && !ec)
+            {
+                ++n_read;
+                empty_tiles.push_back(tile_name(t));
+                continue;
+            }
         }
         else
         {
             std::string body, error;
-            if (!get_with_delay(tile_url(o.tile_url_template, t), o, body, error, &res.n_bytes))
+            bool empty_reply = false;
+            const std::string url = tile_url(o.tile_url_template, t);
+            bool ok = get_with_delay(url, o, body, error, &res.n_bytes, &empty_reply);
+            // The server was answering, so one failure may be a dropped connection.
+            if (!ok && !empty_reply && n_read > 0)
+                ok = get_with_delay(url, o, body, error, &res.n_bytes, &empty_reply);
+            if (empty_reply)
             {
-                ++res.n_tiles_missing;
-                res.warnings.push_back("tile " + std::to_string(t.z) + "/" + std::to_string(t.x) +
-                                       "/" + std::to_string(t.y) + ": " + error);
+                ++n_read;
+                empty_tiles.push_back(tile_name(t));
+                continue;
+            }
+            if (!ok)
+            {
+                fail(t, error);
                 continue;
             }
             // The /vsimem path carries z/x/y, which is how the MVT driver
             // georeferences a single tile.
-            mem = "/vsimem/lsdtt_macrostrat/" + std::to_string(t.z) + "/" + std::to_string(t.x) +
-                  "/" + std::to_string(t.y) + ".mvt";
+            mem = "/vsimem/lsdtt_macrostrat/" + tile_name(t) + ".mvt";
             VSILFILE* w = VSIFOpenL(mem.c_str(), "wb");
             if (!w) throw std::runtime_error("could not create " + mem);
             VSIFWriteL(body.data(), 1, body.size(), w);
@@ -354,11 +413,12 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
             GDALOpenEx(path.c_str(), GDAL_OF_VECTOR | GDAL_OF_READONLY, drivers, nullptr, nullptr));
         if (!ds)
         {
-            ++res.n_tiles_missing;
-            res.warnings.push_back("tile " + path + " could not be read as MVT");
+            fail(t, o.tile_dir.empty() ? "the reply is not a vector tile (MVT)"
+                                       : path + " could not be read as MVT");
             if (!mem.empty()) VSIUnlink(mem.c_str());
             continue;
         }
+        ++n_read;
         OGRLayer* layer = ds->GetLayerByName("units");
         if (layer)
         {
@@ -391,18 +451,37 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
         GDALClose(ds);
         if (!mem.empty()) VSIUnlink(mem.c_str());
     }
-    if (res.n_tiles_missing == res.n_tiles)
+    if (!failed_tiles.empty())
     {
         const std::string original =
-            "no Macrostrat tile could be read (" + std::to_string(res.n_tiles) + " tiles tried)" +
-            (res.warnings.empty() ? "" : ": " + res.warnings.front());
+            (n_read == 0 ? "no Macrostrat tile could be read (" + std::to_string(res.n_tiles) +
+                               " needed): " + first_error
+                         : "Macrostrat tile(s) could not be read (" + std::to_string(res.n_tiles) +
+                               " needed): " + name_list(failed_tiles) + "; " + first_error) +
+            ". Nothing was written, because the map would have a gap. " +
+            (o.tile_dir.empty()
+                 ? "Run again; if the same tile fails, try another macrostrat_tile_zoom or a "
+                   "smaller box"
+                 : "Add the tiles to macrostrat_tile_dir (an empty file for a tile that has no map "
+                   "units), use a smaller box, or leave macrostrat_tile_dir empty to download them");
         throw std::runtime_error(o.tile_dir.empty()
                                      ? diagnosed(o, macrostrat_tile_link_probe(o.tile_url_template),
                                                  macrostrat_tile_product(o.zoom), original)
                                      : original);
     }
     if (features.empty())
-        throw std::runtime_error("the Macrostrat tiles hold no map units inside the bounding box");
+        throw std::runtime_error(
+            "the Macrostrat tiles hold no map units inside the bounding box" +
+            (empty_tiles.empty() ? std::string()
+                                 : " (" + std::to_string(empty_tiles.size()) + " of " +
+                                       std::to_string(res.n_tiles) +
+                                       " tiles are empty: open sea, or not mapped by Macrostrat)"));
+    res.n_tiles_empty = empty_tiles.size();
+    if (!empty_tiles.empty())
+        res.warnings.push_back(std::to_string(empty_tiles.size()) + " of " +
+                               std::to_string(res.n_tiles) + " Macrostrat tiles are empty (" +
+                               name_list(empty_tiles) + "): open sea, or not mapped by Macrostrat; "
+                               "there are no units there in the output");
     res.n_features = features.size();
 
     // Map-unit lookups: liths per map_id, the vocabulary, and the sources.
@@ -464,17 +543,10 @@ lsdtt_macrostrat_fetch_result fetch_macrostrat_units(const lsdtt_macrostrat_fetc
         }
 
     // Reproject to UTM (or the requested CRS) and write.
-    res.epsg = o.target_epsg > 0
-                   ? o.target_epsg
-                   : utm_epsg_for(0.5 * (o.west + o.east), 0.5 * (o.south + o.north));
     if (o.target_epsg <= 0 && o.east - o.west > 6.0)
         res.warnings.push_back("the bounding box is wider than one UTM zone (6 degrees); "
                                "distances far from EPSG:" + std::to_string(res.epsg) +
                                "'s central meridian are distorted");
-    OGRSpatialReference out_srs;
-    if (out_srs.importFromEPSG(res.epsg) != OGRERR_NONE)
-        throw std::runtime_error("unknown EPSG:" + std::to_string(res.epsg));
-    out_srs.SetAxisMappingStrategy(OAMS_TRADITIONAL_GIS_ORDER);
     std::unique_ptr<OGRCoordinateTransformation> to_out(
         OGRCreateCoordinateTransformation(&merc, &out_srs));
 

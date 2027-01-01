@@ -1,0 +1,14 @@
+read_path: __READ_PATH__
+write_path: __WRITE_PATH__
+write_fname: fetch_radius_unused_prefetch
+
+# Radius mode (the default) with the settings of outlet_box_choice: reported_area.
+# The missing outlet CSV stops the run before any network access.
+bounds_mode: outlets
+outlet_points_fname: no_such_outlets.csv
+prefetch_max_iters: 8
+prefetch_expand_factor: 2.0
+
+# Only basin_nested_stop_level: coarse fetches from prefetch_source, so no key
+# is looked for here.
+prefetch_source: opentopography

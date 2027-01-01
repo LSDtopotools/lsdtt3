@@ -219,6 +219,11 @@ lsdtt_evidence(failure_fetch_raster_void_fill_sea_missing system negative)
 lsdtt_evidence(failure_fetch_raster_void_fill_min_elevation_warning system negative)
 lsdtt_evidence(failure_fetch_raster_void_fill_bad_scope system negative)
 lsdtt_evidence(failure_fetch_raster_void_fill_off_by_default system negative)
+# Settings of outlet mode that are gone, or that this mode does not use.
+lsdtt_evidence(failure_fetch_raster_removed_discovered_bounds system negative)
+lsdtt_evidence(failure_fetch_raster_ignored_discovered_bounds_fname system negative)
+lsdtt_evidence(failure_fetch_raster_radius_unused_prefetch system negative)
+lsdtt_evidence(failure_fetch_raster_coarse_missing_key system negative)
 
 # True-north bearings on planes dipping to a known azimuth.
 lsdtt_evidence(smoke_surface_metrics_true_north_frame system smoke exact_solution)  # 200
@@ -386,6 +391,7 @@ endforeach()
 lsdtt_evidence(smoke_spectral_analysis_valley_spacing system smoke characterisation metamorphic)
 lsdtt_evidence(smoke_spectral_analysis_significant_2d system smoke characterisation)
 lsdtt_evidence(network_fetch_raster_linear_feature_cli system smoke property characterisation)
+lsdtt_evidence(network_fetch_raster_outlets_coarse_cli system smoke)
 lsdtt_evidence(network_fetch_river_lines_os system metamorphic characterisation)
 lsdtt_evidence(smoke_fetch_lithology_offline system smoke characterisation metamorphic)
 lsdtt_evidence(smoke_fetch_river_lines_local system smoke exact_solution)
@@ -897,7 +903,8 @@ lsdtt_evidence(unit_raster_fetch unit exact_solution negative)
 lsdtt_evidence(unit_fetch_link_health unit exact_solution negative)  # hand-built truth table + loopback replies
 lsdtt_evidence(unit_dem_grouping unit exact_solution)
 lsdtt_evidence(unit_outlet_dem_sizing unit exact_solution negative)  # analytic valleys: the basin is length x width
-lsdtt_evidence(unit_fetch_lithology unit exact_solution)
+lsdtt_evidence(unit_outlet_basin_verification unit exact_solution metamorphic negative)  # analytic valleys; the same basin with and without a nodata ring
+lsdtt_evidence(unit_fetch_lithology unit exact_solution negative)
 lsdtt_evidence(unit_fetch_erosion_rates unit exact_solution)
 lsdtt_evidence(unit_fetch_river_lines_prepare unit exact_solution)
 lsdtt_evidence(unit_fetch_river_lines_adapters unit exact_solution differential metamorphic negative)

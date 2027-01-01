@@ -1,6 +1,12 @@
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <initializer_list>
 #include <limits>
+#include <map>
+#include <optional>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <cstdint>
@@ -17,6 +23,7 @@
 #include <core/lsdtt_secret.hpp>
 #include <core/lsdtt_dem_grouping.hpp>
 #include <cpu/lsdtt_outlet_basin_verification_cpu.hpp>
+#include <cpu/lsdtt_outlet_dem_sizing_cpu.hpp>
 #include <cpu/lsdtt_raster_fetch_void_fill_cpu.hpp>
 #include <cpu/lsdtt_sea_mask_cpu.hpp>
 #include <core/lsdtt_http_fetch.hpp>
@@ -53,6 +60,16 @@ bool is_catalogue_source(lsdtt::lsdtt_dem_source source)
 void warn(const std::string& text)
 {
     if (PyErr_WarnEx(PyExc_UserWarning, text.c_str(), 2) < 0) throw nb::python_error();
+}
+
+// The OpenTopography key, from the environment only (never prompted for).
+lsdtt::lsdtt_secret_result opentopography_secret()
+{
+    lsdtt::lsdtt_secret_result secret = lsdtt::resolve_secret({
+        "OT_API_KEY", "OT_API_KEY_FILE", "OpenTopography API key", false
+    });
+    if (!secret.warning.empty()) warn(secret.warning);
+    return secret;
 }
 
 // The limits lsdtt-fetch-raster applies to every source, and its link
@@ -120,9 +137,7 @@ Raster fetch_dem(
         if (!fill_error.empty()) throw std::invalid_argument(fill_error);
         if (fill.secondary_source == lsdtt::lsdtt_dem_source::opentopography)
         {
-            const lsdtt::lsdtt_secret_result secret = lsdtt::resolve_secret({
-                "OT_API_KEY", "OT_API_KEY_FILE", "OpenTopography API key", false
-            });
+            const lsdtt::lsdtt_secret_result secret = opentopography_secret();
             if (!secret.found)
                 throw std::runtime_error("the void-fill secondary (opentopography) needs an "
                                          "OpenTopography API key: " + secret.message);
@@ -130,17 +145,13 @@ Raster fetch_dem(
         }
     }
     const lsdtt::lsdtt_dem_source parsed_source = source_from_name(source);
-    // grid_spacing not given: the frame's cell size, a catalogue source's
-    // native resolution (source_resolution_metres if set), as
-    // lsdtt-fetch-raster does, or 30 m.
-    double grid_spacing = 30.0;
+    // grid_spacing not given: the frame's cell size, or the source's default.
+    double grid_spacing = 0.0;
     if (grid_spacing_given) grid_spacing = *grid_spacing_given;
     else if (!frame.is_none())
         grid_spacing = nb::cast<const RotationFrame&>(frame).native().frame.cell_size;
-    else if (is_catalogue_source(parsed_source))
-        grid_spacing = source_resolution_metres > 0.0
-                     ? source_resolution_metres
-                     : lsdtt::dem_source_info(parsed_source).default_resolution_metres;
+    else grid_spacing = lsdtt::default_dem_grid_spacing(
+        parsed_source, source_resolution_metres, source_collection_choice);
     lsdtt::lsdtt_fetch_options options;
     options.west = west;
     options.south = south;
@@ -232,14 +243,14 @@ Raster fetch_dem(
     options.source_collection_choice = source_collection_choice;
     set_fetch_limits(options, max_output_pixels, max_download_megabytes, max_tiles,
                      request_delay_milliseconds);
+    // As lsdtt-fetch-raster: an area with no valid cell is kept so it can be filled.
+    options.allow_no_valid_cells = run_fetched_nodata_fill;
     const std::string lerc_warning = lsdtt::lerc_source_warning(options.source);
     if (!lerc_warning.empty()) warn(lerc_warning);
 
     if (options.source == lsdtt::lsdtt_dem_source::opentopography)
     {
-        const lsdtt::lsdtt_secret_result secret = lsdtt::resolve_secret({
-            "OT_API_KEY", "OT_API_KEY_FILE", "OpenTopography API key", false
-        });
+        const lsdtt::lsdtt_secret_result secret = opentopography_secret();
         if (secret.found) options.api_key = secret.value;
     }
     static std::uint64_t request_id = 0;
@@ -249,20 +260,23 @@ Raster fetch_dem(
         lsdtt::fetch_dem(options, temporary_path);
     if (!result.ok)
     {
-        throw std::runtime_error(result.message);
+        throw std::runtime_error(lsdtt::mask_secret(result.message, options.api_key));
     }
-    for (const std::string& w : result.warnings) warn(w);
 
     try
     {
+        for (const std::string& w : result.warnings) warn(lsdtt::mask_secret(w, options.api_key));
         if (run_fetched_nodata_fill)
         {
             const lsdtt::lsdtt_void_fill_stage_result vf =
                 lsdtt::fill_fetched_dem_voids(temporary_path, options, fill);
-            for (const std::string& w : vf.warnings)
-                warn(lsdtt::mask_secret(w, fill.secondary_api_key));
-            if (!vf.ok)
-                throw std::runtime_error(lsdtt::mask_secret(vf.message, fill.secondary_api_key));
+            const auto masked = [&](const std::string& text)
+            {
+                return lsdtt::mask_secret(lsdtt::mask_secret(text, options.api_key),
+                                          fill.secondary_api_key);
+            };
+            for (const std::string& w : vf.warnings) warn(masked(w));
+            if (!vf.ok) throw std::runtime_error(masked(vf.message));
             if (vf.fill.n_sea > 0 && fill.stage.sea_vector_path.empty() &&
                 !std::isfinite(fill.stage.fill.min_elevation))
                 warn("the sea was found by the about-0 m rule (edge-connected voids where the "
@@ -337,20 +351,42 @@ nb::list run_source_link_check(const std::string& tool, const std::string& dem_s
     return rows;
 }
 
-Raster fetch_with_options(const lsdtt::lsdtt_fetch_options& options)
+// A fetched DEM and what the fetch warned of, for the caller to issue if it
+// keeps the DEM.
+struct FetchedDem
+{
+    Raster raster;
+    std::vector<std::string> warnings;   // masked
+};
+
+// A moved download link: every later fetch would fail too.
+struct stale_link_error : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
+FetchedDem fetch_with_options(const lsdtt::lsdtt_fetch_options& options, bool trim_nodata_ring = false)
 {
     static std::uint64_t request_id = 0;
     const std::string temporary_path =
         "/vsimem/lsdtt3-outlet-fetch-" + std::to_string(++request_id) + ".tif";
     const lsdtt::lsdtt_fetch_result result =
         lsdtt::fetch_dem(options, temporary_path);
-    if (!result.ok) throw std::runtime_error(result.message);
-    for (const std::string& w : result.warnings) warn(w);
+    if (!result.ok)
+    {
+        const std::string text = lsdtt::mask_secret(result.message, options.api_key);
+        if (result.link_stale) throw stale_link_error(text);
+        throw std::runtime_error(text);
+    }
+    std::vector<std::string> warnings;
+    for (const std::string& w : result.warnings)
+        warnings.push_back(lsdtt::mask_secret(w, options.api_key));
     try
     {
+        if (trim_nodata_ring) lsdtt::trim_outer_nodata_ring(temporary_path);
         Raster raster = Raster::read(temporary_path);
         VSIUnlink(temporary_path.c_str());
-        return raster;
+        return {std::move(raster), std::move(warnings)};
     }
     catch (...)
     {
@@ -359,30 +395,36 @@ Raster fetch_with_options(const lsdtt::lsdtt_fetch_options& options)
     }
 }
 
+// The basin of each cell, nodata outside the basins. A group that failed the
+// check has no labels (verify_outlet_group_basins clears them): all nodata.
 Raster basin_label_raster(
     const Raster& reference,
     const lsdtt::lsdtt_outlet_basin_verification_result& verification)
 {
-    const auto& meta = reference.native().get_meta();
-    std::vector<float> labels(verification.basin_labels.size(), -1.0F);
-    std::vector<std::uint8_t> mask(verification.basin_labels.size(), 0);
-    for (std::size_t i = 0; i < labels.size(); ++i)
-        if (verification.basin_labels[i] >= 0)
-        {
-            labels[i] = static_cast<float>(verification.basin_labels[i]);
-            mask[i] = 1;
-        }
-    auto label_meta = meta;
+    const std::size_t n_cells = reference.native().get_mask().size();
+    std::vector<float> labels(n_cells, -1.0F);
+    std::vector<std::uint8_t> mask(n_cells, 0);
+    if (verification.basin_labels.size() == n_cells)
+        for (std::size_t i = 0; i < n_cells; ++i)
+            if (verification.basin_labels[i] >= 0)
+            {
+                labels[i] = static_cast<float>(verification.basin_labels[i]);
+                mask[i] = 1;
+            }
+    auto label_meta = reference.native().get_meta();
     label_meta.no_data_value = -1.0;
     return Raster(lsdtt::lsdtt_raster_cpu(std::move(labels), std::move(mask), label_meta));
 }
 
+// The DEM with every cell outside the basins nodata; unchanged for a group
+// that failed the check, whose basins are not known.
 Raster mask_to_selected_basins(
     const Raster& raster,
     const lsdtt::lsdtt_outlet_basin_verification_result& verification)
 {
     auto data = raster.native().get_data();
     auto mask = raster.native().get_mask();
+    if (verification.basin_labels.size() != mask.size()) return raster;
     for (std::size_t i = 0; i < mask.size(); ++i)
         if (verification.basin_labels[i] < 0)
         {
@@ -391,6 +433,41 @@ Raster mask_to_selected_basins(
         }
     return Raster(lsdtt::lsdtt_raster_cpu(
         std::move(data), std::move(mask), raster.native().get_meta()));
+}
+
+// The options of the basin check, refused with the rules lsdtt-fetch-raster has.
+lsdtt::lsdtt_outlet_basin_verification_options outlet_check_options(
+    std::string snapping_method, int contributing_pixels_threshold,
+    int min_search_radius_pixels, int max_search_radius_pixels, int edge_buffer_pixels,
+    int nodata_buffer_pixels, int tight_bbox_buffer_pixels)
+{
+    std::transform(snapping_method.begin(), snapping_method.end(), snapping_method.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (snapping_method != "none" && snapping_method != "expanding_square" &&
+        snapping_method != "downstream" && snapping_method != "largest_area")
+        throw std::invalid_argument(
+            "snapping_method must be none, expanding_square, downstream or largest_area");
+    if (contributing_pixels_threshold <= 0)
+        throw std::invalid_argument("contributing_pixels_threshold must be > 0");
+    if (min_search_radius_pixels < 0)
+        throw std::invalid_argument("min_search_radius_pixels must be >= 0");
+    if (max_search_radius_pixels < min_search_radius_pixels)
+        throw std::invalid_argument(
+            "max_search_radius_pixels must be >= min_search_radius_pixels");
+    if (edge_buffer_pixels < 0) throw std::invalid_argument("edge_buffer_pixels must be >= 0");
+    if (nodata_buffer_pixels < 0) throw std::invalid_argument("nodata_buffer_pixels must be >= 0");
+    if (tight_bbox_buffer_pixels < 0)
+        throw std::invalid_argument("tight_bbox_buffer_pixels must be >= 0");
+
+    lsdtt::lsdtt_outlet_basin_verification_options o;
+    o.snapping_method = snapping_method;
+    o.contributing_pixels_threshold = static_cast<std::uint64_t>(contributing_pixels_threshold);
+    o.min_search_radius_pixels = min_search_radius_pixels;
+    o.max_search_radius_pixels = max_search_radius_pixels;
+    o.required_edge_buffer_pixels = edge_buffer_pixels;
+    o.required_nodata_buffer_pixels = nodata_buffer_pixels;
+    o.tight_bbox_buffer_pixels = tight_bbox_buffer_pixels;
+    return o;
 }
 
 std::vector<lsdtt::lsdtt_outlet_point_wgs84> wgs84_outlet_points(nb::object outlets)
@@ -408,7 +485,7 @@ std::vector<lsdtt::lsdtt_outlet_point_wgs84> wgs84_outlet_points(nb::object outl
     points.reserve(n);
     for (std::size_t i = 0; i < n; ++i)
     {
-        nb::object point = geometry[i];
+        nb::object point = geometry.attr("iloc")[i];   // by position, whatever the index
         if (point.is_none() || nb::cast<std::string>(point.attr("geom_type")) != "Point")
             throw std::invalid_argument("outlets must contain only non-empty Point geometries");
         points.push_back({static_cast<int>(i), nb::cast<double>(point.attr("x")),
@@ -510,7 +587,8 @@ nb::object group_table(const OutletFetchResult& result)
 }
 
 OutletFetchResult fetch_dem_for_outlets(
-    nb::object outlets, const std::string& source, int target_epsg, double grid_spacing,
+    nb::object outlets, const std::string& source, int target_epsg,
+    std::optional<double> grid_spacing,
     double initial_radius_km, bool auto_split_disconnected_basins,
     double split_cluster_gap_km, double max_final_dem_area_km2, double split_overlap_km,
     int max_basins_per_dem, const std::string& cache_dir, const std::string& resampling,
@@ -530,6 +608,20 @@ OutletFetchResult fetch_dem_for_outlets(
             "source " + source + " cannot be used with fetch_dem_for_outlets in this "
             "version: fetch the outlet groups with cop30_aws, then fetch each "
             "group's area with fetch_dem(..., source=\"" + source + "\")");
+    // Every option is checked here, before anything is fetched.
+    const lsdtt::lsdtt_outlet_basin_verification_options verify_options = outlet_check_options(
+        snapping_method, contributing_pixels_threshold, min_search_radius_pixels,
+        max_search_radius_pixels, edge_buffer_pixels, nodata_buffer_pixels,
+        tight_bbox_buffer_pixels);
+    if (!(verify_expand_factor > 1.0))
+        throw std::invalid_argument("verify_expand_factor must be > 1.0");
+    if (verify_max_iters < 1) throw std::invalid_argument("verify_max_iters must be >= 1");
+    lsdtt::lsdtt_outlet_refetch_options refetch_options;
+    refetch_options.verify = true;
+    refetch_options.max_iters = verify_max_iters;
+    refetch_options.expand_factor = verify_expand_factor;
+    refetch_options.tight_refetch = tight_bbox_refetch;
+
     lsdtt::lsdtt_outlet_bounds_discovery_options discovery_options;
     discovery_options.initial_radius_km = initial_radius_km;
     const auto discovery = lsdtt::discover_outlet_bounds(
@@ -545,105 +637,351 @@ OutletFetchResult fetch_dem_for_outlets(
     auto groups = lsdtt::group_outlet_bounds(discovery.records, grouping_options);
     if (groups.empty()) throw std::runtime_error("could not form any outlet DEM groups");
 
+    lsdtt::lsdtt_fetch_options options;
+    options.source = parsed_source;
+    options.target_epsg = target_epsg;
+    options.grid_spacing = grid_spacing ? *grid_spacing : lsdtt::default_dem_grid_spacing(parsed_source);
+    options.resampling = resampling;
+    options.no_data_value = nodata_value;
+    options.cache_dir = cache_dir;
+    set_fetch_limits(options, max_output_pixels, max_download_megabytes, max_tiles,
+                     request_delay_milliseconds);
+    if (parsed_source == lsdtt::lsdtt_dem_source::opentopography)
+    {
+        const lsdtt::lsdtt_secret_result secret = opentopography_secret();
+        if (secret.found) options.api_key = secret.value;
+    }
+
     std::vector<Raster> rasters;
     std::vector<lsdtt::lsdtt_outlet_basin_verification_result> verification;
     std::vector<Raster> basin_labels;
+    std::vector<std::string> failures;   // one text per group that failed the check
     rasters.reserve(groups.size());
     verification.reserve(groups.size());
     basin_labels.reserve(groups.size());
     for (auto& group : groups)
     {
-        lsdtt::lsdtt_fetch_options options;
-        options.west = group.west; options.south = group.south;
-        options.east = group.east; options.north = group.north;
-        options.source = parsed_source;
-        options.target_epsg = target_epsg;
-        options.grid_spacing = grid_spacing;
-        options.resampling = resampling;
-        options.no_data_value = nodata_value;
-        options.cache_dir = cache_dir;
-        set_fetch_limits(options, max_output_pixels, max_download_megabytes, max_tiles,
-                         request_delay_milliseconds);
-        if (parsed_source == lsdtt::lsdtt_dem_source::opentopography)
-        {
-            const lsdtt::lsdtt_secret_result secret = lsdtt::resolve_secret({
-                "OT_API_KEY", "OT_API_KEY_FILE", "OpenTopography API key", false
-            });
-            if (secret.found) options.api_key = secret.value;
-        }
-        if (contributing_pixels_threshold <= 0 || verify_max_iters < 1 ||
-            min_search_radius_pixels < 0 ||
-            max_search_radius_pixels < min_search_radius_pixels ||
-            !(verify_expand_factor > 1.0))
-            throw std::invalid_argument(
-                "invalid verification or snapping options");
-        lsdtt::lsdtt_outlet_basin_verification_options verify_options;
-        verify_options.snapping_method = snapping_method;
-        verify_options.contributing_pixels_threshold =
-            static_cast<std::uint64_t>(contributing_pixels_threshold);
-        verify_options.min_search_radius_pixels = min_search_radius_pixels;
-        verify_options.max_search_radius_pixels = max_search_radius_pixels;
-        verify_options.required_edge_buffer_pixels = edge_buffer_pixels;
-        verify_options.required_nodata_buffer_pixels = nodata_buffer_pixels;
-        verify_options.tight_bbox_buffer_pixels = tight_bbox_buffer_pixels;
-
-        Raster raster = fetch_with_options(options);
+        // Which box to fetch next, and when to stop, is lsdtt-fetch-raster's
+        // decision. refetch.box() is always the box of the last DEM.
+        lsdtt::lsdtt_outlet_group_refetch refetch(
+            {group.west, group.south, group.east, group.north}, refetch_options);
+        std::optional<FetchedDem> dem;
         lsdtt::lsdtt_outlet_basin_verification_result check;
-        for (int attempt = 1; attempt <= verify_max_iters; ++attempt)
+        lsdtt::lsdtt_outlet_refetch_action action = lsdtt::lsdtt_outlet_refetch_action::fail;
+        int n_fetches = 0;
+        do
         {
+            options.west = refetch.box().west; options.south = refetch.box().south;
+            options.east = refetch.box().east; options.north = refetch.box().north;
+            dem.reset();   // one DEM of the group in memory at a time
+            dem.emplace(fetch_with_options(options));
+            ++n_fetches;
             check = lsdtt::verify_outlet_group_basins(
-                raster.native(), group, discovery.records, verify_options);
-            if (check.ok) break;
-            if (attempt == verify_max_iters)
-                throw std::runtime_error("outlet group " + std::to_string(group.group_id) +
-                    " is not safely contained after " + std::to_string(attempt) +
-                    " fetch attempts: " + check.message);
-            const double centre_x = 0.5 * (options.west + options.east);
-            const double centre_y = 0.5 * (options.south + options.north);
-            const double half_width = 0.5 * (options.east - options.west) * verify_expand_factor;
-            const double half_height = 0.5 * (options.north - options.south) * verify_expand_factor;
-            options.west = std::max(-180.0, centre_x - half_width);
-            options.east = std::min(180.0, centre_x + half_width);
-            options.south = std::max(-90.0, centre_y - half_height);
-            options.north = std::min(90.0, centre_y + half_height);
-            raster = fetch_with_options(options);
-        }
-        if (tight_bbox_refetch && check.tight_bbox_valid)
-        {
-            const double current_area = lsdtt::approximate_bbox_area_km2(
-                options.west, options.south, options.east, options.north);
-            const double tight_area = lsdtt::approximate_bbox_area_km2(
-                check.tight_west, check.tight_south, check.tight_east, check.tight_north);
-            bool contains_input_outlets = true;
-            for (const std::size_t index : group.record_indices)
-            {
-                const auto& outlet = discovery.records[index];
-                contains_input_outlets = contains_input_outlets &&
-                    outlet.longitude >= check.tight_west && outlet.longitude <= check.tight_east &&
-                    outlet.latitude >= check.tight_south && outlet.latitude <= check.tight_north;
-            }
-            if (contains_input_outlets && tight_area < current_area * 0.98)
-            {
-                options.west = check.tight_west; options.south = check.tight_south;
-                options.east = check.tight_east; options.north = check.tight_north;
-                raster = fetch_with_options(options);
-                check = lsdtt::verify_outlet_group_basins(
-                    raster.native(), group, discovery.records, verify_options);
-                if (!check.ok) throw std::runtime_error(
-                    "tight outlet DEM refetch is not safely contained: " + check.message);
-            }
-        }
-        group.west = options.west; group.south = options.south;
-        group.east = options.east; group.north = options.north;
+                dem->raster.native(), group, discovery.records, verify_options);
+            action = refetch.next(check);
+        } while (action != lsdtt::lsdtt_outlet_refetch_action::keep &&
+                 action != lsdtt::lsdtt_outlet_refetch_action::fail);
+
+        for (const std::string& w : dem->warnings) warn(w);
+        group.west = refetch.box().west; group.south = refetch.box().south;
+        group.east = refetch.box().east; group.north = refetch.box().north;
         group.area_km2 = lsdtt::approximate_bbox_area_km2(
             group.west, group.south, group.east, group.north);
-        basin_labels.push_back(basin_label_raster(raster, check));
-        if (mask_outside_basins) raster = mask_to_selected_basins(raster, check);
-        rasters.push_back(std::move(raster));
+        if (action == lsdtt::lsdtt_outlet_refetch_action::fail)
+            failures.push_back(
+                "group " + std::to_string(group.group_id) + " failed the basin check after " +
+                std::to_string(n_fetches) + " fetch(es): " + check.message +
+                ". Do not use its DEM for these basins.\n" +
+                lsdtt::outlet_group_failure_advice(check, verify_options, refetch.box(),
+                                                   options.grid_spacing,
+                                                   lsdtt::lsdtt_outlet_advice_style::python));
+        basin_labels.push_back(basin_label_raster(dem->raster, check));
+        rasters.push_back(mask_outside_basins ? mask_to_selected_basins(dem->raster, check)
+                                              : std::move(dem->raster));
         verification.push_back(std::move(check));
     }
+    if (failures.size() == groups.size())
+    {
+        std::string text = "every outlet group failed the basin check\n";
+        for (const std::string& failure : failures) text += failure;
+        throw std::runtime_error(text);
+    }
+    for (const std::string& failure : failures) warn(failure);
     return OutletFetchResult(
         std::move(rasters), discovery, groups, std::move(verification), std::move(basin_labels));
+}
+
+// ---- fetch_dem_fitted_to_basins (lsdtt-fetch-raster outlet_box_choice: reported_area) ----
+struct FittedDemResult
+{
+    std::vector<Raster> rasters;
+    std::vector<lsdtt::lsdtt_dem_group> groups;                 // those with a DEM; box of that DEM
+    std::vector<lsdtt::lsdtt_fitted_group_result> fits;         // one per group
+    std::vector<lsdtt::lsdtt_sizing_outlet> outlets;
+    std::vector<lsdtt::lsdtt_outlet_dem_size> sizes;            // one per outlet
+    std::vector<int> group_of;                                  // one per outlet; 0 = no DEM
+    std::vector<bool> has_box;                                  // one per outlet; its basin was located
+};
+
+nb::object fitted_outlet_table(const FittedDemResult& result)
+{
+    nb::object pandas = nb::module_::import_("pandas");
+    nb::list ids, status, detail, group_ids, n_dems;
+    std::map<std::string, nb::list> numbers;
+    for (std::size_t i = 0; i < result.outlets.size(); ++i)
+    {
+        const auto& p = result.outlets[i];
+        const auto& z = result.sizes[i];
+        const bool has_dem = result.group_of[i] > 0;
+        ids.append(i); status.append(z.status); detail.append(z.detail); n_dems.append(z.n_dems);
+        if (has_dem) group_ids.append(result.group_of[i]);
+        else         group_ids.append(nb::none());
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const auto box_edge = [&](double edge) { return result.has_box[i] ? edge : nan; };
+        for (const auto& [name, value] : std::initializer_list<std::pair<const char*, double>>{
+                 {"longitude", p.longitude}, {"latitude", p.latitude},
+                 {"reported_area_km2", p.reported_area_km2}, {"dem_area_km2", z.basin.dem_area_km2},
+                 {"area_ratio", z.basin.area_ratio}, {"snapped_longitude", z.basin.snapped_longitude},
+                 {"snapped_latitude", z.basin.snapped_latitude},
+                 {"snap_distance_m", z.basin.snap_distance_m},
+                 {"located_grid_spacing_m", z.n_dems > 0 ? z.located_grid_spacing_m : nan},
+                 {"west", box_edge(z.box.west)}, {"south", box_edge(z.box.south)},
+                 {"east", box_edge(z.box.east)}, {"north", box_edge(z.box.north)}})
+            numbers[name].append(value);
+    }
+    nb::dict columns;
+    const auto add_numbers = [&](std::initializer_list<const char*> names)
+    { for (const char* name : names) columns[name] = numbers[name]; };
+    columns["outlet_id"] = std::move(ids);
+    add_numbers({"longitude", "latitude", "reported_area_km2"});
+    columns["status"] = std::move(status); columns["status_detail"] = std::move(detail);
+    columns["group_id"] = pandas.attr("array")(group_ids, nb::arg("dtype") = "Int64");
+    add_numbers({"dem_area_km2", "area_ratio", "snapped_longitude", "snapped_latitude",
+                 "snap_distance_m"});
+    columns["n_locate_dems"] = std::move(n_dems);
+    add_numbers({"located_grid_spacing_m", "west", "south", "east", "north"});
+    return pandas.attr("DataFrame")(columns);
+}
+
+nb::object fitted_group_table(const FittedDemResult& result)
+{
+    nb::dict columns;
+    nb::list ids, west, south, east, north, area, outlet_ids, verified, messages;
+    for (std::size_t g = 0; g < result.groups.size(); ++g)
+    {
+        const auto& group = result.groups[g];
+        const int n_incomplete = result.fits[g].n_incomplete;
+        nb::list members;
+        for (const std::size_t i : group.record_indices) members.append(i);
+        ids.append(group.group_id); west.append(group.west); south.append(group.south);
+        east.append(group.east); north.append(group.north); area.append(group.area_km2);
+        outlet_ids.append(std::move(members));
+        verified.append(n_incomplete == 0);
+        messages.append(n_incomplete == 0 ? std::string()
+                                          : std::to_string(n_incomplete) + " incomplete basin(s)");
+    }
+    columns["group_id"] = std::move(ids); columns["west"] = std::move(west);
+    columns["south"] = std::move(south); columns["east"] = std::move(east);
+    columns["north"] = std::move(north); columns["area_km2"] = std::move(area);
+    columns["outlet_ids"] = std::move(outlet_ids);
+    columns["basins_verified"] = std::move(verified);
+    columns["verification_message"] = std::move(messages);
+    return nb::module_::import_("pandas").attr("DataFrame")(columns);
+}
+
+// The column in km^2, by position; NaN where blank or not > 0, as
+// lsdtt-fetch-raster reads it.
+std::vector<double> reported_areas_km2(nb::object outlets, const std::string& column)
+{
+    if (!nb::cast<bool>(outlets.attr("columns").attr("__contains__")(column)))
+        throw std::invalid_argument(
+            "outlets has no column '" + column + "' (reported_area_column); the columns are: " +
+            nb::cast<std::string>(nb::str(", ").attr("join")(
+                outlets.attr("columns").attr("astype")("str"))));
+    nb::object values = nb::module_::import_("pandas").attr("to_numeric")(outlets.attr("__getitem__")(column));
+    std::vector<double> areas;
+    for (nb::handle value : values.attr("astype")("float64").attr("tolist")())
+    {
+        const double area = nb::cast<double>(value);
+        areas.push_back(std::isfinite(area) && area > 0.0 ? area
+                                                          : std::numeric_limits<double>::quiet_NaN());
+    }
+    return areas;
+}
+
+FittedDemResult fetch_dem_fitted_to_basins(
+    nb::object outlets, const std::string& reported_area_column, const std::string& source,
+    int target_epsg, std::optional<double> grid_spacing, const std::string& prefetch_source,
+    std::string snapping_method, double snap_max_search_radius_metres, double area_mismatch_tolerance,
+    double outlet_box_area_factor, double outlet_box_min_half_width_km, double initial_radius_km,
+    double outlet_coarse_locate_min_area_km2, double outlet_coarse_locate_grid_spacing,
+    double prefetch_expand_factor, int prefetch_max_iters, int prefetch_edge_buffer_pixels,
+    double max_final_dem_area_km2, int max_basins_per_dem, int edge_buffer_pixels,
+    double verify_expand_factor, int verify_max_iters, const std::string& cache_dir,
+    const std::string& resampling, double nodata_value, std::int64_t max_output_pixels,
+    double max_download_megabytes, int max_tiles, int request_delay_milliseconds)
+{
+    lsdtt::gdal_init();
+    const lsdtt::lsdtt_dem_source parsed_source = source_from_name(source);
+    const lsdtt::lsdtt_dem_source locate_source = source_from_name(prefetch_source);
+    for (const auto& [name, id] : {std::pair{"source", parsed_source}, {"prefetch_source", locate_source}})
+        if (is_catalogue_source(id))
+            throw std::invalid_argument(
+                std::string(name) + " " + lsdtt::dem_source_name(id) + " cannot be used with "
+                "fetch_dem_fitted_to_basins in this version: fetch with cop30_aws, then fetch each "
+                "group's area with fetch_dem");
+
+    // Every option is checked here, before anything is fetched.
+    std::transform(snapping_method.begin(), snapping_method.end(), snapping_method.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto need = [](bool ok, const char* text) { if (!ok) throw std::invalid_argument(text); };
+    need(snapping_method == "reported_area" || snapping_method == "expanding_square" ||
+         snapping_method == "downstream" || snapping_method == "largest_area" || snapping_method == "none",
+         "snapping_method must be reported_area, expanding_square, downstream, largest_area or none");
+    need(std::isfinite(snap_max_search_radius_metres) && snap_max_search_radius_metres >= 0.0,
+         "snap_max_search_radius_metres must be >= 0");
+    need(std::isfinite(area_mismatch_tolerance) && area_mismatch_tolerance > 1.0,
+         "area_mismatch_tolerance must be > 1");
+    need(std::isfinite(initial_radius_km) && initial_radius_km > 0.0, "initial_radius_km must be > 0");
+    need(edge_buffer_pixels >= 1, "edge_buffer_pixels must be >= 1");
+    need(std::isfinite(verify_expand_factor) && verify_expand_factor > 1.0, "verify_expand_factor must be > 1");
+    need(verify_max_iters >= 1, "verify_max_iters must be >= 1");
+    need(std::isfinite(max_final_dem_area_km2) && max_final_dem_area_km2 > 0.0, "max_final_dem_area_km2 must be > 0");
+    need(max_basins_per_dem >= 0, "max_basins_per_dem must be >= 0");
+
+    lsdtt::lsdtt_fetch_options options;
+    options.source = parsed_source;
+    options.target_epsg = target_epsg;
+    options.grid_spacing = grid_spacing ? *grid_spacing : lsdtt::default_dem_grid_spacing(parsed_source);
+    options.resampling = resampling;
+    options.no_data_value = nodata_value;
+    options.cache_dir = cache_dir;
+    set_fetch_limits(options, max_output_pixels, max_download_megabytes, max_tiles,
+                     request_delay_milliseconds);
+
+    lsdtt::lsdtt_outlet_dem_sizing_options sizing;
+    sizing.area_factor = outlet_box_area_factor;
+    sizing.min_half_width_km = outlet_box_min_half_width_km;
+    sizing.no_area_half_width_km = initial_radius_km;
+    sizing.coarse_min_area_km2 = outlet_coarse_locate_min_area_km2;
+    sizing.coarse_grid_spacing_m = outlet_coarse_locate_grid_spacing;
+    sizing.final_grid_spacing_m = std::max(90.0, options.grid_spacing);
+    sizing.expand_factor = prefetch_expand_factor;
+    sizing.max_passes = prefetch_max_iters;
+    sizing.edge_buffer_pixels = prefetch_edge_buffer_pixels;
+    sizing.snapping.snapping_method = snapping_method;
+    sizing.snapping.snap_max_distance_m = snap_max_search_radius_metres;
+    sizing.snapping.area_ratio_tolerance = area_mismatch_tolerance;
+    lsdtt::check_outlet_dem_sizing_options(sizing);
+    need(std::isfinite(options.grid_spacing) && options.grid_spacing > 0.0, "grid_spacing must be > 0");
+
+    lsdtt::lsdtt_fitted_group_options group_options;
+    group_options.max_fetches = verify_max_iters;
+    group_options.expand_factor = verify_expand_factor;
+    group_options.check = sizing;
+    group_options.check.edge_buffer_pixels = edge_buffer_pixels;
+
+    FittedDemResult result;
+    const std::vector<lsdtt::lsdtt_outlet_point_wgs84> points = wgs84_outlet_points(outlets);
+    const std::vector<double> areas = reported_areas_km2(outlets, reported_area_column);
+    for (std::size_t i = 0; i < points.size(); ++i)
+    {
+        lsdtt::lsdtt_sizing_outlet p;
+        p.longitude = points[i].longitude;
+        p.latitude = points[i].latitude;
+        p.reported_area_km2 = areas[i];
+        result.outlets.push_back(p);
+    }
+
+    lsdtt::lsdtt_fetch_options locate_options = options;
+    locate_options.source = locate_source;
+    locate_options.use_source_overviews = true;
+    if (parsed_source == lsdtt::lsdtt_dem_source::opentopography ||
+        locate_source == lsdtt::lsdtt_dem_source::opentopography)
+    {
+        const lsdtt::lsdtt_secret_result secret = opentopography_secret();
+        if (secret.found) options.api_key = locate_options.api_key = secret.value;
+    }
+
+    // Fetches one box. The sizing takes any exception as "this DEM could not be
+    // had" and goes on; a moved link is kept, to stop the run.
+    std::string stale_link;
+    const auto fetch_box = [&](lsdtt::lsdtt_fetch_options o, const lsdtt::lsdtt_lonlat_box& box, bool trim)
+    {
+        o.west = box.west; o.south = box.south; o.east = box.east; o.north = box.north;
+        try { return fetch_with_options(o, trim); }
+        catch (const stale_link_error& e) { stale_link = e.what(); throw; }
+    };
+
+    const std::size_t n = result.outlets.size();
+    result.group_of.assign(n, 0);
+    std::vector<lsdtt::lsdtt_outlet_bounds_record> boxes;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        result.sizes.push_back(lsdtt::size_dem_for_outlet(
+            result.outlets[i], sizing, [&](const lsdtt::lsdtt_sizing_dem_request& q)
+            {
+                lsdtt::lsdtt_fetch_options o = locate_options;
+                o.grid_spacing = q.grid_spacing_m;
+                return fetch_box(o, q.box, false).raster.native();
+            }));
+        if (!stale_link.empty()) throw std::runtime_error(stale_link);
+        boxes.push_back(lsdtt::fitted_box_record(static_cast<int>(i), result.outlets[i], result.sizes[i]));
+        result.has_box.push_back(result.sizes[i].usable());
+    }
+
+    lsdtt::lsdtt_dem_grouping_options grouping;
+    grouping.max_final_dem_area_km2 = max_final_dem_area_km2;
+    grouping.max_basins_per_dem = max_basins_per_dem;
+    for (lsdtt::lsdtt_dem_group& group : lsdtt::group_basin_boxes(boxes, grouping))
+    {
+        std::optional<FetchedDem> dem;
+        const lsdtt::lsdtt_fitted_group_result fit = lsdtt::fetch_fitted_group_dem(
+            group, result.outlets, result.sizes, group_options,
+            {[&](const lsdtt::lsdtt_lonlat_box& box, int)
+             {
+                 dem.reset();   // one DEM of the group in memory at a time
+                 dem.emplace(fetch_box(options, box, true));
+             },
+             [&] { return dem->raster.native(); }, {}});
+        if (!stale_link.empty()) throw std::runtime_error(stale_link);
+        if (!fit.ok()) continue;   // its outlets are fetch_failed
+        for (const std::string& w : dem->warnings) warn(w);
+        group.west = fit.box.west; group.south = fit.box.south;
+        group.east = fit.box.east; group.north = fit.box.north;
+        group.area_km2 = lsdtt::approximate_bbox_area_km2(group.west, group.south, group.east, group.north);
+        for (const std::size_t i : group.record_indices) result.group_of[i] = group.group_id;
+        result.rasters.push_back(std::move(dem->raster));
+        result.groups.push_back(std::move(group));
+        result.fits.push_back(fit);
+    }
+
+    // One text per status that is not complete: the outlets, why, what to change.
+    std::map<std::string, std::string> texts;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const auto& z = result.sizes[i];
+        if (lsdtt::outlet_dem_size_advice(z.status, lsdtt::lsdtt_outlet_advice_style::python).empty()) continue;
+        std::string& text = texts[z.status];
+        text += "\n  outlet " + std::to_string(i) + (z.detail.empty() ? "" : ": " + z.detail);
+        if (z.status == "fetch_failed" && result.has_box[i])
+        {
+            char box[160];
+            std::snprintf(box, sizeof box, " (the box fitted to its basin: west=%.6f, south=%.6f, "
+                          "east=%.6f, north=%.6f)", z.box.west, z.box.south, z.box.east, z.box.north);
+            text += box;
+        }
+    }
+    std::string all;
+    for (auto& [status, text] : texts)
+    {
+        text = "outlets that are " + status + ":" + text + "\n  To fix this: " +
+               lsdtt::outlet_dem_size_advice(status, lsdtt::lsdtt_outlet_advice_style::python) + ".";
+        all += "\n" + text;
+    }
+    if (result.rasters.empty()) throw std::runtime_error("no DEM was fetched for any outlet" + all);
+    for (const auto& [status, text] : texts) warn(text);
+    return result;
 }
 
 nb::list opentopography_datasets()
@@ -698,10 +1036,16 @@ void bind_raster_fetch(nb::module_& module)
     nb::class_<OutletFetchResult>(module, "OutletFetchResult", R"doc(
 In-memory DEM groups fetched around outlet points.
 
-``rasters`` and ``groups`` share order: raster ``i`` is the DEM for group
-``groups.iloc[i]``. ``outlets`` records the initial WGS84 envelopes used to
-build those groups. ``basin_labels`` and ``snapped_outlets`` describe the
-verified selected watersheds and their snapped channel locations.
+``rasters``, ``basin_labels`` and ``groups`` share order: raster ``i`` is the
+DEM for group ``groups.iloc[i]``. ``outlets`` records the initial WGS84
+envelopes used to build those groups. ``basin_labels`` and ``snapped_outlets``
+describe the verified watersheds and their snapped channel locations.
+
+A group that failed the basin check keeps its place. Its DEM is the last one
+fetched, not masked; do not use it for the basins. Its label raster is all
+nodata, it has no rows in ``snapped_outlets``, and its row of ``groups`` has
+``basins_verified`` False and the reason in ``verification_message``:
+``result.groups[~result.groups.basins_verified]`` lists such groups.
 )doc")
         .def_prop_ro("rasters", [](const OutletFetchResult& result) {
             nb::list rasters;
@@ -716,9 +1060,39 @@ verified selected watersheds and their snapped channel locations.
         .def_prop_ro("outlets", &outlet_table, nb::sig("def outlets(self) -> pandas.DataFrame"),
             "Initial outlet envelopes: outlet_id, longitude, latitude, status, iterations, west, south, east, north, message.")
         .def_prop_ro("snapped_outlets", &snapped_outlet_table, nb::sig("def snapped_outlets(self) -> pandas.DataFrame"),
-            "Snapped outlets: group_id, outlet_id, row, col, x, y (pixel centre in the group raster's CRS).")
+            "Snapped outlets: group_id, outlet_id, row, col, x, y (pixel centre in the group raster's CRS). None for a group that failed the basin check.")
         .def_prop_ro("groups", &group_table, nb::sig("def groups(self) -> pandas.DataFrame"),
-            "One row per DEM: group_id, west, south, east, north (WGS84), area_km2, outlet_ids, basins_verified, verification_message.");
+            "One row per DEM: group_id, west, south, east, north (WGS84 box of the DEM returned), area_km2, outlet_ids, basins_verified (False for a group that failed the basin check), verification_message.");
+
+    nb::class_<FittedDemResult>(module, "FittedDemResult", R"doc(
+DEMs fitted to the basins of outlet points.
+
+Returned by ``fetch_dem_fitted_to_basins()``; not constructible directly.
+``rasters`` and ``groups`` share order: raster ``i`` is the DEM of
+``groups.iloc[i]``. A group whose DEM could not be fetched is in neither; its
+outlets have the status ``fetch_failed`` in ``outlets``, which has a row for
+every outlet.
+)doc")
+        .def_prop_ro("rasters", [](const FittedDemResult& result) {
+            nb::list rasters;
+            for (const Raster& raster : result.rasters) rasters.append(raster);
+            return rasters;
+        }, nb::sig("def rasters(self) -> list"), "The DEMs (list of Raster), one per row of ``groups``.")
+        .def_prop_ro("outlets", &fitted_outlet_table, nb::sig("def outlets(self) -> pandas.DataFrame"), R"doc(
+One row per outlet, with the columns of ``<write_fname>_outlet_dem_sizes.csv``
+of ``lsdtt-fetch-raster``: outlet_id (its position in the input), longitude,
+latitude, reported_area_km2, status, status_detail, group_id (missing without a
+DEM), dem_area_km2, area_ratio (DEM over reported), snapped_longitude,
+snapped_latitude, snap_distance_m, n_locate_dems, located_grid_spacing_m, and
+west, south, east, north (the WGS84 box fitted to its basin, also where the DEM
+of that box could not be fetched).
+
+status is ``complete``, ``area_mismatch`` (complete, but its area is outside
+``area_mismatch_tolerance``), ``incomplete`` (runs off the DEM),
+``not_snapped``, ``fetch_failed`` or ``invalid_coordinate``.
+)doc")
+        .def_prop_ro("groups", &fitted_group_table, nb::sig("def groups(self) -> pandas.DataFrame"),
+            "One row per DEM: group_id, west, south, east, north (WGS84 box of the DEM), area_km2, outlet_ids, basins_verified (False if a basin runs off the DEM), verification_message.");
 
     nb::class_<lsdtt::lsdtt_bounds_from_vector_result>(module, "VectorBounds", R"doc(
 WGS84 bounds derived from a vector layer.
@@ -784,17 +1158,26 @@ source) stores the sea as exactly 0 m, not as nodata, so mask it before
 flow routing: ``dem = mask_to_nodata(dem, 0.0)``. Cells outside the source
 footprint are nodata.
 
-Besides the global 30 m sources there are keyless national and polar
+Besides the global 30 m sources there is ``cop90_aws``, the keyless 90 m
+Copernicus GLO-90, for large areas. There are also keyless national and polar
 high-resolution DEMs (``us_3dep``, ``arctic_arcticdem``,
 ``antarctic_rema``, ``no_dtm``, ``nl_ahn``, ``es_mdt``, ``pl_nmt``,
-``ca_hrdem``, ``ch_swissalti3d``, ``nz_lidar``, ``gb_sct_lidar``,
-``jp_gsi``) and Google's near-global 15 m GEM-15 (``gem15``, a terrain
+``ca_hrdem``, ``ch_swissalti3d``, ``nz_lidar``, ``gb_eng_lidar`` (England,
+1 or 2 m), ``gb_sct_lidar``, ``jp_gsi``) and Google's near-global 15 m GEM-15 (``gem15``, a terrain
 model by default; its water bodies and salt pans are nodata, which
 ``run_fetched_nodata_fill`` fills); ``dem_sources()`` lists each one's resolutions, surface models
 (DSM or DTM), vertical datum, coverage and attribution. Warnings from the
 fetch (partial coverage, overviews read, a LERC-compressed source this GDAL
 cannot read, older Scottish collections covering the area) are issued as
 ``UserWarning``.
+
+Only a tile that the server says does not exist (HTTP 404) counts as an area
+without data, as Copernicus tiles over open ocean do. Any other error on a
+tile raises ``RuntimeError`` and nothing is returned, as does a file that the
+source's catalogue lists but that is gone, and an area with no tile at all. A
+Copernicus box (``cop30_aws``, ``cop90_aws`` or ``planetary_computer``) that
+crosses 50, 60, 70, 80 or 85 degrees latitude, where the tiles' longitude
+spacing changes, is read on each native grid and resampled once.
 
 Or, with ``frame`` (a ``RotationFrame``) or ``fetch_from_linear_feature``,
 fetch a strip along a fault, river or range warped straight from the source
@@ -812,17 +1195,20 @@ west, south, east, north : float, optional
     Required unless ``frame`` or ``fetch_from_linear_feature`` gives the
     area; refused with them.
 source : str, optional
-    ``cop30_aws`` (default) is a keyless global 30 m Copernicus DEM.
+    ``cop30_aws`` (default) is a keyless global 30 m Copernicus DEM, and
+    ``cop90_aws`` its 90 m version, which reads far less data for a large area.
     OpenTopography reads its key only from the ``OT_API_KEY`` or
     ``OT_API_KEY_FILE`` environment variables (never pass a key as an
     argument). ``planetary_computer`` is keyless. The national and polar
-    sources are listed by ``dem_sources()``.
+    sources, for example ``gb_eng_lidar`` (England, 1 or 2 m), are listed by
+    ``dem_sources()``.
 target_epsg : int, optional
     Output EPSG code. Zero selects the UTM zone of the bounding-box centre.
 grid_spacing : float or None, optional
     Output cell size in target CRS units (m for UTM). None (default) uses
     the frame's cell size with ``frame``, the source's native resolution
-    (``source_resolution_metres`` if set) for a national or polar source,
+    (``source_resolution_metres`` if set) for ``cop90_aws`` (90) and for a
+    national or polar source (that of the ``source_collection_choice`` named),
     and 30 otherwise. Output cells are always square.
 resampling : str, optional
     GDAL warp resampling method (``"cubic"`` default, ``"bilinear"``,
@@ -883,6 +1269,9 @@ source_collection_choice : str, optional
     with tiles in the area (a warning names older ones that also cover it);
     a collection label (``phase-1`` ... ``phase-6``,
     ``national-lidar-programme``) uses that one. Collections are never mixed.
+    Each has its own cell size: 1 m for ``phase-1`` and ``phase-2``, 0.5 m for
+    the others. The default ``grid_spacing`` is that of the collection named,
+    and 0.5 for ``latest``. A warning says when it is finer than the survey.
 max_output_pixels : int, optional
     Largest output grid (cells) allowed, checked before any download; for
     the WCS sources the native cells requested are counted too.
@@ -890,7 +1279,10 @@ max_download_megabytes : float, optional
     Largest download allowed (MB): an estimate checked before the fetch,
     and a running count that stops the transfer where lsdtt3 does the HTTP.
 max_tiles : int, optional
-    Largest number of tiles, source files or service requests allowed.
+    Largest number of tiles, source files or service requests allowed
+    (default 256). It also limits ``planetary_computer``, whose search is
+    followed to its last page: more items than this raise ``RuntimeError``.
+    ``cop30_aws``, ``cop90_aws`` and ``opentopography`` do not use it.
 request_delay_milliseconds : int, optional
     Pause between requests to tile services (ms).
 run_fetched_nodata_fill : bool, optional
@@ -939,10 +1331,16 @@ Returns
 -------
 Raster
     A projected raster of elevation (m): UTM (or ``target_epsg``), or the
-    oblique frame. Network, GDAL, and invalid-request failures (including
-    an area outside the source's coverage or over a size limit) raise
-    ``RuntimeError``; an inconsistent combination of arguments raises
-    ``ValueError``.
+    oblique frame.
+
+Raises
+------
+RuntimeError
+    Network, GDAL and invalid-request failures: an area outside the source's
+    coverage or over a size limit, or a tile that could not be read for any
+    reason but HTTP 404.
+ValueError
+    An unknown source, or an inconsistent combination of arguments.
 )doc");
 
     module.def("run_source_link_check", &run_source_link_check,
@@ -977,7 +1375,7 @@ list of dict
 
     module.def("fetch_dem_for_outlets", &fetch_dem_for_outlets,
         nb::arg("outlets"), nb::arg("source") = "cop30_aws",
-        nb::arg("target_epsg") = 0, nb::arg("grid_spacing") = 30.0,
+        nb::arg("target_epsg") = 0, nb::arg("grid_spacing") = nb::none(),
         nb::arg("initial_radius_km") = 100.0,
         nb::arg("auto_split_disconnected_basins") = true,
         nb::arg("split_cluster_gap_km") = 25.0,
@@ -1002,26 +1400,37 @@ list of dict
         R"doc(
 Fetch one or more in-memory DEMs around WGS84 outlet points.
 
-The initial radius around each point is converted to WGS84 bounds, nearby
-outlets are grouped, and large groups are split before each group is fetched.
-The input GeoDataFrame is reprojected to WGS84 internally. Each group is
-verified with D8 basin delineation, expanded if a basin reaches an edge or
-nodata, and optionally refetched to its tight basin envelope.
+Each outlet gets one box reaching ``initial_radius_km`` from it. Nearby outlets
+are grouped, large groups are split, and one DEM is fetched per group. The
+input GeoDataFrame is reprojected to WGS84 internally.
+
+The basins of each group are then delineated on its DEM (D8). If one comes too
+close to the edge or to nodata, or an outlet finds no channel, the box is
+widened by ``verify_expand_factor`` and fetched again, up to
+``verify_max_iters`` fetches: nothing else widens it, so choose
+``initial_radius_km`` to hold the largest basin. A group that passes is
+fetched once more on the tight box of its basins (``tight_bbox_refetch``).
+
+A group that still fails is reported by a ``UserWarning`` that names the
+outlets, the reason and the arguments to change, and the other groups go on.
+Its DEM stays in ``rasters``, so that the order matches ``groups``, but do not
+use it for these basins: see ``OutletFetchResult``.
 
 Parameters
 ----------
 outlets : geopandas.GeoDataFrame
     Point geometries defining outlet locations, in any declared CRS.
-source : {"cop30_aws", "opentopography", "planetary_computer"}, optional
+source : {"cop30_aws", "cop90_aws", "opentopography", "planetary_computer"}, optional
     DEM source, as in ``fetch_dem``. The national and polar sources are
     refused here, as in ``lsdtt-fetch-raster`` outlets mode: find the groups
     with ``cop30_aws``, then ``fetch_dem`` each group's area.
 target_epsg : int, optional
     Output EPSG code; 0 selects UTM from each group's centre.
-grid_spacing : float, optional
-    Output cell size in target CRS units (m for UTM).
+grid_spacing : float or None, optional
+    Output cell size in target CRS units (m for UTM). None (default) uses 90
+    for ``cop90_aws`` and 30 for the other sources, as ``fetch_dem`` does.
 initial_radius_km : float, optional
-    Initial half-width (km) of the box around each outlet before grouping.
+    Half-width (km) of the box around each outlet before grouping.
 auto_split_disconnected_basins : bool, optional
     Split groups whose outlets form separate clusters.
 split_cluster_gap_km : float, optional
@@ -1048,11 +1457,14 @@ edge_buffer_pixels, nodata_buffer_pixels : int, optional
 tight_bbox_buffer_pixels : int, optional
     Margin (pixels) added around the verified basins for the tight refetch.
 verify_expand_factor : float, optional
-    Factor (> 1) by which an extent grows when a basin reaches its edge.
+    Factor (> 1) by which the box grows about its centre after a failed check.
 verify_max_iters : int, optional
-    Largest number of fetch-and-verify attempts per group.
+    Largest number of fetches per group for the check; the tight refetch is
+    one more.
 tight_bbox_refetch : bool, optional
-    Refetch a smaller final DEM around the verified basin footprint.
+    Refetch a smaller final DEM around the verified basin footprint. If that
+    DEM fails the check, its box is widened while fetches remain, and then the
+    box that passed is fetched again.
 min_search_radius_pixels : int, optional
     Smallest expanding-square snap radius (pixels).
 max_search_radius_pixels : int, optional
@@ -1060,7 +1472,8 @@ max_search_radius_pixels : int, optional
     ``"expanding_square"``, and the half-width of the square searched for
     ``"largest_area"``.
 mask_outside_basins : bool, optional
-    Set cells outside the selected basin union to nodata in returned DEMs.
+    Set cells outside the selected basin union to nodata in returned DEMs. The
+    DEM of a group that failed the check is not masked.
 max_output_pixels, max_download_megabytes, max_tiles, request_delay_milliseconds
     Size limits and request pacing for each group's fetch, as in
     ``fetch_dem``.
@@ -1069,6 +1482,136 @@ Returns
 -------
 OutletFetchResult
     Grouped raster collection and copied outlet/group diagnostic tables.
+    ``groups.basins_verified`` is False for a group that failed the check.
+
+Raises
+------
+RuntimeError
+    Every group failed the basin check (the message says what to change), or
+    a fetch failed or is over a size limit, for any group.
+ValueError
+    An unknown source or a national or polar one, or an invalid option. These
+    are checked before anything is fetched.
+)doc");
+
+    module.def("fetch_dem_fitted_to_basins", &fetch_dem_fitted_to_basins,
+        nb::arg("outlets"), nb::arg("reported_area_column") = "reported_area_km2",
+        nb::arg("source") = "cop30_aws", nb::arg("target_epsg") = 0,
+        nb::arg("grid_spacing") = nb::none(), nb::arg("prefetch_source") = "cop90_aws",
+        nb::arg("snapping_method") = "reported_area",
+        nb::arg("snap_max_search_radius_metres") = 300.0,
+        nb::arg("area_mismatch_tolerance") = 1.25,
+        nb::arg("outlet_box_area_factor") = 1.5,
+        nb::arg("outlet_box_min_half_width_km") = 10.0,
+        nb::arg("initial_radius_km") = 100.0,
+        nb::arg("outlet_coarse_locate_min_area_km2") = 200.0,
+        nb::arg("outlet_coarse_locate_grid_spacing") = 450.0,
+        nb::arg("prefetch_expand_factor") = 1.8, nb::arg("prefetch_max_iters") = 6,
+        nb::arg("prefetch_edge_buffer_pixels") = 3,
+        nb::arg("max_final_dem_area_km2") = 2500.0, nb::arg("max_basins_per_dem") = 0,
+        nb::arg("edge_buffer_pixels") = 3,
+        nb::arg("verify_expand_factor") = 1.25, nb::arg("verify_max_iters") = 3,
+        nb::arg("cache_dir") = "", nb::arg("resampling") = "cubic",
+        nb::arg("nodata_value") = -9999.0,
+        nb::arg("max_output_pixels") = 250000000,
+        nb::arg("max_download_megabytes") = 2048.0,
+        nb::arg("max_tiles") = 256, nb::arg("request_delay_milliseconds") = 200,
+        R"doc(
+Fetch DEMs that fit the basins of outlets with a known drainage area.
+
+The ``outlet_box_choice: reported_area`` mode of ``lsdtt-fetch-raster``, through
+the same C++ routines. The reported area of an outlet sets a first box. The
+basin is delineated on a coarse DEM of it, each side the basin reaches is moved
+out and that DEM fetched again, and the box is then cropped to the basin. Basins
+share a DEM where that costs no extra area. Each basin is checked once more on
+its final DEM, which is widened if the basin reaches a side.
+
+Use ``fetch_dem_for_outlets`` when no drainage areas are known.
+
+Outlets without a complete basin are reported by one ``UserWarning`` per kind
+of problem, naming the outlets and the arguments to change; the others go on.
+
+Parameters
+----------
+outlets : geopandas.GeoDataFrame
+    Point geometries of the outlets, in any declared CRS.
+reported_area_column : str, optional
+    Column with each outlet's drainage area (km^2). A missing value, or one
+    that is not > 0, means unknown.
+source : {"cop30_aws", "cop90_aws", "opentopography", "planetary_computer"}, optional
+    Source of the final DEMs. National and polar sources are refused, as in
+    ``fetch_dem_for_outlets``.
+target_epsg : int, optional
+    Output EPSG code; 0 selects UTM from the centre of each DEM.
+grid_spacing : float or None, optional
+    Cell size of the final DEMs in target CRS units (m for UTM). None uses 90
+    for ``cop90_aws`` and 30 for the other sources.
+prefetch_source : str, optional
+    Source of the DEMs that locate the basins; the same choices as ``source``.
+snapping_method : {"reported_area", "expanding_square", "downstream", "largest_area", "none"}, optional
+    How an outlet is moved to a channel (``sample_basin_snapping_method``).
+    ``"reported_area"`` takes the nearest channel cell whose drainage area
+    matches the reported one.
+snap_max_search_radius_metres : float, optional
+    Largest snap distance (``sample_basin_snap_max_search_radius_metres``).
+area_mismatch_tolerance : float, optional
+    Largest ratio (> 1), either way, of the basin's area to the reported one
+    (``sample_basin_area_mismatch_tolerance``).
+outlet_box_area_factor : float, optional
+    Half-width of the first box as a multiple of the square root of the
+    reported area.
+outlet_box_min_half_width_km : float, optional
+    Smallest half-width (km) of the first box.
+initial_radius_km : float, optional
+    Half-width (km) of the first box of an outlet with no reported area
+    (``prefetch_initial_radius_km``).
+outlet_coarse_locate_min_area_km2 : float, optional
+    Basins with a larger reported area are located on a coarser grid first; 0
+    never does so.
+outlet_coarse_locate_grid_spacing : float, optional
+    Cell size (m) of that coarser grid. The other basins are located on 90 m,
+    or on ``grid_spacing`` if that is larger.
+prefetch_expand_factor : float, optional
+    Factor (> 1) by which a side the basin reaches moves away from the outlet
+    while the basin is located.
+prefetch_max_iters : int, optional
+    Largest number of DEMs per outlet and grid to locate its basin.
+prefetch_edge_buffer_pixels : int, optional
+    A basin this close (pixels) to a side reaches it, while it is located.
+max_final_dem_area_km2 : float, optional
+    Largest DEM (km^2) that basins are put together on. A single larger basin
+    still gets its DEM.
+max_basins_per_dem : int, optional
+    Largest number of outlets per DEM; 0 means no limit.
+edge_buffer_pixels : int, optional
+    As ``prefetch_edge_buffer_pixels``, on the final DEM
+    (``final_basin_edge_buffer_pixels``).
+verify_expand_factor, verify_max_iters : float, int, optional
+    As ``prefetch_expand_factor`` and ``prefetch_max_iters``, for the final DEM
+    of each group (``final_verify_expand_factor``, ``final_verify_max_iters``).
+cache_dir : str, optional
+    Persistent download cache directory; empty means none.
+resampling : str, optional
+    GDAL warp resampling method.
+nodata_value : float, optional
+    Nodata value of the output DEMs.
+max_output_pixels, max_download_megabytes, max_tiles, request_delay_milliseconds
+    Size limits and request pacing of each fetch, as in ``fetch_dem``.
+
+Returns
+-------
+FittedDemResult
+    The DEMs (``rasters``), one row per DEM (``groups``) and one row per outlet
+    (``outlets``).
+
+Raises
+------
+RuntimeError
+    No DEM was fetched for any outlet (the message gives the reasons), or a
+    download link has moved.
+ValueError
+    An unknown or a national or polar source, a missing column, or an invalid
+    option. These are checked before anything is fetched.
 )doc");
 
     module.def("bounds_from_vector", [](const std::string& path, const std::string& layer) {

@@ -9717,6 +9717,61 @@ add_lsdtt_cli_smoke_test(
     --stderr-contains "FATAL: could not open outlet points CSV"
 )
 
+# Refused: write_discovered_bounds and write_discovered_basin_polygons, which
+# asked for outputs that were never written. Both messages name the file that is.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_removed_discovered_bounds
+    lsdtt-fetch-raster
+    fetch_raster_removed_discovered_bounds.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "FATAL: write_discovered_bounds never had any effect and has been removed"
+    --stderr-contains "_outlet_bounds_status.csv"
+    --stderr-contains "FATAL: write_discovered_basin_polygons never had any effect and has been removed"
+    --stderr-contains "_basin_outlines.fgb"
+    --stderr-contains "2 removed parameter(s)"
+)
+
+# discovered_bounds_fname only named a file: a warning that names the files
+# written, and the run goes on (to "no area given").
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_ignored_discovered_bounds_fname
+    lsdtt-fetch-raster
+    fetch_raster_ignored_discovered_bounds_fname.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "WARNING: discovered_bounds_fname never had any effect and has been removed"
+    --stderr-contains "FATAL: no area given"
+)
+
+# outlet_box_choice radius: prefetch_max_iters and prefetch_expand_factor are
+# reported as ignored, with the cure for a cut basin; and no key is looked for
+# when prefetch_source is opentopography, as nothing is fetched from it.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_radius_unused_prefetch
+    lsdtt-fetch-raster
+    fetch_raster_radius_unused_prefetch.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "WARNING: prefetch_max_iters is set but is only used with outlet_box_choice: reported_area"
+    --stderr-contains "WARNING: prefetch_expand_factor is set but is only used with outlet_box_choice: reported_area"
+    --stderr-contains "raise prefetch_initial_radius_km"
+    --stderr-not-contains "coarse prefetch"
+    --stderr-contains "FATAL: could not open outlet points CSV"
+)
+
+# basin_nested_stop_level coarse: prefetch_source is used, so with no
+# OpenTopography key the keyless fallback is reported.
+add_lsdtt_cli_smoke_test(
+    failure_fetch_raster_coarse_missing_key
+    lsdtt-fetch-raster
+    fetch_raster_coarse_missing_key.param.in
+    unused_expected_output
+    --expect-failure
+    --stderr-contains "WARNING: coarse prefetch requested opentopography but no credential was resolved"
+    --stderr-contains "FATAL: could not open outlet points CSV"
+)
+
 # Refused: dem_source opentopography with no API key and the keyless fallback
 # turned off ("no credential found").
 add_lsdtt_cli_smoke_test(
@@ -11547,8 +11602,27 @@ if(LSDTT_ENABLE_NETWORK_TESTS)
         --expect outlets_net_outlet_bounds_status.csv
         --expect-file-contains "outlets_net_dem_groups.csv:group_id"
         --expect-file-contains "outlets_net_dem_groups.csv:group_0002_DEM.tif"
+        --expect-file-contains "outlets_net_fetch_extents_manifest.csv:group_final"
+        --expect-file-not-contains "outlets_net_fetch_extents_manifest.csv:coarse_prefetch"
+        --expect-absent outlets_net_coarse_prefetch_DEM.tif
     )
     lsdtt_set_tests_properties(network_fetch_raster_outlets_cli PROPERTIES LABELS "network;cli;fetch")
+
+    # Live run with basin_nested_stop_level coarse: the one coarse DEM is
+    # written and recorded, and no group is fetched (needs the network).
+    add_lsdtt_cli_smoke_test(
+        network_fetch_raster_outlets_coarse_cli
+        lsdtt-fetch-raster
+        fetch_raster_outlets_coarse_network.param.in
+        fetch_outlets_coarse_coarse_prefetch_DEM.tif
+        --expect-absent fetch_outlets_coarse_dem_groups.csv
+        --expect-file-contains "fetch_outlets_coarse_fetch_extents_manifest.csv:coarse_prefetch"
+        --expect-file-not-contains "fetch_outlets_coarse_fetch_extents_manifest.csv:group_90m"
+        --expect-file-not-contains "fetch_outlets_coarse_fetch_extents_manifest.csv:group_final"
+        --stdout-contains "Stop level 'coarse' reached"
+    )
+    lsdtt_set_tests_properties(network_fetch_raster_outlets_coarse_cli
+        PROPERTIES LABELS "network;cli;fetch")
 endif()
 
 # Flow-routing performance (docs/developer_notes/testing_and_benchmarking.md).
@@ -12038,7 +12112,9 @@ target_include_directories(lsdtt-test-dem-grouping PRIVATE ${CMAKE_SOURCE_DIR}/s
 
 # Grouping outlets into DEMs: disconnected outlets give two groups;
 # max_basins_per_dem 1 splits them and widens each box by the overlap; outlets
-# read from a CSV close together give one group; the status CSV is written.
+# read from a CSV close together give one group; the status CSV is written. The
+# box around an outlet does not depend on max_iters or expand_factor, and only
+# the stop level coarse fetches the coarse DEM.
 add_test(NAME unit_dem_grouping
          COMMAND lsdtt-test-dem-grouping "${CMAKE_CURRENT_BINARY_DIR}/dem_grouping_output")
 lsdtt_set_tests_properties(unit_dem_grouping PROPERTIES LABELS "fetch")
@@ -12051,6 +12127,15 @@ add_executable(lsdtt-test-outlet-dem-sizing cpp/test_outlet_dem_sizing.cpp)
 target_link_libraries(lsdtt-test-outlet-dem-sizing PRIVATE lsdtt3_cpu)
 add_test(NAME unit_outlet_dem_sizing COMMAND lsdtt-test-outlet-dem-sizing)
 lsdtt_set_tests_properties(unit_outlet_dem_sizing PROPERTIES LABELS "fetch")
+
+# The basin check of lsdtt-fetch-raster outlet mode (outlet_box_choice: radius)
+# and fetch_dem_for_outlets: a pit does not cut the basin, a basin that runs off
+# the DEM gives no tight box, and which box is fetched next. Analytic valleys;
+# no network.
+add_executable(lsdtt-test-outlet-basin-verification cpp/test_outlet_basin_verification.cpp)
+target_link_libraries(lsdtt-test-outlet-basin-verification PRIVATE lsdtt3_cpu)
+add_test(NAME unit_outlet_basin_verification COMMAND lsdtt-test-outlet-basin-verification)
+lsdtt_set_tests_properties(unit_outlet_basin_verification PROPERTIES LABELS "fetch")
 
 # Macrostrat lithology fetch (lsdtt-fetch-lithology), offline: tile maths, the
 # API parsers, the lith_primary rule, and a fetch from a committed synthetic

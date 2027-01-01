@@ -37,9 +37,10 @@ bool http_fetch_available()
 
 bool http_request_body(const std::string& url, const std::string& post_body,
                        const lsdtt_http_request_options& o, std::string& body,
-                       std::string& error)
+                       std::string& error, bool* empty_reply)
 {
     gdal_init();
+    if (empty_reply != nullptr) *empty_reply = false;
     char** opts = nullptr;
     opts = CSLAddString(opts, ("TIMEOUT=" + std::to_string(o.timeout_seconds)).c_str());
     opts = CSLAddString(opts, ("MAX_RETRY=" + std::to_string(o.max_retry)).c_str());
@@ -75,6 +76,9 @@ bool http_request_body(const std::string& url, const std::string& post_body,
     if (response->nDataLen <= 0 || response->pabyData == nullptr)
     {
         error = "empty response from " + mask_url_query(url);
+        // An HTTP error reply is reported by GDAL in pszErrBuf only.
+        if (empty_reply != nullptr)
+            *empty_reply = response->pszErrBuf == nullptr || response->pszErrBuf[0] == '\0';
         CPLHTTPDestroyResult(response);
         return false;
     }

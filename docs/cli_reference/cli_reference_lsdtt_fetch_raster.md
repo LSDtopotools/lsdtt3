@@ -187,12 +187,12 @@ Silently preferring one would leave you unsure which area you actually got.
 |---|---|---|---|
 | `outlet_points_fname` | string | *(empty)* | Outlet point file for `bounds_mode: outlets` (CSV/FGB/GPKG/SHP and other GDAL vector point formats). |
 | `outlet_points_path` | string | *(empty)* | Optional directory for `outlet_points_fname`; falls back to `read_path`. |
-| `prefetch_source` | string | `cop30_aws` | Source used for coarse first-guess basin discovery (`cop30_aws`, `planetary_computer`, or `opentopography`). |
-| `prefetch_grid_spacing` | float | `90` | Grid spacing (m) used in coarse prefetch routing. |
-| `prefetch_initial_radius_km` | float | `100` | Initial radius for first-guess outlet bounds. |
-| `prefetch_expand_factor` | float | `1.8` | Expansion factor when retrying bounds. Must be >1. |
-| `prefetch_max_iters` | int | `6` | Max first-guess expansion iterations. |
-| `prefetch_edge_buffer_pixels` | int | `3` | Coarse-stage edge buffer target. |
+| `prefetch_source` | string | `cop30_aws` | Source of the coarse DEMs (`cop30_aws`, `cop90_aws`, `planetary_computer` or `opentopography`). `reported_area`: the DEMs that locate each basin (default there `cop90_aws`). `radius`: used only with `basin_nested_stop_level: coarse`. |
+| `prefetch_grid_spacing` | float | `90` | Grid spacing (m) of the DEM of `basin_nested_stop_level: coarse`. Not used otherwise. |
+| `prefetch_initial_radius_km` | float | `100` | Half-width of the first box around each outlet. With `reported_area`, only for outlets with no reported area. |
+| `prefetch_expand_factor` | float | `1.8` | `reported_area` only: how far each pass widens the box. Must be >1. |
+| `prefetch_max_iters` | int | `6` | `reported_area` only: the most boxes tried to locate a basin. |
+| `prefetch_edge_buffer_pixels` | int | `3` | `reported_area` only: margin between a basin and the edge of the DEM that locates it. Must be >=1. |
 | `basin_outlet_snapping_method` | string | `downstream` | Outlet snapping for basin delineation: `none`, `expanding_square`, `downstream`, or `largest_area`. `largest_area` takes the pixel with the most contributing pixels in the square of half-width `basin_outlet_snap_max_search_radius_pixels`, if it reaches the threshold (a wide square can jump onto a bigger neighbouring river). |
 | `basin_outlet_contributing_pixels_threshold` | int | `1000` | Minimum contributing-pixel threshold used during outlet snapping. |
 | `basin_outlet_snap_min_search_radius_pixels` | int | `0` | Minimum search radius for `expanding_square` snapping. |
@@ -200,8 +200,8 @@ Silently preferring one would leave you unsure which area you actually got.
 | `tight_basin_bbox_refetch` | bool | `true` | After basin delineation, refetch final group DEMs using tight basin bounds. |
 | `tight_basin_bbox_buffer_pixels` | int | `3` | Pixel buffer around basin envelope when forming tight refetch bounds. |
 | `basin_nested_enable` | bool | `true` | Enable staged outlet-mode nested fetching pipeline. |
-| `basin_nested_stop_level` | string | `30m` | Stop level for staged pipeline: `coarse`, `90m`, or `30m`. |
-| `coarse_prefetch_demtype` | string | `GEBCOIceTopo` | OT demtype for the coarse prefetch stage when OT prefetch is active. |
+| `basin_nested_stop_level` | string | `30m` | Stop level for staged pipeline: `coarse`, `90m`, or `30m`. `coarse` writes one DEM of all the outlets' boxes and stops; `90m` stops at the 90 m DEM of each group; `30m` goes on to `grid_spacing`. |
+| `coarse_prefetch_demtype` | string | `GEBCOIceTopo` | OpenTopography demtype of the DEM of `basin_nested_stop_level: coarse`, when `prefetch_source` is `opentopography`. |
 | `coastal_mask_mode` | string | `clip_bbox_edges` | `off` or `clip_bbox_edges` pre-download coastal bbox contraction. |
 | `coastal_mask_dataset` | string | `natural_earth_110m_land` | Default managed land-mask dataset id (used when no file override is set). |
 | `coastal_mask_auto_download` | bool | `false` | If default mask is missing, download Natural Earth `ne_110m_land.zip` into `read_path/coastal_masks/`. |
@@ -316,20 +316,20 @@ single-pixel micro-basins caused by unsnapped hillslope points.
 
 Recommended sequence:
 
-1. Start coarse for discovery (`prefetch_grid_spacing: 90` is the default).
-2. If you have an OpenTopography key, set `prefetch_source: opentopography` and
-   use `coarse_prefetch_demtype` for the coarse stage (default:
-   `GEBCOIceTopo`).
-3. Keep final output on your preferred source/resolution (`dem_source` and
+1. Set `prefetch_initial_radius_km` large enough to hold the basin. Each group is
+   fetched at 90 m to find the box of its basins, then at `grid_spacing`.
+2. Keep final output on your preferred source/resolution (`dem_source` and
    `grid_spacing`), with `verify_final_resolution_basins: true`.
-4. If any group still fails edge/nodata buffers, raise
-   `prefetch_initial_radius_km` and/or `prefetch_max_iters` first.
+3. If a group still fails because its basin runs off the DEM, raise
+   `prefetch_initial_radius_km`, or give the drainage areas and set
+   `outlet_box_choice: reported_area`. `prefetch_max_iters` and
+   `prefetch_expand_factor` have no effect with `outlet_box_choice: radius`; the
+   run warns if they are set.
 
-When nested prefetch is enabled, the coarse-stage fetch writes
-`<write_fname>_coarse_prefetch_DEM.tif` before final grouping/refinement. If
-`basin_nested_stop_level: coarse`, the workflow exits after that coarse output.
-If `discard_intermediate_rasters: true`, this coarse raster is removed when
-continuing to later stages.
+With `basin_nested_stop_level: coarse` the run writes
+`<write_fname>_coarse_prefetch_DEM.tif`, one DEM of all the outlets' boxes, and
+stops. If that fetch fails, it goes on to the group DEMs. At the other levels no
+coarse DEM is fetched.
 
 For grouped refinement:
 
@@ -345,16 +345,11 @@ For grouped refinement:
   For a one-pixel basin this gives a `7 x 7` raster footprint before any
   projection/resampling effects.
 
-Example profile (unknown basin extent, OT key available):
+Example profile (unknown basin extent):
 
 ```text
 bounds_mode: outlets
 outlet_points_fname: outlets.csv
-
-# coarse basin discovery pass
-prefetch_source: opentopography
-coarse_prefetch_demtype: GEBCOIceTopo
-prefetch_grid_spacing: 90
 
 # final DEM pass
 dem_source: cop30_aws
@@ -443,8 +438,9 @@ including requested/used source, bbox, area, and final verification metrics.
 
 If `write_fetch_extents_manifest: true`,
 `<write_fname>_fetch_extents_manifest.csv` records each staged fetch attempt
-(coarse prefetch, group 90 m, group final) with stage label, attempt number,
-source requested/used, spacing, exact bbox, area, and status.
+(coarse prefetch, only with `basin_nested_stop_level: coarse`; group 90 m; group
+final) with stage label, attempt number, source requested/used, spacing, exact
+bbox, area, and status.
 
 If `write_basin_outlines_fgb: true`, basin outlines are written per group as
 `<write_fname>_group_####_basin_outlines.fgb` at the retained stage
@@ -462,7 +458,16 @@ If `write_basin_outlines_fgb: true`, basin outlines are written per group as
 
 Verification is basin-pixel-wide (not outlet-only): if any basin pixel violates
 edge/nodata buffers, that group is refetched with expanded bounds until pass or
-retry cap.
+retry cap. The pits of the DEM are filled for the check (the DEM written is the
+raw one), so a basin is not cut short at a pit.
+
+Tight bounds are used only for basins that are wholly on the DEM. The tight
+fetch does not count towards `final_verify_max_iters`; if its DEM fails the
+check, the wider bounds that passed are fetched again.
+
+In `<write_fname>_dem_groups.csv`, `final_verify_passed` is 1 only when the check
+was made and passed. With `verify_final_resolution_basins: false` it is 0, the
+DEM is kept, and `message` says what the check would have found.
 
 ### Source
 
@@ -481,7 +486,7 @@ retry cap.
 | `cop30_aws` | **no** | Copernicus GLO-30 on AWS Open Data. Global 30 m. The default; start here. |
 | `planetary_computer` | **no** | Microsoft Planetary Computer. Asset URLs are signed automatically. Opens up many other STAC collections. |
 | `opentopography` | **yes** | OpenTopography REST API. Free key; needed for its other datasets. |
-| `us_3dep`, `arctic_arcticdem`, `antarctic_rema`, `no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`, `ca_hrdem`, `ch_swissalti3d`, `nz_lidar`, `gb_sct_lidar`, `jp_gsi` | **no** | National and polar high-resolution DEMs; see the next section. |
+| `us_3dep`, `arctic_arcticdem`, `antarctic_rema`, `no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`, `ca_hrdem`, `ch_swissalti3d`, `nz_lidar`, `gb_sct_lidar`, `gb_eng_lidar`, `jp_gsi` | **no** | National and polar high-resolution DEMs; see the next section. |
 
 Anything else is an error, never a silent substitution to a different provider.
 `lsdtt-fetch-raster -h dem_source` prints every source with its surface or
@@ -491,6 +496,22 @@ terrain model, datum, resolutions and coverage, without a network connection.
 verified to produce byte-identical output. Prefer `planetary_computer` when you
 want a collection other than GLO-30 (`nasadem`, `alos-dem`, `3dep-seamless`, …;
 browse <https://planetarycomputer.microsoft.com/catalog>).
+
+The search follows every page of results (earlier versions used the first 100
+items only). If more than `max_tiles` items cover the area, the fetch stops with
+an error before downloading: raise `max_tiles` or fetch a smaller area. If any
+page of the search fails, the fetch fails; it does not continue with part of the
+area.
+
+Copernicus tiles have a wider longitude spacing towards the poles; it changes at
+50, 60, 70, 80 and 85 degrees north and south. An area that crosses one of these
+parallels is read on each side's own grid and resampled once, with
+`resampling_method`. Earlier versions first resampled the whole area to an
+average spacing, which moved heights by up to about half a source cell in
+longitude. Such areas get a new entry in `cache_dir`; older entries for them are
+not reused, and the output can differ by one row or column in extent. Areas within
+one spacing are unchanged. The output of an area that crosses one is held in
+memory while it is made.
 
 #### OpenTopography datasets (`ot_dem_type`)
 
@@ -576,6 +597,7 @@ an account or a key.
 | `ch_swissalti3d` | swisstopo swissALTI3D | DTM | 0.5, 2 (2) | LN02 | Switzerland, Liechtenstein |
 | `nz_lidar` | LINZ national lidar DEM / DSM | DTM or DSM | 1 | NZVD2016 | New Zealand |
 | `gb_sct_lidar` | Lidar for Scotland (SRSP) | DTM or DSM | 0.5 or 1 by survey phase | ODN | parts of Scotland |
+| `gb_eng_lidar` | Environment Agency LIDAR Composite | DTM or DSM (first return) | 1, 2 (1) | ODN | England, with gaps |
 | `jp_gsi` | GSI elevation tiles | DTM | 1, 5, 10 (10) | Tokyo Bay mean sea level | Japan (10 m everywhere; 5 m and 1 m where lidar exists) |
 
 Resolutions are nominal. Every output is reprojected onto square cells at
@@ -591,14 +613,19 @@ explains their behaviour:
   `ch_swissalti3d`): the catalogue is searched for the files covering the
   area, which are read directly as cloud-optimised GeoTIFFs. `ch_swissalti3d`
   uses the latest acquisition of each 1 km tile.
-- *Web Coverage Services* (`no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`): the
-  mapping agency's server is asked for exact windows of its stored grid, split
-  into requests of a few thousand pixels a side. A response that is not exactly
+- *Web Coverage Services* (`no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`,
+  `gb_eng_lidar`): the mapping agency's server is asked for exact windows of
+  its stored grid, split into requests of a few thousand pixels a side. A response that is not exactly
   the requested native grid is refused, so the server never resamples and the
   only resampling is lsdtt3's own.
 - *Public buckets keyed by tile name* (`nz_lidar`, `gb_sct_lidar`): file names
   are computed from the area (NZTopo50 sheets; Ordnance Survey grid squares). A
-  file that does not exist means there is no data there.
+  tile counts as absent only when the server answers HTTP 404. Any other failure
+  (timeout, HTTP 403 or 5xx) is asked once more and then stops the fetch, naming
+  the tile and the reason; no DEM is written. With `source_collection_choice:
+  latest` this applies to every collection, so a network failure cannot make the
+  fetch use an older survey. Run it again; if one collection keeps failing, name
+  another with `source_collection_choice`.
 - *Map tiles* (`jp_gsi`): GSI's elevation PNG tiles on the Web Mercator tile
   grid. GSI has already interpolated these tiles from its base DEM, so lsdtt3's
   reprojection is a second resampling. There is no fallback from a missing 5 m
@@ -625,7 +652,8 @@ percentage of your area they cover. GEM-15 is CC BY 4.0; cite Batchu et al.
 A **DSM** (digital surface model) includes canopy and buildings; a **DTM**
 (digital terrain model) is bare earth. Analysed as ground, a DSM turns forest
 into roughness and buildings into hills. `surface_model_choice` picks one where
-a source offers both (`nl_ahn`, `ca_hrdem`, `nz_lidar`, `gb_sct_lidar`). Asking
+a source offers both (`nl_ahn`, `ca_hrdem`, `nz_lidar`, `gb_sct_lidar`,
+`gb_eng_lidar`). Asking
 for a product a source does not have is an error, never a substitution.
 
 **No vertical datum conversion is done.** The datum is recorded in the output
@@ -680,7 +708,7 @@ limit.
 - A request outside a source's coverage is refused before any request is made,
   with a pointer to `cop30_aws` for global coverage.
 - Coverage inside the national boundaries is often patchy (`ca_hrdem`,
-  `gb_sct_lidar`, the 5 m and 1 m `jp_gsi` layers). Whenever part of the output
+  `gb_sct_lidar`, `gb_eng_lidar`, the 5 m and 1 m `jp_gsi` layers). Whenever part of the output
   is NoData the run prints a warning with the percentage, and
   `LSDTT_VALID_PERCENT` records it.
 - `nl_ahn`'s terrain model has gaps where buildings and water were removed.
@@ -740,6 +768,14 @@ collection with its own tile scheme, resolution and survey dates: `phase-1` and
 The collection used is recorded as `LSDTT_SOURCE_COLLECTIONS`. Each phase has
 its own attribution; see its record on spatialdata.gov.scot.
 
+`phase-1` and `phase-2` are 1 m data, the other collections 0.5 m.
+`LSDTT_SOURCE_RESOLUTION_METRES` records the resolution of the collection used,
+also for `latest`. The download estimate uses it when a collection is named; for
+`latest` it assumes 0.5 m. The default `grid_spacing` is that of the collection
+you name: 1 m for `phase-1` and `phase-2`, 0.5 m for the others. For `latest` it
+is 0.5 m, as the collection is not known until the tiles are found. A grid finer
+than the survey gives a warning.
+
 #### New Zealand and LERC
 
 The LINZ files are LERC-compressed, which needs a GDAL built with the LERC
@@ -788,7 +824,7 @@ but most require that credit.
 | Source | Why |
 |---|---|
 | France, RGE ALTI (IGN) | No Web Coverage Service could be found on the national platform, and its map service returns tiles already resampled from a coarser geographic grid, so no native-grid fetch is possible. |
-| England, Environment Agency 1 m composite; Finland (NLS); Denmark; Australia (GA); Austria; Copernicus EEA-10; TanDEM-X 12 m | Not keyless, or no confirmed public access. |
+| Finland (NLS); Denmark; Australia (GA); Austria; Copernicus EEA-10; TanDEM-X 12 m | Not keyless, or no confirmed public access. |
 | AWS Terrain Tiles (`elevation-tiles-prod`) | A composite of mixed native resolutions, upsampled from 30–90 m data in most places: a fine tile grid there would advertise detail the data does not have. |
 | Copernicus Data Space (CDSE) | See below. |
 
@@ -821,7 +857,13 @@ large spurious depression in flow routing.
 | `http_timeout_seconds` | int | `60` | Maximum seconds for one HTTP request |
 | `http_connect_timeout_seconds` | int | `15` | Maximum seconds to establish a connection |
 | `http_max_retry` | int | `3` | Retries on a transient failure |
-| `cache_dir` | string | *(empty)* | Optional cache directory; empty means no caching |
+| `cache_dir` | string | *(empty)* | Optional cache directory, created if missing; empty means no caching. If it cannot be written, the fetch succeeds with a warning |
+
+When a box needs several source tiles (`cop30_aws`, `cop90_aws`,
+`planetary_computer`), every one must be read. A Copernicus tile that does not
+exist (HTTP 404), as over open ocean, is named in a warning and its area is 0 m or
+NoData. A tile that fails for any other reason stops the fetch and nothing is
+written, so a dropped connection cannot leave a square of 0 m in the DEM.
 
 Keep the connect timeout short so an offline machine fails promptly rather than
 hanging. Cloud storage occasionally returns 5xx responses; the retries absorb
@@ -1082,9 +1124,34 @@ Set the four edges, or `bounds_fname`.
 **`FATAL: bounds_mode=outlets requires outlet_points_fname`**
 Set an outlet file when using outlet-based discovery.
 
-**`FATAL: group <id> failed final-resolution verification ...`**
-Final DEM did not meet edge/nodata basin-pixel buffers within retry cap.
-Increase initial radius or verification retries, or reduce strictness carefully.
+**`WARNING: group <id> failed the basin check after N fetch(es) ...`**
+At least one basin of the group is not wholly on its DEM, or its outlet could not
+be placed. The warning names each outlet that failed, the reason and the
+parameters to change:
+
+| Reason | What to change |
+|---|---|
+| The basin runs off the DEM | Raise `prefetch_initial_radius_km` (the warning suggests a value), or give the drainage areas and set `outlet_box_choice: reported_area` |
+| The basin touches nodata | At the side of the DEM, as above. A gap in the data: another `dem_source`. Only the sea: `final_basin_nodata_buffer_pixels: 0` |
+| No channel at the outlet | Check the coordinates; `basin_outlet_snapping_method: largest_area`; for a small basin a lower `basin_outlet_contributing_pixels_threshold` |
+| The outlet is not on the DEM | Check the coordinates and the source's coverage |
+
+The other groups are still fetched. The failed group's DEM stays on disk with
+`status` `failed` in `<write_fname>_dem_groups.csv`; do not use it for those
+basins. The run ends in failure (exit code 1) only if every group failed, so a
+script should read the `status` column.
+
+**`WARNING: N outlet(s) are incomplete / not_snapped / area_mismatch ...`**
+The same with `outlet_box_choice: reported_area`: the input rows and what to
+change. The status of every outlet is in `<write_fname>_outlet_dem_sizes.csv`.
+
+**`FATAL: write_discovered_bounds never had any effect and has been removed`**
+Delete `write_discovered_bounds` and `write_discovered_basin_polygons` from the
+parameter file. `_ingested_params.param` files written by earlier versions contain
+both. The outlet boxes are in `<write_fname>_outlet_bounds_status.csv` and
+`<write_fname>_dem_groups.csv`, the basins in
+`<write_fname>_group_NNNN_basin_outlines.fgb`. `discovered_bounds_fname` gives a
+warning only.
 
 **`FATAL: give either bounds_fname or west/south/east/north, not both`**
 Exactly what it says — remove one.
@@ -1215,9 +1282,9 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `bounds_layer` | `string` | - | `param` | - | Layer name within bounds_fname. | If empty, the first layer is used (with a warning when the file has more than one). |
 | `outlet_points_fname` | `string` | - | `param` | - | Outlet point file used when bounds_mode is outlets. | CSV/FGB/GPKG. Required for bounds_mode: outlets. |
 | `outlet_points_path` | `string` | - | `param` | - | Optional directory for outlet_points_fname. | If empty, read_path is used. Ignored when outlet_points_fname is an absolute path. |
-| `prefetch_initial_radius_km` | `float` | `100.0` | `param` | - | Initial prefetch radius around each outlet (km). | Expanded iteratively when discovered basins touch edges. |
-| `basin_nested_enable` | `bool` | `true` | `param` | - | Enable staged outlet-mode nested fetching. | When true, outlet mode follows the staged coarse-&gt;90 m-&gt;30 m workflow (subject to basin_nested_stop_level). |
-| `basin_nested_stop_level` | `string` | `30m` | `param` | - | Where outlet-mode nested fetching stops. | One of: coarse, 90m, 30m. |
+| `prefetch_initial_radius_km` | `float` | `100.0` | `param` | - | Half-width of the first box around each outlet (km). | outlet_box_choice: radius: every outlet. If a basin runs off its DEM, raise this, or use outlet_box_choice: reported_area. outlet_box_choice: reported_area: only outlets with no reported area. |
+| `basin_nested_enable` | `bool` | `true` | `param` | - | Enable staged outlet-mode nested fetching. | When true, each group is fetched at 90 m to find the box of its basins, then at grid_spacing (subject to basin_nested_stop_level). Used with outlet_box_choice: radius. |
+| `basin_nested_stop_level` | `string` | `30m` | `param` | - | Where outlet-mode nested fetching stops. | One of: coarse, 90m, 30m. coarse writes one DEM of all the outlets' boxes (prefetch_source, prefetch_grid_spacing) and stops; it is fetched for this level only. 90m stops at the 90 m DEM of each group. 30m goes on to grid_spacing. Used with outlet_box_choice: radius. |
 | `coastal_mask_mode` | `string` | `clip_bbox_edges` | `param` | - | How outlet mode applies land/coast masking before fetch. | One of: off, clip_bbox_edges. |
 | `coastal_mask_dataset` | `string` | `natural_earth_110m_land` | `param` | - | Default built-in/managed land-mask dataset identifier. | Used when coastal_mask_fname is empty. |
 | `coastal_mask_auto_download` | `bool` | `false` | `param` | - | Auto-download default Natural Earth land mask when missing. | Only applies to coastal_mask_dataset=natural_earth_110m_land; writes to read_path/coastal_masks/. |
@@ -1225,9 +1292,9 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `coastal_mask_path` | `string` | - | `param` | - | Optional directory for coastal_mask_fname. | If empty, read_path is used. Ignored for absolute paths. |
 | `coastal_mask_layer` | `string` | - | `param` | - | Layer name inside coastal_mask_fname. | If empty, the first layer is used. |
 | `coastal_mask_edge_buffer_km` | `float` | `2.0` | `param` | - | Safety margin added after coastal bbox edge contraction (km). | Must be &gt;= 0. |
-| `prefetch_expand_factor` | `float` | `1.8` | `param` | - | Expansion multiplier for iterative coarse prefetch. | Must be &gt; 1.0. |
-| `prefetch_max_iters` | `int` | `6` | `param` | - | Maximum prefetch expansion iterations per outlet/group. | Must be &gt;= 1. |
-| `prefetch_edge_buffer_pixels` | `int` | `3` | `param` | - | Minimum coarse-stage basin margin from raster edge (pixels). | Must be &gt;= 0. |
+| `prefetch_expand_factor` | `float` | `1.8` | `param` | - | How far each pass widens the box that locates a basin, as a multiplier. | Used with outlet_box_choice: reported_area only. With outlet_box_choice: radius see final_verify_expand_factor. Must be &gt; 1.0. |
+| `prefetch_max_iters` | `int` | `6` | `param` | - | Maximum number of boxes tried to locate a basin. | Used with outlet_box_choice: reported_area only. With outlet_box_choice: radius, raise prefetch_initial_radius_km for a basin that runs off its DEM. Must be &gt;= 1. |
+| `prefetch_edge_buffer_pixels` | `int` | `3` | `param` | - | Margin between a basin and the edge of the DEM that locates it (pixels). | Used with outlet_box_choice: reported_area only, where it must be &gt;= 1. With outlet_box_choice: radius see final_basin_edge_buffer_pixels. |
 | `basin_outlet_snapping_method` | `string` | `downstream` | `param` | - | Snapping method for outlet-mode basin delineation. | One of: none, expanding_square, downstream, largest_area. largest_area takes the pixel with the most contributing pixels within basin_outlet_snap_max_search_radius_pixels. |
 | `basin_outlet_contributing_pixels_threshold` | `int` | `1000` | `param` | - | Contributing-pixel threshold used for outlet snapping. | Higher values snap outlets onto better-defined channels. |
 | `basin_outlet_snap_min_search_radius_pixels` | `int` | `0` | `param` | - | Minimum expanding-square snapping radius in pixels. | Used when basin_outlet_snapping_method=expanding_square. |
@@ -1261,15 +1328,15 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `dem_source` | `string` | `cop30_aws` | `param` | - | Which provider to fetch from. | cop30_aws: Copernicus GLO-30 on AWS Open Data. Public and keyless, global 30 m coverage -- start here. cop90_aws: Copernicus GLO-90, the 90 m version, for large areas. opentopography: the OpenTopography REST API, which offers other datasets but needs a free API key (see ot_dem_type). planetary_computer: Microsoft Planetary Computer. Also keyless -- its asset URLs are signed automatically for you -- and gives access to many other STAC collections (see pc_collection). us_3dep: USGS 3DEP seamless, a bare-earth terrain model at nominal 10 m (default) or 30 m, keyless, US coverage only. arctic_arcticdem / antarctic_rema: the Polar Geospatial Center ArcticDEM and REMA mosaics, SURFACE models at nominal 10 m (default), 2 m or 32 m, keyless, heights above the WGS84 ellipsoid. no_dtm (Norway, 1 m), nl_ahn (Netherlands, 0.5 m, dtm or dsm), es_mdt (Spain, 5 m), pl_nmt (Poland, 1 m): national lidar terrain models from the mapping agencies' WCS services, keyless, fetched on their native grid. ca_hrdem (Canada, 1 or 2 m, dtm or dsm, patchy) and ch_swissalti3d (Switzerland, 2 or 0.5 m): national lidar models from STAC catalogues, keyless. nz_lidar (New Zealand, 1 m, dtm or dsm; needs a GDAL with LERC, otherwise OpenTopography has the LINZ lidar with an API key) and gb_sct_lidar (Scotland, 0.5 or 1 m by survey phase, dtm or dsm, patchy; see source_collection_choice): lidar tiles read straight from public buckets, keyless. jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI elevation tiles, keyless. gem15 (near-global 60 S to 84 N except Russia, China, Mongolia, Greenland and Antarctica; 15 m; dtm, the default, or dsm; EGM2008): Google GEM-15 v1.1, experimental, keyless; water, salt pans, snow/ice and some dense forest are NoData. Run -h dem_source for every source with its surface or terrain model, datum, resolutions and coverage. Any other value is an error rather than a silent substitution. |
+| `dem_source` | `string` | `cop30_aws` | `param` | - | Which provider to fetch from. | cop30_aws: Copernicus GLO-30 on AWS Open Data. Public and keyless, global 30 m coverage -- start here. cop90_aws: Copernicus GLO-90, the 90 m version, for large areas. opentopography: the OpenTopography REST API, which offers other datasets but needs a free API key (see ot_dem_type). planetary_computer: Microsoft Planetary Computer. Also keyless -- its asset URLs are signed automatically for you -- and gives access to many other STAC collections (see pc_collection). us_3dep: USGS 3DEP seamless, a bare-earth terrain model at nominal 10 m (default) or 30 m, keyless, US coverage only. arctic_arcticdem / antarctic_rema: the Polar Geospatial Center ArcticDEM and REMA mosaics, SURFACE models at nominal 10 m (default), 2 m or 32 m, keyless, heights above the WGS84 ellipsoid. no_dtm (Norway, 1 m), nl_ahn (Netherlands, 0.5 m, dtm or dsm), es_mdt (Spain, 5 m), pl_nmt (Poland, 1 m): national lidar terrain models from the mapping agencies' WCS services, keyless, fetched on their native grid. ca_hrdem (Canada, 1 or 2 m, dtm or dsm, patchy) and ch_swissalti3d (Switzerland, 2 or 0.5 m): national lidar models from STAC catalogues, keyless. nz_lidar (New Zealand, 1 m, dtm or dsm; needs a GDAL with LERC, otherwise OpenTopography has the LINZ lidar with an API key) and gb_sct_lidar (Scotland, 0.5 or 1 m by survey phase, dtm or dsm, patchy; see source_collection_choice): lidar tiles read straight from public buckets, keyless. gb_eng_lidar (England, Environment Agency lidar composite, 1 m (default) or 2 m, dtm or dsm, patchy, heights above ODN): from the Environment Agency WCS services, keyless, fetched on its native grid. jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI elevation tiles, keyless. gem15 (near-global 60 S to 84 N except Russia, China, Mongolia, Greenland and Antarctica; 15 m; dtm, the default, or dsm; EGM2008): Google GEM-15 v1.1, experimental, keyless; water, salt pans, snow/ice and some dense forest are NoData. Run -h dem_source for every source with its surface or terrain model, datum, resolutions and coverage. Any other value is an error rather than a silent substitution. |
 | `pc_collection` | `string` | `cop-dem-glo-30` | `param` | - | Planetary Computer STAC collection (only used when dem_source is planetary_computer). | Examples: cop-dem-glo-30, cop-dem-glo-90, nasadem, alos-dem, 3dep-seamless. Browse the full catalogue at https://planetarycomputer.microsoft.com/catalog. No account or key is needed: asset URLs are signed automatically. |
-| `source_resolution_metres` | `float` | `0` | `param` | - | Native resolution of the product to fetch (nominal metres). | 0 takes the source's default product (us_3dep, arctic_arcticdem, antarctic_rema, jp_gsi: 10 m; ca_hrdem: 1 m; ch_swissalti3d: 2 m; the WCS sources, nz_lidar, gb_sct_lidar and gem15 (15 m) offer one resolution each). For planetary_computer, 0 uses every item the search returns and a value keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). A value the source does not offer is an error listing what it offers. Not used by cop30_aws, cop90_aws or opentopography. |
+| `source_resolution_metres` | `float` | `0` | `param` | - | Native resolution of the product to fetch (nominal metres). | 0 takes the source's default product (us_3dep, arctic_arcticdem, antarctic_rema, jp_gsi: 10 m; ca_hrdem, gb_eng_lidar: 1 m; ch_swissalti3d: 2 m; the other WCS sources, nz_lidar, gb_sct_lidar and gem15 (15 m) offer one resolution each). For planetary_computer, 0 uses every item the search returns and a value keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). A value the source does not offer is an error listing what it offers. Not used by cop30_aws, cop90_aws or opentopography. |
 | `surface_model_choice` | `string` | `source_default` | `param` | - | Surface model (dsm: canopy and buildings) or terrain model (dtm: bare earth). | source_default, dtm or dsm. source_default takes the terrain model where the source has one. Asking for a product the source lacks is an error; cop30_aws and cop90_aws are surface models only. |
 | `source_collection_choice` | `string` | `latest` | `param` | - | Which survey collection to use, for sources published as several (gb_sct_lidar). | latest takes the newest collection with tiles in the area and warns if older ones also cover it. A collection name uses that one only: for gb_sct_lidar phase-1, phase-2 (1 m), phase-3, phase-4, phase-5, phase-6 or national-lidar-programme (0.5 m). Collections are never mixed in one DEM. Any other value, or a value other than latest for another source, is an error. |
 | `pc_asset` | `string` | `data` | `param` | - | Asset key within each Planetary Computer STAC item. | Most elevation collections expose the raster as 'data'. Change this only if the collection you are using names it differently. |
 | `ot_dem_type` | `string` | `COP30` | `param` | - | OpenTopography dataset identifier (only used when dem_source is opentopography). | One of: COP30, COP90, SRTMGL1, SRTMGL1_E, SRTMGL3, NASADEM, AW3D30, AW3D30_E, GEDTM30, EU_DTM, ANADEM, CA_MRDEM_DTM, CA_MRDEM_DSM, SRTM15Plus, GEBCOIceTopo, GEBCOSubIceTopo, GEDI_L3. Run -h ot_dem_type for a table giving data type, grid spacing, coverage and purpose, or see https://portal.opentopography.org/apidocs/#/Public/getGlobalDem. Anything else is rejected before the request is sent. Every one of these datasets carries a citation requirement; the citation for the dataset you used is printed at the end of a successful run. THE API KEY IS NOT A PARAMETER: set the OT_API_KEY environment variable, or set OT_API_KEY_FILE to a file containing it. Parameter files are routinely committed and every parameter is echoed at the end of a run, so a key must never be written here. |
-| `prefetch_source` | `string` | `cop30_aws` | `param` | - | Source for coarse prefetch in bounds_mode: outlets. | Defaults to keyless cop30_aws. Can be cop30_aws, cop90_aws, planetary_computer, or opentopography. With outlet_box_choice: reported_area the default is cop90_aws. |
-| `coarse_prefetch_demtype` | `string` | `GEBCOIceTopo` | `param` | - | OpenTopography demtype used for coarse nested prefetch. | Used in outlet mode when prefetch_source is opentopography and credentials are available. |
+| `prefetch_source` | `string` | `cop30_aws` | `param` | - | Source of the coarse DEMs in bounds_mode: outlets. | Can be cop30_aws, cop90_aws, planetary_computer or opentopography. outlet_box_choice: reported_area: the DEMs that locate each basin; the default there is cop90_aws. outlet_box_choice: radius: only the DEM of basin_nested_stop_level: coarse; otherwise not used. |
+| `coarse_prefetch_demtype` | `string` | `GEBCOIceTopo` | `param` | - | OpenTopography demtype of the DEM of basin_nested_stop_level: coarse. | Used when prefetch_source is opentopography and credentials are available. Not used otherwise. |
 | `allow_auth_fallback_to_keyless` | `bool` | `true` | `param` | - | Allow fallback to a keyless source on OpenTopography auth failure. | When true, auth failures in opentopography can fall back to auth_fallback_source. |
 | `auth_fallback_source` | `string` | `cop30_aws` | `param` | - | Fallback source used after OpenTopography auth failure. | Must be keyless: cop30_aws or planetary_computer. |
 
@@ -1277,20 +1344,17 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 
 | Parameter | Type | Default | Role | Parent | Description | Guidance |
 |---|---|---|---|---|---|---|
-| `prefetch_grid_spacing` | `float` | `90.0` | `param` | - | Grid spacing (m) for coarse prefetch in bounds_mode: outlets. | Used for the low-resolution basin-discovery stage. |
+| `prefetch_grid_spacing` | `float` | `90.0` | `param` | - | Grid spacing (m) of the DEM of basin_nested_stop_level: coarse. | Not used otherwise. outlet_box_choice: reported_area has outlet_coarse_locate_grid_spacing instead. |
 | `discard_intermediate_rasters` | `bool` | `true` | `param` | - | Delete temporary intermediate rasters from nested outlet stages. | Final outputs and manifests are retained. |
 | `write_basin_outlines_fgb` | `bool` | `true` | `param` | - | Write basin outlines as FlatGeobuf outputs in outlet mode. | Applies to retained stages/final outputs. |
 | `write_fetch_extents_manifest` | `bool` | `true` | `param` | - | Write manifest of exact fetch extents used in outlet mode. | Includes stage/source/spacing and any bbox contractions. |
-| `write_discovered_bounds` | `bool` | `false` | `param` | - | Write discovered outlet-mode bounds for QC. | Used in bounds_mode: outlets. |
-| `write_discovered_basin_polygons` | `bool` | `false` | `param` | - | Write discovered basin polygons for QC. | Used in bounds_mode: outlets. |
-| `discovered_bounds_fname` | `string` | - | `param` | - | Optional filename override for discovered-bounds output. | Used only when write_discovered_bounds is true. |
 | `final_basin_edge_buffer_pixels` | `int` | `3` | `param` | - | Required basin margin from raster edges in final DEMs (pixels). | Must be &gt;= 0. |
 | `final_basin_nodata_buffer_pixels` | `int` | `1` | `param` | - | Required basin margin from nodata in final DEMs (pixels). | Must be &gt;= 0. |
 | `verify_final_resolution_basins` | `bool` | `true` | `param` | - | Recheck basin extraction on final-resolution DEM. | Guards against coarse-routing mismatch from prefetch. |
 | `final_verify_expand_factor` | `float` | `1.25` | `param` | - | Expansion factor for final-stage refetch after failed verification. | Must be &gt; 1.0. |
 | `final_verify_max_iters` | `int` | `3` | `param` | - | Maximum final-stage refetch retries after failed verification. | Must be &gt;= 1 when verify_final_resolution_basins is true. |
 | `target_epsg` | `int` | `0` | `param` | - | EPSG code of the output projection. | 0 derives the UTM zone from the bounding box centre, which is normally what you want. Set explicitly to pin a projection, for example when fetching several adjacent areas that must share a grid. UTM is not defined beyond 84 N and 80 S: there use 3413 (Arctic) or 3031 (Antarctic) polar stereographic. |
-| `grid_spacing` | `float` | `30.0` | `param` | - | Output grid spacing in projection units (metres for UTM). | Cells are always square. Copernicus and the other 30 m sources are nominally 30 m. For cop90_aws and the catalogue sources (e.g. us_3dep) the default, when grid_spacing is not given, is the source's native resolution. Coarser values resample down; finer values interpolate and add no real detail. |
+| `grid_spacing` | `float` | `30.0` | `param` | - | Output grid spacing in projection units (metres for UTM). | Cells are always square. Copernicus and the other 30 m sources are nominally 30 m. For cop90_aws and the catalogue sources (e.g. us_3dep) the default, when grid_spacing is not given, is the source's native resolution: for gb_sct_lidar 0.5 m, or 1 m with source_collection_choice phase-1 or phase-2. Coarser values resample down; finer values interpolate and add no real detail. |
 | `resampling_method` | `string` | `cubic` | `param` | - | GDAL resampling method used when reprojecting. | Cubic is the default because fetched DEM elevations are continuous; it is not a categorical-raster default. Allowed values follow GDAL warp methods: near, bilinear, cubic, cubicspline, lanczos, average, mode, max, min, med, q1, q3. |
 | `size_pixels` | `int` | `0` | `param` | - | Crop an exact square of this many pixels from the centre. | 0 keeps the full reprojected extent. Use a positive value when the output dimensions must be deterministic, for example for test fixtures. The bounding box must be large enough to contain the crop. |
 | `no_data_value` | `float` | `-9999.0` | `param` | - | NoData value written into the output raster. | Matches the lsdtt3 default. Cells outside the source footprint are set to this rather than zero, which would otherwise read as sea level and behave as a large spurious depression in flow routing. |
@@ -1331,7 +1395,7 @@ This section is generated from the executable's `-h json` registry. Do not edit 
 | `http_timeout_seconds` | `int` | `60` | `param` | - | Maximum seconds for an individual HTTP request. | Bounds how long an unresponsive server can stall the fetch. |
 | `http_connect_timeout_seconds` | `int` | `15` | `param` | - | Maximum seconds to establish a connection. | Keep this short so an offline machine fails promptly. |
 | `http_max_retry` | `int` | `3` | `param` | - | Number of retries on a transient HTTP failure. | Cloud storage occasionally returns 5xx responses; retrying absorbs those without failing the run. |
-| `cache_dir` | `string` | - | `param` | - | Optional directory for caching fetched rasters. | Empty (the default) means no caching: the fetch always runs. When set, a previously fetched raster covering the same request is reused instead of downloading again. |
+| `cache_dir` | `string` | - | `param` | - | Optional directory for caching fetched rasters, created if it does not exist. | Empty (the default) means no caching: the fetch always runs. When set, a previously fetched raster covering the same request is reused instead of downloading again. |
 | `run_source_link_check` | `bool` | `false` | `param` | - | Check that each download link this tool uses still works, then stop. | Sends one small keyless request per link (a catalogue or capabilities document, an API document, or the first kilobytes of one fixed file; no key and nothing about you) and prints a table: source, the URL checked (query masked), the outcome, the HTTP status and the time taken. Outcomes: fine (the link serves what it should); stale (the link fails while other hosts answer: the provider has moved or removed the data, so the tool needs updating); offline (no host answered: check your connection); not_judged (HTTP 401, 403, 407 or 429: a key, a proxy or throttling). Checks every DEM source, or only dem_source when dem_source is set in the parameter file. Downloads no data and needs no bounding box. Exits 0 only if every link checked is fine. Ordinary fetches make the same check by themselves when a fetch fails, and stop with an error naming the link if it is stale. |
 
 ### Void filling

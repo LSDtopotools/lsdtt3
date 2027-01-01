@@ -71,9 +71,10 @@
 #include "../src/core/lsdtt_data_loader.hpp"
 #include "../src/cpu/lsdtt_raster_cpu.hpp"
 #include "../src/cpu/lsdtt_raster_fetch_void_fill_cpu.hpp"
-#include "../src/cpu/lsdtt_flowinfo_cpu.hpp"
+#include "../src/core/lsdtt_flow_base.hpp"
 #include "../src/cpu/lsdtt_flow_snapping_cpu.hpp"
 #include "../src/cpu/lsdtt_basin_cpu.hpp"
+#include "../src/cpu/lsdtt_outlet_basin_verification_cpu.hpp"
 #include "../src/cpu/lsdtt_outlet_dem_sizing_cpu.hpp"
 #include "../src/utils/lsdtt_raster_geometry.hpp"
 #include "../src/utils/lsdtt_string_utils.hpp"
@@ -253,6 +254,9 @@ int main(int argc, char* argv[])
         "gb_sct_lidar (Scotland, 0.5 or 1 m by survey phase, dtm or dsm, patchy; see "
         "source_collection_choice): lidar tiles "
         "read straight from public buckets, keyless. "
+        "gb_eng_lidar (England, Environment Agency lidar composite, 1 m (default) "
+        "or 2 m, dtm or dsm, patchy, heights above ODN): from the Environment "
+        "Agency WCS services, keyless, fetched on its native grid. "
         "jp_gsi (Japan, 10 m national; 5 m and 1 m where lidar exists): GSI "
         "elevation tiles, keyless. "
         "gem15 (near-global 60 S to 84 N except Russia, China, Mongolia, Greenland and "
@@ -276,7 +280,8 @@ int main(int argc, char* argv[])
     help_map["source_resolution_metres"] = {"float","0",
         "Native resolution of the product to fetch (nominal metres).",
         "0 takes the source's default product (us_3dep, arctic_arcticdem, "
-        "antarctic_rema, jp_gsi: 10 m; ca_hrdem: 1 m; ch_swissalti3d: 2 m; the WCS sources, "
+        "antarctic_rema, jp_gsi: 10 m; ca_hrdem, gb_eng_lidar: 1 m; ch_swissalti3d: 2 m; "
+        "the other WCS sources, "
         "nz_lidar, gb_sct_lidar and gem15 (15 m) offer one resolution each). For "
         "planetary_computer, 0 uses every item the search returns and a value "
         "keeps only items whose STAC gsd equals it (e.g. 10 for 3dep-seamless). "
@@ -327,44 +332,52 @@ int main(int argc, char* argv[])
         "end of a run, so a key must never be written here.",
         "Source", "param", ""};
 
-    // --- Outlet-mode prefetch and fallback policy (E0 validation-only) ---
+    // --- Outlet-mode prefetch and fallback policy ---
     string_default_map["prefetch_source"] = "cop30_aws";
     help_map["prefetch_source"] = {"string","cop30_aws",
-        "Source for coarse prefetch in bounds_mode: outlets.",
-        "Defaults to keyless cop30_aws. Can be cop30_aws, cop90_aws, planetary_computer, "
-        "or opentopography. With outlet_box_choice: reported_area the default is cop90_aws.",
+        "Source of the coarse DEMs in bounds_mode: outlets.",
+        "Can be cop30_aws, cop90_aws, planetary_computer or opentopography. "
+        "outlet_box_choice: reported_area: the DEMs that locate each basin; the default there "
+        "is cop90_aws. outlet_box_choice: radius: only the DEM of basin_nested_stop_level: "
+        "coarse; otherwise not used.",
         "Source", "param", ""};
 
     float_default_map["prefetch_grid_spacing"] = 90.0f;
     help_map["prefetch_grid_spacing"] = {"float","90.0",
-        "Grid spacing (m) for coarse prefetch in bounds_mode: outlets.",
-        "Used for the low-resolution basin-discovery stage.",
+        "Grid spacing (m) of the DEM of basin_nested_stop_level: coarse.",
+        "Not used otherwise. outlet_box_choice: reported_area has "
+        "outlet_coarse_locate_grid_spacing instead.",
         "Output grid", "param", ""};
 
     float_default_map["prefetch_initial_radius_km"] = 100.0f;
     help_map["prefetch_initial_radius_km"] = {"float","100.0",
-        "Initial prefetch radius around each outlet (km).",
-        "Expanded iteratively when discovered basins touch edges.",
+        "Half-width of the first box around each outlet (km).",
+        "outlet_box_choice: radius: every outlet. If a basin runs off its DEM, raise this, or "
+        "use outlet_box_choice: reported_area. outlet_box_choice: reported_area: only outlets "
+        "with no reported area.",
         "Bounding box", "param", ""};
 
     bool_default_map["basin_nested_enable"] = true;
     help_map["basin_nested_enable"] = {"bool","true",
         "Enable staged outlet-mode nested fetching.",
-        "When true, outlet mode follows the staged coarse->90 m->30 m "
-        "workflow (subject to basin_nested_stop_level).",
+        "When true, each group is fetched at 90 m to find the box of its basins, then at "
+        "grid_spacing (subject to basin_nested_stop_level). Used with outlet_box_choice: radius.",
         "Bounding box", "param", ""};
 
     string_default_map["basin_nested_stop_level"] = "30m";
     help_map["basin_nested_stop_level"] = {"string","30m",
         "Where outlet-mode nested fetching stops.",
-        "One of: coarse, 90m, 30m.",
+        "One of: coarse, 90m, 30m. coarse writes one DEM of all the outlets' boxes "
+        "(prefetch_source, prefetch_grid_spacing) and stops; it is fetched for this level only. "
+        "90m stops at the 90 m DEM of each group. 30m goes on to grid_spacing. Used with "
+        "outlet_box_choice: radius.",
         "Bounding box", "param", ""};
 
     string_default_map["coarse_prefetch_demtype"] = "GEBCOIceTopo";
     help_map["coarse_prefetch_demtype"] = {"string","GEBCOIceTopo",
-        "OpenTopography demtype used for coarse nested prefetch.",
-        "Used in outlet mode when prefetch_source is opentopography and "
-        "credentials are available.",
+        "OpenTopography demtype of the DEM of basin_nested_stop_level: coarse.",
+        "Used when prefetch_source is opentopography and credentials are available. "
+        "Not used otherwise.",
         "Source", "param", ""};
 
     string_default_map["coastal_mask_mode"] = "clip_bbox_edges";
@@ -429,20 +442,23 @@ int main(int argc, char* argv[])
 
     float_default_map["prefetch_expand_factor"] = 1.8f;
     help_map["prefetch_expand_factor"] = {"float","1.8",
-        "Expansion multiplier for iterative coarse prefetch.",
-        "Must be > 1.0.",
+        "How far each pass widens the box that locates a basin, as a multiplier.",
+        "Used with outlet_box_choice: reported_area only. With outlet_box_choice: radius "
+        "see final_verify_expand_factor. Must be > 1.0.",
         "Bounding box", "param", ""};
 
     int_default_map["prefetch_max_iters"] = 6;
     help_map["prefetch_max_iters"] = {"int","6",
-        "Maximum prefetch expansion iterations per outlet/group.",
-        "Must be >= 1.",
+        "Maximum number of boxes tried to locate a basin.",
+        "Used with outlet_box_choice: reported_area only. With outlet_box_choice: radius, "
+        "raise prefetch_initial_radius_km for a basin that runs off its DEM. Must be >= 1.",
         "Bounding box", "param", ""};
 
     int_default_map["prefetch_edge_buffer_pixels"] = 3;
     help_map["prefetch_edge_buffer_pixels"] = {"int","3",
-        "Minimum coarse-stage basin margin from raster edge (pixels).",
-        "Must be >= 0.",
+        "Margin between a basin and the edge of the DEM that locates it (pixels).",
+        "Used with outlet_box_choice: reported_area only, where it must be >= 1. With "
+        "outlet_box_choice: radius see final_basin_edge_buffer_pixels.",
         "Bounding box", "param", ""};
 
     string_default_map["basin_outlet_snapping_method"] = "downstream";
@@ -498,24 +514,6 @@ int main(int argc, char* argv[])
         "Fallback source used after OpenTopography auth failure.",
         "Must be keyless: cop30_aws or planetary_computer.",
         "Source", "param", ""};
-
-    bool_default_map["write_discovered_bounds"] = false;
-    help_map["write_discovered_bounds"] = {"bool","false",
-        "Write discovered outlet-mode bounds for QC.",
-        "Used in bounds_mode: outlets.",
-        "Output grid", "param", ""};
-
-    bool_default_map["write_discovered_basin_polygons"] = false;
-    help_map["write_discovered_basin_polygons"] = {"bool","false",
-        "Write discovered basin polygons for QC.",
-        "Used in bounds_mode: outlets.",
-        "Output grid", "param", ""};
-
-    string_default_map["discovered_bounds_fname"] = "";
-    help_map["discovered_bounds_fname"] = {"string","",
-        "Optional filename override for discovered-bounds output.",
-        "Used only when write_discovered_bounds is true.",
-        "Output grid", "param", ""};
 
     // --- Outlet-mode group splitting (E0 validation-only) ---
     bool_default_map["auto_split_disconnected_basins"] = true;
@@ -663,7 +661,8 @@ int main(int argc, char* argv[])
         "Output grid spacing in projection units (metres for UTM).",
         "Cells are always square. Copernicus and the other 30 m sources are "
         "nominally 30 m. For cop90_aws and the catalogue sources (e.g. us_3dep) the default, "
-        "when grid_spacing is not given, is the source's native resolution. "
+        "when grid_spacing is not given, is the source's native resolution: for gb_sct_lidar "
+        "0.5 m, or 1 m with source_collection_choice phase-1 or phase-2. "
         "Coarser values resample down; finer values interpolate and add no "
         "real detail.",
         "Output grid", "param", ""};
@@ -720,7 +719,7 @@ int main(int argc, char* argv[])
 
     string_default_map["cache_dir"] = "";
     help_map["cache_dir"] = {"string","",
-        "Optional directory for caching fetched rasters.",
+        "Optional directory for caching fetched rasters, created if it does not exist.",
         "Empty (the default) means no caching: the fetch always runs. When "
         "set, a previously fetched raster covering the same request is reused "
         "instead of downloading again.",
@@ -785,6 +784,23 @@ int main(int argc, char* argv[])
          "basin_outlet_snap_min_search_radius_pixels"},
         {"basin_outlet_max_search_radius_pixels",
          "basin_outlet_snap_max_search_radius_pixels"} });
+    // 2026-12-31: declared but never read. The two bools asked for an output,
+    // so a run that went on would look as if it had written it.
+    pp.set_removed_keys({
+        {"write_discovered_bounds",
+         "write_discovered_bounds never had any effect and has been removed. With "
+         "outlet_box_choice: radius the box of each outlet is always written to "
+         "<write_fname>_outlet_bounds_status.csv, and the box of each DEM to "
+         "<write_fname>_dem_groups.csv (not with basin_nested_stop_level: coarse)"},
+        {"write_discovered_basin_polygons",
+         "write_discovered_basin_polygons never had any effect and has been removed. With "
+         "outlet_box_choice: radius the basin polygons of each DEM that is kept are written to "
+         "<write_fname>_group_NNNN_basin_outlines.fgb by write_basin_outlines_fgb, which is "
+         "true by default (not with basin_nested_stop_level: coarse)"} });
+    pp.set_ignored_keys({
+        {"discovered_bounds_fname",
+         "discovered_bounds_fname never had any effect and has been removed: the file names are "
+         "<write_fname>_outlet_bounds_status.csv and <write_fname>_dem_groups.csv"} });
     pp.parse_all_parameters(
         float_default_map,
         int_default_map,
@@ -1077,16 +1093,17 @@ int main(int argc, char* argv[])
     if ((is_catalogue(parsed_source) || parsed_source == lsdtt::lsdtt_dem_source::cop90_aws) &&
         !pp.parameter_supplied("grid_spacing"))
     {
-        const lsdtt::lsdtt_dem_source_info& info = lsdtt::dem_source_info(parsed_source);
-        const double native = ff["source_resolution_metres"] > 0.0f
-                            ? static_cast<double>(ff["source_resolution_metres"])
-                            : info.default_resolution_metres;
+        const std::string collection = to_lower_copy(sf["source_collection_choice"]);
+        const double native = lsdtt::default_dem_grid_spacing(
+            parsed_source, static_cast<double>(ff["source_resolution_metres"]), collection);
         ff["grid_spacing"] = static_cast<float>(native);
         std::ostringstream text;
         text << native;
         pp.record_resolved_parameter("grid_spacing", text.str());
-        std::cout << "grid_spacing not given: using " << info.name << "'s native "
-                  << native << " m.\n";
+        std::cout << "grid_spacing not given: using "
+                  << lsdtt::dem_source_name(parsed_source)
+                  << (collection.empty() || collection == "latest" ? "" : " " + collection)
+                  << "'s native " << native << " m.\n";
     }
 
     if (parsed_fallback_source == lsdtt::lsdtt_dem_source::opentopography)
@@ -1456,26 +1473,33 @@ int main(int argc, char* argv[])
     lsdtt::lsdtt_coastal_mask_resolution outlet_coastal_mask_resolution;
     bool have_outlet_coastal_mask = false;
     lsdtt::lsdtt_dem_source outlet_prefetch_source_selected = parsed_prefetch_source;
-    lsdtt::lsdtt_dem_source outlet_prefetch_source_requested = parsed_prefetch_source;
-    bool have_outlet_prefetch_plan = false;
     const bool size_to_basins =
         bounds_mode == "outlets" && to_lower_copy(sf["outlet_box_choice"]) == "reported_area";
+    const bool fetch_coarse_prefetch =
+        bounds_mode == "outlets" && !size_to_basins &&
+        lsdtt::coarse_prefetch_is_output(bf["basin_nested_enable"], sf["basin_nested_stop_level"]);
 
     if (bounds_mode == "outlets" && !size_to_basins)
     {
+        for (const char* key : {"prefetch_max_iters", "prefetch_expand_factor"})
+            if (pp.parameter_supplied(key))
+                std::cerr << "WARNING: " << key << " is set but is only used with "
+                             "outlet_box_choice: reported_area, so it is ignored. For a basin that "
+                             "runs off its DEM, raise prefetch_initial_radius_km or use "
+                             "outlet_box_choice: reported_area.\n";
+
         lsdtt::lsdtt_dem_source selected_prefetch_source = parsed_prefetch_source;
         bool prefetch_ot_key_ready = false;
         std::string prefetch_ot_key_source;
 
-        if (bf["basin_nested_enable"] &&
+        if (fetch_coarse_prefetch &&
             parsed_prefetch_source == lsdtt::lsdtt_dem_source::opentopography)
         {
             lsdtt::lsdtt_secret_request prefetch_key_request;
             prefetch_key_request.env_var = "OT_API_KEY";
             prefetch_key_request.file_env_var = "OT_API_KEY_FILE";
             prefetch_key_request.prompt = "OpenTopography API key (input hidden): ";
-            // Step 4 plumbing only: do not prompt yet before coarse-stage fetch
-            // execution is wired in.
+            // The fetch itself prompts for a key if there is none.
             prefetch_key_request.allow_prompt = false;
 
             const lsdtt::lsdtt_secret_result prefetch_secret =
@@ -1501,19 +1525,16 @@ int main(int argc, char* argv[])
             {
                 std::cerr << "WARNING: coarse prefetch requested opentopography but no "
                              "credential was resolved and fallback is disabled. "
-                             "Nested coarse prefetch may fail when Step 4 fetch "
-                             "execution is enabled. Reason: "
+                             "The coarse prefetch may fail. Reason: "
                           << prefetch_secret.message << "\n";
             }
         }
 
-        if (bf["basin_nested_enable"])
+        if (fetch_coarse_prefetch)
         {
-            have_outlet_prefetch_plan = true;
             outlet_prefetch_source_selected = selected_prefetch_source;
-            outlet_prefetch_source_requested = parsed_prefetch_source;
 
-            std::cout << "--- Nested prefetch plan (Step 4 plumbing) ---\n"
+            std::cout << "--- Coarse prefetch plan ---\n"
                       << "Requested source : "
                       << lsdtt::dem_source_name(parsed_prefetch_source) << "\n"
                       << "Selected source  : "
@@ -1588,8 +1609,6 @@ int main(int argc, char* argv[])
 
         lsdtt::lsdtt_outlet_bounds_discovery_options discovery_options;
         discovery_options.initial_radius_km = static_cast<double>(ff["prefetch_initial_radius_km"]);
-        discovery_options.expand_factor = static_cast<double>(ff["prefetch_expand_factor"]);
-        discovery_options.max_iters = ifs["prefetch_max_iters"];
 
         lsdtt::lsdtt_outlet_bounds_discovery_result discovery =
             lsdtt::discover_outlet_bounds(outlet_points, discovery_options);
@@ -1955,298 +1974,41 @@ int main(int argc, char* argv[])
         return true;
     };
 
-    struct group_verify_result
+    // Checks the basins of a group on a fetched DEM: pits filled, outlets
+    // snapped, every basin pixel clear of the edges and of nodata. Shared with
+    // the Python binding (lsdtt_outlet_basin_verification_cpu).
+    const lsdtt::lsdtt_outlet_basin_verification_options outlet_check_options = [&]()
     {
-        bool ok = false;
-        double min_edge_margin_px = 0.0;
-        double min_nodata_margin_px = 0.0;
-        bool tight_bbox_valid = false;
-        double tight_west = 0.0;
-        double tight_south = 0.0;
-        double tight_east = 0.0;
-        double tight_north = 0.0;
-        std::string message;
-    };
+        lsdtt::lsdtt_outlet_basin_verification_options o;
+        o.snapping_method = to_lower_copy(sf["basin_outlet_snapping_method"]);
+        o.contributing_pixels_threshold =
+            static_cast<std::uint64_t>(ifs["basin_outlet_contributing_pixels_threshold"]);
+        o.min_search_radius_pixels = ifs["basin_outlet_snap_min_search_radius_pixels"];
+        o.max_search_radius_pixels = ifs["basin_outlet_snap_max_search_radius_pixels"];
+        o.required_edge_buffer_pixels = ifs["final_basin_edge_buffer_pixels"];
+        o.required_nodata_buffer_pixels = ifs["final_basin_nodata_buffer_pixels"];
+        o.tight_bbox_buffer_pixels = ifs["tight_basin_bbox_buffer_pixels"];
+        return o;
+    }();
 
     auto verify_group_dem =
         [&](const std::string& dem_path,
-            const lsdtt::lsdtt_dem_group& group,
-            int required_edge_buffer_px,
-            int required_nodata_buffer_px) -> group_verify_result
+            const lsdtt::lsdtt_dem_group& group) -> lsdtt::lsdtt_outlet_basin_verification_result
     {
-        group_verify_result out;
-        out.min_edge_margin_px = std::numeric_limits<double>::infinity();
-        out.min_nodata_margin_px = std::numeric_limits<double>::infinity();
-
-        lsdtt::lsdtt_raster_cpu dem;
         try
         {
             lsdtt::lsdtt_data_loader loader;
             loader.open_raster(dem_path);
-            dem = lsdtt::lsdtt_raster_cpu(loader);
+            return lsdtt::verify_outlet_group_basins(
+                lsdtt::lsdtt_raster_cpu(loader), group, outlet_discovery_result.records,
+                outlet_check_options);
         }
         catch (const std::exception& e)
         {
-            out.message = std::string("could not load final DEM for verification: ") + e.what();
+            lsdtt::lsdtt_outlet_basin_verification_result out;
+            out.message = std::string("could not check the basins on ") + dem_path + ": " + e.what();
             return out;
         }
-
-        const lsdtt::lsdtt_raster_meta& meta = dem.get_meta();
-        const lsdtt::lsdtt_array2d_u8& mask = dem.get_mask_array();
-
-        lsdtt::lsdtt_flowinfo_options flow_options;
-        flow_options.boundary_conditions = "oooo";
-        flow_options.interior_nodata_is_outlet = true;
-        flow_options.allow_pits_as_outlets = true;
-
-        lsdtt::lsdtt_flowinfo flow;
-        try
-        {
-            flow.create(dem.get_data_array(), mask, meta, flow_options);
-        }
-        catch (const std::exception& e)
-        {
-            out.message = std::string("could not build flow routing for verification: ") + e.what();
-            return out;
-        }
-
-        // lsdtt_coordinate_transform owns the OGR handles and hides them behind
-        // a pimpl, so this CLI needs no GDAL header. It throws where the raw
-        // OGR calls returned null or false, hence the try/catch here and at
-        // each transform below -- the control flow is unchanged.
-        if (meta.crs_wkt.empty())
-        {
-            out.message = "could not parse DEM projection for verification";
-            return out;
-        }
-
-        lsdtt::lsdtt_coordinate_transform tx;
-        lsdtt::lsdtt_coordinate_transform tx_to_wgs84;
-        try
-        {
-            tx = lsdtt::lsdtt_coordinate_transform::from_source_epsg(
-                4326, meta.crs_wkt);
-            tx_to_wgs84 = lsdtt::lsdtt_coordinate_transform::from_epsg(
-                meta.crs_wkt, 4326);
-        }
-        catch (const std::exception&)
-        {
-            out.message = "could not create EPSG:4326<->DEM transforms for verification";
-            return out;
-        }
-
-        const int n_cols = meta.n_cols;
-        const int n_rows = meta.n_rows;
-
-        const std::string snap_method = to_lower_copy(sf["basin_outlet_snapping_method"]);
-        lsdtt::lsdtt_square_snap_options square_snap_options;
-        square_snap_options.contributing_pixels_threshold =
-            static_cast<std::uint64_t>(ifs["basin_outlet_contributing_pixels_threshold"]);
-        square_snap_options.min_search_radius_pixels =
-            ifs["basin_outlet_snap_min_search_radius_pixels"];
-        square_snap_options.max_search_radius_pixels =
-            ifs["basin_outlet_snap_max_search_radius_pixels"];
-
-        lsdtt::lsdtt_downstream_snap_options downstream_snap_options;
-        downstream_snap_options.contributing_pixels_threshold =
-            static_cast<std::uint64_t>(ifs["basin_outlet_contributing_pixels_threshold"]);
-
-        bool all_ok = true;
-        std::string fail_message;
-        bool has_basin_pixels = false;
-        int basin_r_min = n_rows;
-        int basin_r_max = -1;
-        int basin_c_min = n_cols;
-        int basin_c_max = -1;
-
-        for (std::size_t rec_idx : group.record_indices)
-        {
-            const auto& rec = outlet_discovery_result.records[rec_idx];
-            double x = rec.longitude;
-            double y = rec.latitude;
-            try
-            {
-                tx.transform_in_place(x, y);
-            }
-            catch (const std::exception&)
-            {
-                all_ok = false;
-                fail_message = "outlet transform failed on final DEM";
-                break;
-            }
-
-            int col = -1;
-            int row = -1;
-            try
-            {
-                col = lsdtt::col_from_x(meta, x);
-                row = lsdtt::row_from_y(meta, y);
-            }
-            catch (const std::exception&)
-            {
-                all_ok = false;
-                fail_message = "outlet lies outside final DEM";
-                break;
-            }
-
-            if (row < 0 || row >= n_rows || col < 0 || col >= n_cols)
-            {
-                all_ok = false;
-                fail_message = "outlet lies outside final DEM";
-                break;
-            }
-
-            const lsdtt::lsdtt_snap_result snap = lsdtt::snap_pixel_by_method(
-                flow, row, col, snap_method, square_snap_options,
-                downstream_snap_options);
-            if (snap.status != lsdtt::lsdtt_snap_status::success)
-            {
-                all_ok = false;
-                fail_message = snap_method == "none"
-                    ? "outlet pixel is invalid on final DEM"
-                    : "could not snap outlet to channel cell (" + snap_method + ")";
-                break;
-            }
-            const std::int64_t snapped_flat = snap.snapped_flat;
-
-            const lsdtt::lsdtt_flat_index_slice basin_pixels =
-                flow.upslope_nodes(snapped_flat);
-
-            for (std::int64_t flat : basin_pixels)
-            {
-                const int br = flow.row_from_flat_unchecked(flat);
-                const int bc = flow.col_from_flat_unchecked(flat);
-                has_basin_pixels = true;
-                basin_r_min = std::min(basin_r_min, br);
-                basin_r_max = std::max(basin_r_max, br);
-                basin_c_min = std::min(basin_c_min, bc);
-                basin_c_max = std::max(basin_c_max, bc);
-
-                const int edge_margin = std::min(
-                    std::min(br, n_rows - 1 - br),
-                    std::min(bc, n_cols - 1 - bc));
-                out.min_edge_margin_px =
-                    std::min(out.min_edge_margin_px, static_cast<double>(edge_margin));
-
-                if (edge_margin < required_edge_buffer_px)
-                {
-                    all_ok = false;
-                    fail_message = "basin pixel buffer to raster edge is too small";
-                    break;
-                }
-
-                int nodata_margin = required_nodata_buffer_px + 1;
-                bool found_nodata = false;
-                for (int r = std::max(0, br - required_nodata_buffer_px);
-                     r <= std::min(n_rows - 1, br + required_nodata_buffer_px) && !found_nodata;
-                     ++r)
-                {
-                    for (int c = std::max(0, bc - required_nodata_buffer_px);
-                         c <= std::min(n_cols - 1, bc + required_nodata_buffer_px);
-                         ++c)
-                    {
-                        if (mask(r, c) == 0)
-                        {
-                            nodata_margin = std::max(std::abs(r - br), std::abs(c - bc));
-                            found_nodata = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (found_nodata)
-                {
-                    out.min_nodata_margin_px =
-                        std::min(out.min_nodata_margin_px, static_cast<double>(nodata_margin));
-                    if (nodata_margin <= required_nodata_buffer_px)
-                    {
-                        all_ok = false;
-                        fail_message = "basin pixel buffer to nodata is too small";
-                        break;
-                    }
-                }
-                else
-                {
-                    out.min_nodata_margin_px =
-                        std::min(out.min_nodata_margin_px,
-                                 static_cast<double>(required_nodata_buffer_px + 1));
-                }
-            }
-
-            if (!all_ok)
-            {
-                break;
-            }
-        }
-
-        if (has_basin_pixels)
-        {
-            const int tight_buffer_px = ifs["tight_basin_bbox_buffer_pixels"];
-            const int r0 = std::max(0, basin_r_min - tight_buffer_px);
-            const int r1 = std::min(n_rows - 1, basin_r_max + tight_buffer_px);
-            const int c0 = std::max(0, basin_c_min - tight_buffer_px);
-            const int c1 = std::min(n_cols - 1, basin_c_max + tight_buffer_px);
-
-            const double x_min = meta.x_min + static_cast<double>(c0) * meta.cell_size;
-            const double x_max = meta.x_min + static_cast<double>(c1 + 1) * meta.cell_size;
-            const double y_max = meta.y_max() - static_cast<double>(r0) * meta.cell_size;
-            const double y_min = meta.y_max() - static_cast<double>(r1 + 1) * meta.cell_size;
-
-            double x[4] = {x_min, x_min, x_max, x_max};
-            double y[4] = {y_min, y_max, y_min, y_max};
-            bool corners_ok = true;
-            try
-            {
-                for (int k = 0; k < 4; ++k) tx_to_wgs84.transform_in_place(x[k], y[k]);
-            }
-            catch (const std::exception&)
-            {
-                corners_ok = false;
-            }
-            if (corners_ok)
-            {
-                out.tight_west = std::min(std::min(x[0], x[1]), std::min(x[2], x[3]));
-                out.tight_east = std::max(std::max(x[0], x[1]), std::max(x[2], x[3]));
-                out.tight_south = std::min(std::min(y[0], y[1]), std::min(y[2], y[3]));
-                out.tight_north = std::max(std::max(y[0], y[1]), std::max(y[2], y[3]));
-                out.tight_west = std::max(-180.0, std::min(180.0, out.tight_west));
-                out.tight_east = std::max(-180.0, std::min(180.0, out.tight_east));
-                out.tight_south = std::max(-90.0, std::min(90.0, out.tight_south));
-                out.tight_north = std::max(-90.0, std::min(90.0, out.tight_north));
-                out.tight_bbox_valid =
-                    out.tight_west < out.tight_east && out.tight_south < out.tight_north;
-            }
-        }
-
-        if (out.min_edge_margin_px == std::numeric_limits<double>::infinity())
-        {
-            out.min_edge_margin_px = -1.0;
-        }
-        if (out.min_nodata_margin_px == std::numeric_limits<double>::infinity())
-        {
-            out.min_nodata_margin_px = -1.0;
-        }
-
-        out.ok = all_ok;
-        out.message = all_ok ? "verification passed" : fail_message;
-        return out;
-    };
-
-    auto expand_bbox_for_retry =
-        [&](double factor, double& west, double& south, double& east, double& north)
-    {
-        const double cx = 0.5 * (west + east);
-        const double cy = 0.5 * (south + north);
-        const double hx = 0.5 * (east - west) * factor;
-        const double hy = 0.5 * (north - south) * factor;
-        west = cx - hx;
-        east = cx + hx;
-        south = cy - hy;
-        north = cy + hy;
-        if (west < -180.0) west = -180.0;
-        if (east > 180.0) east = 180.0;
-        if (south < -90.0) south = -90.0;
-        if (north > 90.0) north = 90.0;
     };
 
     auto sanitize_csv_field = [&](std::string s) -> std::string
@@ -2270,16 +2032,11 @@ int main(int argc, char* argv[])
             loader.open_raster(dem_path);
             lsdtt::lsdtt_raster_cpu dem(loader);
 
-            const lsdtt::lsdtt_raster_meta& meta = dem.get_meta();
-            const lsdtt::lsdtt_array2d_u8& mask = dem.get_mask_array();
-
-            lsdtt::lsdtt_flowinfo_options flow_options;
-            flow_options.boundary_conditions = "oooo";
-            flow_options.interior_nodata_is_outlet = true;
-            flow_options.allow_pits_as_outlets = true;
-
-            lsdtt::lsdtt_flowinfo flow;
-            flow.create(dem.get_data_array(), mask, meta, flow_options);
+            // Filled, as the check of the group is: the outlines are the
+            // basins that were checked. meta is the routing's own grid.
+            const lsdtt::lsdtt_filled_outlet_routing routing = lsdtt::route_filled_outlet_dem(dem);
+            const lsdtt::lsdtt_raster_meta& meta = routing.meta;
+            const lsdtt::lsdtt_flow_base& flow = *routing.flow;
 
             if (meta.crs_wkt.empty())
             {
@@ -2604,9 +2361,6 @@ int main(int argc, char* argv[])
             points[i].latitude = smp.point.y;
             points[i].coordinate_decimals = smp.coordinate_decimals;
             points[i].reported_area_km2 = smp.reported_area_m2 / 1.0e6;
-            boxes[i].point_id = smp.input_row;
-            boxes[i].longitude = smp.point.x;
-            boxes[i].latitude = smp.point.y;
             if (smp.point.status != lsdtt::lsdtt_point_input_status::success)
             {
                 sizes[i].status = "invalid_coordinate";
@@ -2632,9 +2386,7 @@ int main(int argc, char* argv[])
                 }
             }
             const lsdtt::lsdtt_outlet_dem_size& z = sizes[i];
-            boxes[i].status = z.usable() ? "ok" : z.status;
-            boxes[i].west = z.box.west; boxes[i].south = z.box.south;
-            boxes[i].east = z.box.east; boxes[i].north = z.box.north;
+            boxes[i] = lsdtt::fitted_box_record(smp.input_row, points[i], z);
             std::cout << "Outlet row " << smp.input_row << ": " << z.status << ", " << z.n_dems
                       << " DEM(s)" << (z.detail.empty() ? "" : "; " + z.detail) << "\n";
         }
@@ -2663,84 +2415,54 @@ int main(int argc, char* argv[])
                       "status,message\n" << std::setprecision(10);
 
         // Step 3: one DEM per group, with every basin checked on it.
+        lsdtt::lsdtt_fitted_group_options group_options;
+        group_options.verify = bf["verify_final_resolution_basins"];
+        group_options.max_fetches = ifs["final_verify_max_iters"];
+        group_options.expand_factor = static_cast<double>(ff["final_verify_expand_factor"]);
+        group_options.check = final_check;
         int n_groups_ok = 0;
-        for (lsdtt::lsdtt_dem_group& group : groups)
+        for (const lsdtt::lsdtt_dem_group& group : groups)
         {
             std::ostringstream suffix;
             suffix << "_group_" << std::setw(4) << std::setfill('0') << group.group_id << "_DEM.tif";
             const std::string path = pp.make_output_path(suffix.str());
-            lsdtt::lsdtt_lonlat_box box{group.west, group.south, group.east, group.north};
-            const bool verify = bf["verify_final_resolution_basins"];
-            const int max_attempts = verify ? ifs["final_verify_max_iters"] : 1;
             fetched_dem fetched;
-            std::string failure;
-            int n_incomplete = 0, attempt = 1;
-            for (;; ++attempt)
-            {
-                n_incomplete = 0;
-                std::vector<lsdtt::lsdtt_outlet_basin_extent> found(group.record_indices.size());
-                try
-                {
-                    fetched = fetch_box(options, box, path, "group_final", attempt, group.group_id,
-                                        "group DEM");
-                    if (lsdtt::trim_outer_nodata_ring(path, &fetched.result.n_cols, &fetched.result.n_rows))
-                        std::cout << "Group " << group.group_id
-                                  << ": the outermost ring of pixels held the only nodata and was trimmed.\n";
-                    if (verify)
-                    {
-                        const lsdtt::lsdtt_outlet_basin_dem dem(load_dem(path), box);
-                        for (std::size_t k = 0; k < found.size(); ++k)
-                            found[k] = dem.measure(points[group.record_indices[k]], final_check);
-                    }
-                }
-                catch (const std::exception& e)
-                {
-                    failure = e.what();
-                    break;
-                }
-                if (!verify) break;
-                bool widened = false;
-                for (std::size_t k = 0; k < found.size(); ++k)
-                {
-                    const std::size_t i = group.record_indices[k];
-                    sizes[i].basin = found[k];
-                    sizes[i].status = found[k].status;
-                    sizes[i].detail = found[k].detail;
-                    if (!found[k].reaches_a_side()) continue;
-                    ++n_incomplete;
-                    if (attempt < max_attempts)
-                        widened = lsdtt::widen_reached_sides(
-                                      box, found[k], points[i].longitude, points[i].latitude,
-                                      static_cast<double>(ff["final_verify_expand_factor"])) || widened;
-                }
-                if (!widened) break;
-                std::cout << "Group " << group.group_id << ": " << n_incomplete
-                          << " basin(s) reach the side of the DEM; fetching a wider one.\n";
-            }
+            const lsdtt::lsdtt_fitted_group_result final_dem = lsdtt::fetch_fitted_group_dem(
+                group, points, sizes, group_options,
+                {[&](const lsdtt::lsdtt_lonlat_box& box, int attempt)
+                 {
+                     fetched = fetch_box(options, box, path, "group_final", attempt, group.group_id,
+                                         "group DEM");
+                     if (lsdtt::trim_outer_nodata_ring(path, &fetched.result.n_cols, &fetched.result.n_rows))
+                         std::cout << "Group " << group.group_id
+                                   << ": the outermost ring of pixels held the only nodata and was trimmed.\n";
+                 },
+                 [&] { return load_dem(path); },
+                 [&](int n_incomplete)
+                 {
+                     std::cout << "Group " << group.group_id << ": " << n_incomplete
+                               << " basin(s) reach the side of the DEM; fetching a wider one.\n";
+                 }});
+            const lsdtt::lsdtt_lonlat_box& box = final_dem.box;
             if (!stale_link_message.empty())
             {
                 std::cerr << "FATAL: " << stale_link_message << "\n";
                 return 1;
             }
-            for (const std::size_t i : group.record_indices)
-            {
-                group_of[i] = group.group_id;
-                if (failure.empty()) continue;
-                sizes[i].status = "fetch_failed";
-                sizes[i].detail = failure;
-            }
-            const bool ok = failure.empty();
+            for (const std::size_t i : group.record_indices) group_of[i] = group.group_id;
+            const bool ok = final_dem.ok();
             n_groups_ok += ok ? 1 : 0;
             groups_csv << group.group_id << ',' << path << ',' << lsdtt::dem_source_name(options.source)
                        << ',' << lsdtt::dem_source_name(ok ? fetched.used.source : options.source) << ','
                        << group.record_indices.size() << ',' << box.west << ',' << box.south << ','
                        << box.east << ',' << box.north << ','
                        << lsdtt::approximate_bbox_area_km2(box.west, box.south, box.east, box.north) << ','
-                       << (ok && verify && n_incomplete == 0 ? 1 : 0) << ',' << (verify ? attempt : 0)
+                       << (ok && group_options.verify && final_dem.n_incomplete == 0 ? 1 : 0) << ','
+                       << (group_options.verify ? final_dem.n_fetches : 0)
                        << ",-1,-1," << (ok ? "ok" : "failed") << ','
-                       << one_line(!ok ? failure
-                                       : n_incomplete > 0
-                                             ? std::to_string(n_incomplete) + " incomplete basin(s)"
+                       << one_line(!ok ? final_dem.failure
+                                       : final_dem.n_incomplete > 0
+                                             ? std::to_string(final_dem.n_incomplete) + " incomplete basin(s)"
                                              : std::string()) << '\n';
             if (ok)
             {
@@ -2750,7 +2472,7 @@ int main(int argc, char* argv[])
             else
             {
                 std::cerr << "WARNING: group " << group.group_id << " could not be fetched: "
-                          << failure << "\n";
+                          << final_dem.failure << "\n";
             }
         }
 
@@ -2799,6 +2521,16 @@ int main(int argc, char* argv[])
         }
         std::cout << "--- Outlets ---\n";
         for (const auto& c : counts) std::cout << c.first << ": " << c.second << "\n";
+        std::cout << std::flush;
+        for (const auto& c : counts)
+        {
+            const std::string advice = lsdtt::outlet_dem_size_advice(c.first);
+            if (advice.empty()) continue;
+            std::cerr << "WARNING: " << c.second << " outlet(s) are " << c.first << " (input rows";
+            for (std::size_t i = 0; i < n_outlets; ++i)
+                if (sizes[i].status == c.first) std::cerr << ' ' << outlets.samples[i].input_row;
+            std::cerr << "): " << advice << ".\n";
+        }
         std::cout << "Wrote: " << sizes_path << "\n" << "Wrote: " << groups_path << "\n\n";
         lsdtt::lsdtt_run_record::add_output(sizes_path);
         lsdtt::lsdtt_run_record::add_output(groups_path);
@@ -2877,7 +2609,7 @@ int main(int argc, char* argv[])
                 << sanitize_csv_field(message) << '\n';
         };
 
-        if (nested_enabled && have_outlet_prefetch_plan)
+        if (fetch_coarse_prefetch)
         {
             lsdtt::lsdtt_fetch_options coarse_options = options;
             coarse_options.source = outlet_prefetch_source_selected;
@@ -2894,9 +2626,9 @@ int main(int argc, char* argv[])
 
             const std::string coarse_out_path = pp.make_output_path("_coarse_prefetch_DEM.tif");
 
-            std::cout << "--- Coarse prefetch fetch (Step 4) ---\n"
+            std::cout << "--- Coarse prefetch fetch ---\n"
                       << "Requested source : "
-                      << lsdtt::dem_source_name(outlet_prefetch_source_requested) << "\n"
+                      << lsdtt::dem_source_name(parsed_prefetch_source) << "\n"
                       << "Selected source  : "
                       << lsdtt::dem_source_name(coarse_options.source) << "\n"
                       << "Bounding box     : " << coarse_options.west << ", "
@@ -2928,22 +2660,6 @@ int main(int argc, char* argv[])
                                             "ok",
                                             coarse_safe_message);
                     print_fetch_success(coarse_used_options, coarse_result);
-
-                    if (nested_stop_level != "coarse" &&
-                        bf["discard_intermediate_rasters"])
-                    {
-                        std::error_code ec;
-                        if (std::filesystem::remove(coarse_out_path, ec))
-                        {
-                            std::cout << "Discarded intermediate coarse raster: "
-                                      << coarse_out_path << "\n\n";
-                        }
-                        else if (ec)
-                        {
-                            std::cerr << "WARNING: could not remove intermediate coarse raster '"
-                                      << coarse_out_path << "': " << ec.message() << "\n";
-                        }
-                    }
                 }
                 else
                 {
@@ -2974,7 +2690,7 @@ int main(int argc, char* argv[])
                           << "continuing with radius-derived outlet bounds.\n\n";
             }
 
-            if (nested_stop_level == "coarse" && coarse_prefetch_ok)
+            if (coarse_prefetch_ok)
             {
                 std::cout << "Stop level 'coarse' reached; skipping 90 m / 30 m stages.\n";
                 pp.print_help(
@@ -3038,6 +2754,9 @@ int main(int argc, char* argv[])
                       << "Run final stage : " << (stop_after_90m ? "no" : "yes") << "\n\n";
         }
 
+        // A group that fails the basin check is reported and the others are
+        // still fetched, as with outlet_box_choice: reported_area.
+        std::vector<int> failed_groups;
         for (const lsdtt::lsdtt_dem_group& group : groups)
         {
             std::ostringstream suffix;
@@ -3064,10 +2783,6 @@ int main(int argc, char* argv[])
                 bf["tight_basin_bbox_refetch"] && (group_options.size_px <= 0);
 
             const bool do_verify = bf["verify_final_resolution_basins"];
-            const int edge_buffer_px = ifs["final_basin_edge_buffer_pixels"];
-            const int nodata_buffer_px = ifs["final_basin_nodata_buffer_pixels"];
-            const double verify_expand_factor = static_cast<double>(ff["final_verify_expand_factor"]);
-            const int verify_max_iters = ifs["final_verify_max_iters"];
 
             if (run_90m_stage)
             {
@@ -3161,7 +2876,7 @@ int main(int argc, char* argv[])
                              << lsdtt::approximate_bbox_area_km2(
                                     stage90_options.west, stage90_options.south,
                                     stage90_options.east, stage90_options.north)
-                             << ",0,0,-1,-1,failed," << stage90_safe_message << '\n';
+                             << ",0,0,-1,-1,failed," << sanitize_csv_field(stage90_safe_message) << '\n';
                     std::cerr << "COULD NOT FETCH (90 m stage): " << stage90_safe_message << "\n";
                     return 1;
                 }
@@ -3185,7 +2900,7 @@ int main(int argc, char* argv[])
                              << lsdtt::approximate_bbox_area_km2(
                                     stage90_options.west, stage90_options.south,
                                     stage90_options.east, stage90_options.north)
-                             << ",0,0,-1,-1,failed," << stage90_safe_message << '\n';
+                             << ",0,0,-1,-1,failed," << sanitize_csv_field(stage90_safe_message) << '\n';
                     std::cerr << "FATAL: " << stage90_safe_message << "\n";
                     return 1;
                 }
@@ -3201,19 +2916,27 @@ int main(int argc, char* argv[])
 
                 print_fetch_success(stage90_used_options, stage90_result);
 
-                if (allow_tight_refetch)
+                lsdtt::lsdtt_outlet_basin_verification_result stage90_check;
+                if (allow_tight_refetch || (stop_after_90m && do_verify))
+                    stage90_check = verify_group_dem(stage90_path, group);
+
+                if (stop_after_90m && do_verify && !stage90_check.ok)
+                    std::cerr << "WARNING: group " << group.group_id
+                              << ": the basin check failed on the 90 m DEM, which is kept: "
+                              << stage90_check.message << "\n"
+                              << lsdtt::outlet_group_failure_advice(
+                                     stage90_check, outlet_check_options,
+                                     {stage90_options.west, stage90_options.south,
+                                      stage90_options.east, stage90_options.north},
+                                     stage90_options.grid_spacing);
+                if (allow_tight_refetch && !stop_after_90m)
                 {
-                    const group_verify_result stage90_characterization =
-                        verify_group_dem(stage90_path,
-                                         group,
-                                         edge_buffer_px,
-                                         nodata_buffer_px);
-                    if (stage90_characterization.tight_bbox_valid)
+                    if (stage90_check.tight_bbox_valid)
                     {
-                        group_options.west = stage90_characterization.tight_west;
-                        group_options.south = stage90_characterization.tight_south;
-                        group_options.east = stage90_characterization.tight_east;
-                        group_options.north = stage90_characterization.tight_north;
+                        group_options.west = stage90_check.tight_west;
+                        group_options.south = stage90_check.tight_south;
+                        group_options.east = stage90_check.tight_east;
+                        group_options.north = stage90_check.tight_north;
                         std::cout << "Tight basin bounds from 90 m stage: "
                                   << group_options.west << ", " << group_options.south
                                   << " to " << group_options.east << ", "
@@ -3223,7 +2946,7 @@ int main(int argc, char* argv[])
                     {
                         std::cerr << "WARNING: could not derive tight basin bounds from 90 m stage for group "
                                   << group.group_id << "; using group bbox. "
-                                  << stage90_characterization.message << "\n";
+                                  << stage90_check.message << "\n";
                     }
                 }
 
@@ -3259,23 +2982,38 @@ int main(int argc, char* argv[])
                              << lsdtt::approximate_bbox_area_km2(
                                     stage90_options.west, stage90_options.south,
                                     stage90_options.east, stage90_options.north)
-                             << ",1,1,-1,-1,ok,stopped at 90m stage\n";
+                             << ',' << (do_verify && stage90_check.ok ? 1 : 0) << ','
+                             << (do_verify ? 1 : 0) << ','
+                             << stage90_check.min_edge_margin_pixels << ','
+                             << stage90_check.min_nodata_margin_pixels
+                             << ",ok,stopped at 90m stage"
+                             << (do_verify ? "; " + sanitize_csv_field(stage90_check.message)
+                                           : std::string("; verification disabled"))
+                             << '\n';
                     continue;
                 }
             }
 
             int verify_iters = 0;
-            group_verify_result verify_result;
-            bool fetch_success = false;
-            bool tight_refetch_done = false;
+            lsdtt::lsdtt_outlet_basin_verification_result verify_result;
             std::string safe_message;
             lsdtt::lsdtt_fetch_options used_options;
             lsdtt::lsdtt_fetch_result result;
-            const bool request_tight_refetch = allow_tight_refetch;
-            const int max_attempts = std::max((do_verify ? verify_max_iters : 1),
-                                              request_tight_refetch ? 2 : 1);
 
-            for (int attempt = 1; attempt <= max_attempts; ++attempt)
+            // Decides, from the check of each DEM, whether to keep it or which
+            // box to fetch next. The loop ends only on a DEM that was fetched
+            // for the box in group_options, so the manifest describes it.
+            lsdtt::lsdtt_outlet_refetch_options refetch_options;
+            refetch_options.verify = do_verify;
+            refetch_options.max_iters = ifs["final_verify_max_iters"];
+            refetch_options.expand_factor = static_cast<double>(ff["final_verify_expand_factor"]);
+            refetch_options.tight_refetch = allow_tight_refetch;
+            lsdtt::lsdtt_outlet_group_refetch refetch(
+                {group_options.west, group_options.south, group_options.east, group_options.north},
+                refetch_options);
+            lsdtt::lsdtt_outlet_refetch_action action = lsdtt::lsdtt_outlet_refetch_action::fail;
+
+            for (int attempt = 1;; ++attempt)
             {
                 std::cout << "--- Fetching group " << group.group_id
                           << " (attempt " << attempt << ") ---\n"
@@ -3358,7 +3096,7 @@ int main(int argc, char* argv[])
                              << lsdtt::approximate_bbox_area_km2(
                                     group_options.west, group_options.south,
                                     group_options.east, group_options.north)
-                             << ",0," << verify_iters << ",-1,-1,failed," << safe_message << '\n';
+                             << ",0," << verify_iters << ",-1,-1,failed," << sanitize_csv_field(safe_message) << '\n';
 
                     std::cerr << "COULD NOT FETCH: " << safe_message << "\n\n"
                               << "This usually means no network connection, a firewall or "
@@ -3386,13 +3124,12 @@ int main(int argc, char* argv[])
                              << lsdtt::approximate_bbox_area_km2(
                                     group_options.west, group_options.south,
                                     group_options.east, group_options.north)
-                             << ",0," << verify_iters << ",-1,-1,failed," << safe_message << '\n';
+                             << ",0," << verify_iters << ",-1,-1,failed," << sanitize_csv_field(safe_message) << '\n';
 
                     std::cerr << "FATAL: " << safe_message << "\n";
                     return 1;
                 }
 
-                fetch_success = true;
                 verify_iters = attempt;
                 append_fetch_extent_row("group_final",
                                         attempt,
@@ -3403,82 +3140,59 @@ int main(int argc, char* argv[])
                                         "ok",
                                         "final-stage fetch complete");
 
-                verify_result = verify_group_dem(group_out_path,
-                                                 group,
-                                                 edge_buffer_px,
-                                                 nodata_buffer_px);
-
-                if (!do_verify)
-                {
-                    verify_result.ok = true;
-                    verify_result.message = "verification disabled";
-                }
-
-                if (request_tight_refetch &&
-                    verify_result.tight_bbox_valid &&
-                    !tight_refetch_done)
-                {
-                    const double current_area = lsdtt::approximate_bbox_area_km2(
-                        group_options.west, group_options.south,
-                        group_options.east, group_options.north);
-                    const double tight_area = lsdtt::approximate_bbox_area_km2(
-                        verify_result.tight_west, verify_result.tight_south,
-                        verify_result.tight_east, verify_result.tight_north);
-                    if (tight_area < current_area * 0.98)
-                    {
-                        std::cout << "Refetching group " << group.group_id
-                                  << " with tight basin bounds ("
-                                  << current_area << " -> " << tight_area
-                                  << " km^2).\n";
-                        group_options.west = verify_result.tight_west;
-                        group_options.south = verify_result.tight_south;
-                        group_options.east = verify_result.tight_east;
-                        group_options.north = verify_result.tight_north;
-                        tight_refetch_done = true;
-                        continue;
-                    }
-                }
-
-                if (verify_result.ok)
+                verify_result = verify_group_dem(group_out_path, group);
+                action = refetch.next(verify_result);
+                if (action == lsdtt::lsdtt_outlet_refetch_action::keep ||
+                    action == lsdtt::lsdtt_outlet_refetch_action::fail)
                 {
                     break;
                 }
 
-                if (do_verify && attempt < max_attempts)
+                const lsdtt::lsdtt_lonlat_box& next_box = refetch.box();
+                if (action == lsdtt::lsdtt_outlet_refetch_action::refetch_tight)
+                {
+                    std::cout << "Refetching group " << group.group_id
+                              << " with tight basin bounds ("
+                              << lsdtt::approximate_bbox_area_km2(
+                                     group_options.west, group_options.south,
+                                     group_options.east, group_options.north)
+                              << " -> "
+                              << lsdtt::approximate_bbox_area_km2(
+                                     next_box.west, next_box.south, next_box.east, next_box.north)
+                              << " km^2).\n";
+                }
+                else
                 {
                     std::cerr << "WARNING: group " << group.group_id
-                              << " verification failed (" << verify_result.message
-                              << "), expanding bounds and retrying.\n";
-                    expand_bbox_for_retry(verify_expand_factor,
-                                          group_options.west,
-                                          group_options.south,
-                                          group_options.east,
-                                          group_options.north);
+                              << " verification failed (" << verify_result.message << "), "
+                              << (action == lsdtt::lsdtt_outlet_refetch_action::refetch_wider
+                                      ? "expanding bounds and retrying.\n"
+                                      : "going back to the wider bounds that passed.\n");
                 }
+                group_options.west = next_box.west;
+                group_options.south = next_box.south;
+                group_options.east = next_box.east;
+                group_options.north = next_box.north;
             }
 
-            if (!fetch_success || !verify_result.ok)
+            const bool group_failed = action == lsdtt::lsdtt_outlet_refetch_action::fail;
+            const std::string check_message =
+                do_verify ? verify_result.message
+                          : "verification disabled" +
+                                (verify_result.ok ? std::string() : "; " + verify_result.message);
+            if (group_failed) failed_groups.push_back(group.group_id);
+            if (!verify_result.ok)
             {
-                manifest << group.group_id << ','
-                         << group_out_path << ','
-                         << lsdtt::dem_source_name(options.source) << ','
-                         << lsdtt::dem_source_name(used_options.source) << ','
-                         << group.record_indices.size() << ','
-                         << group_options.west << ',' << group_options.south << ','
-                         << group_options.east << ',' << group_options.north << ','
-                         << lsdtt::approximate_bbox_area_km2(
-                                group_options.west, group_options.south,
-                                group_options.east, group_options.north)
-                         << ",0," << verify_iters << ','
-                         << verify_result.min_edge_margin_px << ','
-                         << verify_result.min_nodata_margin_px << ','
-                         << "failed," << verify_result.message << '\n';
-
-                std::cerr << "FATAL: group " << group.group_id
-                          << " failed final-resolution verification after "
-                          << verify_iters << " attempt(s): "
-                          << verify_result.message << "\n";
-                return 1;
+                std::cerr << "WARNING: group " << group.group_id;
+                if (group_failed)
+                    std::cerr << " failed the basin check after " << verify_iters << " fetch(es): "
+                              << verify_result.message << "\n"
+                              << "  Do not use " << group_out_path << " for these basins.\n";
+                else
+                    std::cerr << ": the DEM is kept, but its basins did not pass the check (verify_final_"
+                                 "resolution_basins is false): " << verify_result.message << "\n";
+                std::cerr << lsdtt::outlet_group_failure_advice(
+                    verify_result, outlet_check_options, refetch.box(), group_options.grid_spacing);
             }
 
             manifest << group.group_id << ','
@@ -3491,14 +3205,15 @@ int main(int argc, char* argv[])
                      << lsdtt::approximate_bbox_area_km2(
                             group_options.west, group_options.south,
                             group_options.east, group_options.north)
-                     << ",1," << verify_iters << ','
-                     << verify_result.min_edge_margin_px << ','
-                     << verify_result.min_nodata_margin_px << ','
-                     << "ok," << verify_result.message << '\n';
+                     << ',' << (do_verify && verify_result.ok ? 1 : 0) << ','
+                     << verify_iters << ','
+                     << verify_result.min_edge_margin_pixels << ','
+                     << verify_result.min_nodata_margin_pixels << ','
+                     << (group_failed ? "failed," : "ok,") << sanitize_csv_field(check_message) << '\n';
 
             print_fetch_success(used_options, result);
 
-            if (bf["write_basin_outlines_fgb"])
+            if (bf["write_basin_outlines_fgb"] && !group_failed)
             {
                 std::string outlines_error;
                 if (write_group_basin_outlines_fgb(group_out_path,
@@ -3532,6 +3247,17 @@ int main(int argc, char* argv[])
                               << group_90m_out_path << "': " << ec.message() << "\n";
                 }
             }
+        }
+
+        if (!failed_groups.empty())
+        {
+            std::cerr << (failed_groups.size() == groups.size() ? "FATAL: " : "WARNING: ")
+                      << failed_groups.size() << " of " << groups.size()
+                      << " group(s) failed the basin check:";
+            for (const int id : failed_groups) std::cerr << ' ' << id;
+            std::cerr << ". What to change is given with each warning above; the groups are listed in "
+                      << manifest_path << "\n";
+            if (failed_groups.size() == groups.size()) return 1;
         }
     }
     else

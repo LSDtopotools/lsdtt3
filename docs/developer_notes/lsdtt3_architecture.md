@@ -185,7 +185,7 @@ lsdtt3/
 │   │   ├── lsdtt_zero_order_basin_manager_cpu.hpp/.cpp           — basins whose outlets are channel-head source pixels
 │   │   ├── lsdtt_outlet_resolution_cpu.hpp/.cpp                  — turning a request for basin outlets into flat indices
 │   │   ├── lsdtt_sample_basins_cpu.hpp/.cpp                      — points to basins: the shared snap stage, completeness, area check, nesting
-│   │   ├── lsdtt_outlet_basin_verification_cpu.hpp/.cpp          — checking outlet basins fit inside a fetched DEM
+│   │   ├── lsdtt_outlet_basin_verification_cpu.hpp/.cpp          — checking outlet basins fit inside a fetched DEM, and which box to fetch next
 │   │   ├── lsdtt_raster_algebra.hpp/.cpp                     — element-wise raster algebra
 │   │   ├── lsdtt_raster_surface_metrics_cpu.hpp/.cpp         — hillshade, moving window, polyfit metrics, surface-shape (SMAP) classification
 │   │   ├── lsdtt_surface_texture_cpu.hpp/.cpp                — MADk2, moving_window_iqr, NVD roughness metrics
@@ -1383,12 +1383,14 @@ Current CLI programs are:
   key file, never a parameter — `lsdtt_secret`), and a catalogue of keyless
   national and polar high-resolution sources (US 3DEP, ArcticDEM / REMA, Norway,
   Netherlands, Spain, Poland, Canada HRDEM, swissALTI3D, New Zealand, Scotland,
-  Japan) reached by STAC, WCS or grid-keyed buckets
+  England, Japan) reached by STAC, WCS or grid-keyed buckets
   (`dem_source_catalogue()` in `lsdtt_raster_fetch`). Size limits
   (`max_output_pixels`, `max_download_megabytes`, `max_tiles`) are checked
   before downloading; every output carries provenance metadata. Outlets mode
   fetches complete upstream basins (`lsdtt_outlet_bounds_discovery`,
-  `lsdtt_outlet_clusters`, `lsdtt_dem_grouping`). It can also fetch straight
+  `lsdtt_outlet_clusters`, `lsdtt_dem_grouping`). The coarse DEM of the merged box
+  is fetched only when it is the output (`coarse_prefetch_is_output`,
+  `basin_nested_stop_level: coarse`). It can also fetch straight
   into an oblique frame aligned with a feature (`lsdtt_oblique_frame`).
 
 - **`lsdtt-fetch-lithology.cpp`**  
@@ -1977,10 +1979,52 @@ whose CRS and spacing heuristics a fetch must not apply). Sources:
 (resolutions, surface models, vertical datum, coverage, attribution, access by
 STAC, WCS or grid-keyed bucket): `us_3dep`, `arctic_arcticdem`,
 `antarctic_rema`, `no_dtm`, `nl_ahn`, `es_mdt`, `pl_nmt`, `ca_hrdem`,
-`ch_swissalti3d`, `nz_lidar`, `gb_sct_lidar`, `jp_gsi`. Size limits are
-checked before any download; every output carries provenance metadata.
+`ch_swissalti3d`, `nz_lidar`, `gb_sct_lidar`, `gb_eng_lidar`, `jp_gsi`. A WCS
+row whose service publishes one coverage per resolution and surface model, each
+at its own URL (`gb_eng_lidar`), lists them in `wcs_layers`;
+`fetch_detail::wcs_layer_info` turns it into a single-coverage row before the
+size check and the fetch, so the chunking and staging code sees one coverage.
+Size limits are checked before any download; every output carries provenance
+metadata.
 `lsdtt_raster_fetch_detail.hpp` exposes the cache key, STAC request bodies and
 warp arguments so offline tests pin exactly what a fetch asks GDAL to do.
+
+A mosaic of source tiles goes through `fetch_detail::open_source_tiles`, never
+straight to `GDALBuildVRT`: that skips a file it cannot open, and the gap reads
+as 0 m. A tile is taken as open ocean only when the Copernicus bucket answers
+HTTP 404 for it; any other failure stops the fetch.
+
+Whether a remote file exists is asked with `fetch_detail::probe_source_file` (one
+file) or `find_existing_files` (many), never with `VSIStatExL`, which cannot tell
+a 404 from a failure. A collection with its own cell size sets
+`grid_collection::resolution_metres`.
+
+`native_spacing_bands` groups the legacy path's tiles into latitude bands of one
+longitude spacing. One band goes through the single VRT, cut and warp. Two or
+more go to `warp_spacing_bands`: one cut and one exact-transform (`-et 0`) warp
+per band into a MEM raster, each with its own XSCALE/YSCALE, then the cells next
+to each parallel are replaced from a strip holding rows of both bands, because a
+kernel at the edge of a source is one-sided. Do not pass tiles of several
+spacings to `GDALBuildVRT` with default options: it resamples them to the mean
+spacing with nearest neighbour. `pc_search_items` holds the Planetary Computer
+paging loop and takes the request function as an argument, so tests supply
+canned pages.
+
+Outlets mode (`outlet_box_choice: radius`) checks each group DEM with
+`verify_outlet_group_basins` and asks `lsdtt_outlet_group_refetch` which box to
+fetch next (both in `lsdtt_outlet_basin_verification_cpu`, the check shared with
+the Python `fetch_dem_for_outlets`). `outlet_group_failure_advice` and
+`outlet_dem_size_advice` turn a failure into what the user should change; a new
+failure reason needs its advice there. `route_filled_outlet_dem`
+(`lsdtt_outlet_dem_sizing_cpu`) fills and routes a fetched DEM for both outlet
+modes: on a raw DEM a basin stops at the first pit.
+
+`outlet_box_choice: reported_area` and the Python `fetch_dem_fitted_to_basins`
+run the same three steps: `size_dem_for_outlet` per outlet, `group_basin_boxes`
+on the `fitted_box_record`s, and `fetch_fitted_group_dem` per group, which
+fetches, checks and widens. DEMs reach these routines through callbacks, so they
+need no network; the CLI and the binding only fetch, report and write tables.
+`default_dem_grid_spacing` is the one rule for a `grid_spacing` that is not given.
 
 ---
 
@@ -3955,7 +3999,7 @@ GDAL-free headers; never print (notes and warnings are returned).
 Macrostrat's map API answers per point, so an area comes from its vector tiles
 (`https://tiles.macrostrat.org/carto/{z}/{x}/{y}.mvt`, layer `units`, EPSG:3857).
 
-- `http_request_body(url, post_body, opts, body, error)`: one GET (or POST) through
+- `http_request_body(url, post_body, opts, body, error, empty_reply)`: one GET (or POST) through
   GDAL's curl with timeouts and retries. `lsdtt_raster_fetch` uses it too.
 - `slippy_tiles_for_bbox`, `slippy_tile_bounds_3857`, `utm_epsg_for`: tile maths.
 - `parse_macrostrat_lithologies` / `_map_unit_liths` / `_sources`: the API's
@@ -3968,9 +4012,13 @@ Macrostrat's map API answers per point, so an area comes from its vector tiles
   `<tile_dir>/{z}/{x}/{y}.mvt|.pbf`), each through a `/vsimem` path carrying z/x/y
   because that is how the MVT driver georeferences a single tile; keeps features
   whose envelope overlaps the box; batches the API lookups 100 map ids at a time;
-  reprojects to the UTM zone of the box centre (or `target_epsg`) and writes layer
-  `units`. Too many tiles, no readable tile or no units are errors; a failed API
-  lookup is a warning and `lith_primary` falls back to the tiles' text.
+  reprojects to the UTM zone of the box centre (or `target_epsg`, which must be
+  projected in metres) and writes layer `units`. Every tile must be read: an absent,
+  failed or corrupt one is an error and nothing is written, as are too many tiles
+  and a box with no units. A tile with no bytes (HTTP 200, or an empty file) is how
+  Macrostrat serves an area with no map units, so it is a warning; `empty_reply` of
+  `http_request_body` tells it from a failure. A failed API lookup is a warning and
+  `lith_primary` falls back to the tiles' text.
 - `macrostrat_attribution_text(result)`: the CC BY 4.0 citation (Peters, Husson &
   Czaplewski 2018) and each source map.
 

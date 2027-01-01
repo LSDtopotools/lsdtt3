@@ -89,7 +89,8 @@ enum class lsdtt_dem_source
     gb_sct_lidar,         // Scottish Remote Sensing Portal lidar, public S3. No key.
     jp_gsi,               // GSI elevation tiles 1/5/10 m (Japan), XYZ PNG. No key.
     gem15,                // Google GEM-15 v1.1 15 m DTM/DSM (near-global), static STAC. No key.
-    cop90_aws             // Copernicus GLO-90, AWS Open Data. No key.
+    cop90_aws,            // Copernicus GLO-90, AWS Open Data. No key.
+    gb_eng_lidar          // Environment Agency lidar composite 1/2 m (England), WCS. No key.
 };
 
 // Parse a user-facing source name ("cop30_aws", ...). Returns false if unknown.
@@ -191,6 +192,20 @@ struct lsdtt_dem_source_info
     // The service has no nodata value and returns 0 outside the country (and
     // over sea): 0 is set as nodata, so a border is not a cliff to 0 m.
     bool   wcs_zero_is_nodata = false;
+    // Services that publish one coverage per resolution and surface model,
+    // each at its own URL (Environment Agency): one layer per pair, used in
+    // place of wcs_url, wcs_coverage_by_model and wcs_pixel_metres (see
+    // fetch_detail::wcs_layer_info). wcs_url and wcs_coverage_by_model still
+    // name the default layer, which the link check probes. Every layer's grid
+    // must lie on wcs_origin_x / wcs_origin_y.
+    struct wcs_layer
+    {
+        double      resolution_metres = 0.0;
+        std::string model;          // "dtm" or "dsm"
+        std::string url;            // base URL, without a query
+        std::string coverage_id;
+    };
+    std::vector<wcs_layer> wcs_layers;
     // Grid-keyed public bucket (no catalogue): file names are computed from
     // coordinates in grid_epsg, and a file that does not exist means no data
     // there. Collections are listed oldest first; one is used per fetch
@@ -203,6 +218,7 @@ struct lsdtt_dem_source_info
         double      tile_height = 0.0;   // metres, northing
         double      origin_x = 0.0;      // a tile corner (west edge)
         double      origin_y = 0.0;      // a tile corner (south edge)
+        double      resolution_metres = 0.0;   // its cell size; 0 = the source's
     };
     std::string grid_base_url;               // https base; a file is base + key
     int         grid_epsg = 0;
@@ -297,6 +313,7 @@ struct lsdtt_ot_dataset
     std::string description;  // one line: what it is and when to reach for it
     std::string citation;     // full citation including DOI
     double max_area_km2 = 0;  // per-request area limit imposed by the API
+    double cell_arc_seconds = 0;  // grid spacing, for the download estimate
 };
 
 // The full catalogue, in the order it should be shown to a user.
@@ -489,6 +506,15 @@ struct lsdtt_fetch_result
 // -----------------------------------------------------------------------------
 lsdtt_fetch_result fetch_dem(const lsdtt_fetch_options& options,
                              const std::string&         out_path);
+
+// The output cell size when the user gives none: the native resolution of a
+// national or polar source and of cop90_aws, otherwise 30 m. A native resolution
+// is source_resolution_metres if > 0, else the source's default; but a survey
+// collection named in source_collection_choice that has its own cell size (1 m
+// for Scottish phases 1 and 2) uses that. Not for "latest": the collection is
+// not known before the fetch.
+double default_dem_grid_spacing(lsdtt_dem_source source, double source_resolution_metres = 0.0,
+                                const std::string& source_collection_choice = "latest");
 
 // Takes the outermost ring of pixels off the GeoTIFF at `path` when that ring
 // holds nodata and no other pixel does, so the DEM is left with no nodata. The

@@ -527,6 +527,7 @@ void test_options_and_references()
         if (path == "/catalog.json") body = "{\"id\":\"loopback-catalog\"}";
         else if (path == "/missing-with-body") { status = "404 Not Found"; type = "text/plain"; body = "not here"; }
         else if (path == "/missing-empty") { status = "404 Not Found"; type = "text/plain"; }
+        else if (path.rfind("/empty/", 0) == 0) type = "application/x-protobuf";
         else if (path == "/portal") { type = "text/html"; body = "<!DOCTYPE html><html><body>portal</body></html>"; }
         else if (path == "/busy") { status = "503 Service Unavailable"; type = "text/plain"; body = "busy"; }
         else if (path == "/forbidden") { status = "403 Forbidden"; type = "text/plain"; body = "no"; }
@@ -637,9 +638,34 @@ void test_loopback(int port)
     }
     {
         std::string body, error;
-        const bool ok = lsdtt::http_request_body(base + "/missing-empty", "", o, body, error);
+        bool empty_reply = true;
+        const bool ok = lsdtt::http_request_body(base + "/missing-empty", "", o, body, error, &empty_reply);
         check("request_body: 404 with an empty body returns false, 'empty response'",
               !ok && error.find("empty response") != std::string::npos, error);
+        check("request_body: 404 with an empty body is not an empty reply", !empty_reply);
+    }
+    {
+        std::string body, error;
+        bool empty_reply = false;
+        const bool ok = lsdtt::http_request_body(base + "/empty/x", "", o, body, error, &empty_reply);
+        check("request_body: 200 with an empty body is an empty reply", !ok && empty_reply, error);
+    }
+    // Macrostrat serves a tile with no map units as 200 and no bytes: it is
+    // read, not failed. (Tiles that fail: test_macrostrat_fetch.cpp.)
+    if (GetGDALDriverManager()->GetDriverByName("MVT"))
+    {
+        lsdtt::lsdtt_macrostrat_fetch_options m;
+        m.west = -30.5; m.east = -30.0; m.south = 0.1; m.north = 0.2;
+        m.lookup_map_units = false;
+        m.request_delay_milliseconds = 0;
+        m.http = o;
+        m.tile_url_template = base + "/empty/{z}/{x}/{y}.mvt";
+        std::string message;
+        try { (void)lsdtt::fetch_macrostrat_units(m); }
+        catch (const std::exception& e) { message = e.what(); }
+        check("macrostrat: a box of empty tiles has no map units, and says the tiles are empty",
+              message.find("no map units inside") != std::string::npos &&
+                  message.find("2 of 2 tiles are empty") != std::string::npos, message);
     }
     {
         std::string body, error;
